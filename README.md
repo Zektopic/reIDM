@@ -110,6 +110,7 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [Architecture](docs/ARCHITECTURE.md) | How the engine, service, window and extension fit together, and the security model |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | When a download or the browser connection doesn't behave |
 | [Building](docs/BUILDING.md) | Building from source, running the test suites, packaging |
+| [Security](SECURITY.md) | Security architecture summary and responsible vulnerability reporting |
 
 ## Building from source
 
@@ -130,6 +131,11 @@ reIDM is young and moving quickly; see the [changelog](CHANGELOG.md). Things it 
 - Video streams on sites other than YouTube are found and listed, but reIDM does not merge their HLS/DASH segments into one file. DRM-protected media cannot be downloaded by any tool.
 - No FTP, no HTTP authentication prompts.
 - The extension isn't on the Chrome Web Store or addons.mozilla.org yet, hence *Load unpacked* or a temporary Firefox add-on.
+
+## Security and Contributing
+
+- **Security:** See [SECURITY.md](SECURITY.md) for responsible vulnerability disclosure and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security-model) for the local API and browser-extension threat model.
+- **Contributing:** See [AGENTS.md](AGENTS.md) for repository layout, house rules, and test/lint commands.
 
 ## Legal
 

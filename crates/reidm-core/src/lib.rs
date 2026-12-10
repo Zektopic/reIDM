@@ -560,7 +560,7 @@ pub fn sanitize_filename(name: &str) -> String {
         .chars()
         .map(|c| if c.is_control() || is_bidi_control(c) || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
-    let cleaned = shorten_name(cleaned.trim().trim_matches('.').to_string());
+    let cleaned = shorten_name(cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string());
     if cleaned.is_empty() {
         return "download".into();
     }
@@ -2841,6 +2841,8 @@ mod tests {
         assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_filename("a:b*c?.zip"), "a_b_c_.zip");
         assert_eq!(sanitize_filename("..."), "download");
+        assert_eq!(sanitize_filename(". ."), "download");
+        assert_eq!(sanitize_filename(" . "), "download");
         assert_eq!(sanitize_filename("C:\\x\\y.exe"), "y.exe");
         assert_eq!(sanitize_filename(""), "download");
     }

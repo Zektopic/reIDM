@@ -224,7 +224,11 @@ impl Manager {
 
     /// The heights and codecs one video comes in.
     pub async fn video_info(&self, url: &str) -> Result<VideoInfo> {
-        let v = ytdlp_json(self, &["--no-playlist"], url.trim()).await?;
+        let page = url::Url::parse(url.trim()).context("invalid URL")?;
+        if !matches!(page.scheme(), "http" | "https") {
+            bail!("unsupported scheme {:?}", page.scheme());
+        }
+        let v = ytdlp_json(self, &["--no-playlist"], page.as_str()).await?;
         let mut by: BTreeMap<u32, (Vec<VideoCodec>, Option<u64>)> = BTreeMap::new();
         for f in v["formats"].as_array().into_iter().flatten() {
             let (Some(h), Some(vc)) = (f["height"].as_u64(), f["vcodec"].as_str()) else { continue };
@@ -500,7 +504,7 @@ fn unzip(zip: &Path, dest: impl Fn(&str) -> Option<PathBuf>) -> Result<usize> {
         let local = le32(&cd, at + 42)? as u64;
         let name = String::from_utf8_lossy(cd.get(at + 46..at + 46 + n).context("truncated zip")?).into_owned();
         at += 46 + n + e + c;
-        if name.ends_with('/') || name.contains("..") {
+        if name.ends_with('/') || name.starts_with('/') || name.starts_with('\\') || name.contains("..") || name.contains('\0') {
             continue;
         }
         let Some(out) = dest(&name) else { continue };
@@ -674,6 +678,9 @@ async fn fetch_ffmpeg(http: &reqwest::Client, data_dir: &Path, own: &Path) -> Re
         // From its `bin` folder: ffmpeg.exe, ffprobe.exe and the libraries they load (not ffplay).
         unzip(&z, |name| {
             let (dir, file) = name.rsplit_once('/')?;
+            if file.contains('\\') {
+                return None;
+            }
             let wanted = file.eq_ignore_ascii_case("ffmpeg.exe") || file.eq_ignore_ascii_case("ffprobe.exe") || file.to_ascii_lowercase().ends_with(".dll");
             ((dir.ends_with("/bin") || dir == "bin") && wanted).then(|| s.join(file))
         })?;
@@ -815,12 +822,15 @@ fn parse_progress(line: &str) -> Option<Progress> {
 /// The cookie header the browser sent, as the cookies file yt-dlp reads.
 fn cookie_file(cookie: &str, page: &url::Url) -> String {
     let host = page.host_str().unwrap_or("");
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    if host.is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return out;
+    }
     // `.youtube.com` covers `www.` and `m.` as the browser's own cookies do.
     let domain = format!(".{}", host.trim_start_matches("www.").trim_start_matches("m."));
-    let mut out = String::from("# Netscape HTTP Cookie File\n");
     for pair in cookie.split(';') {
         if let Some((k, v)) = pair.trim().split_once('=') {
-            if !k.is_empty() && !k.contains(['\t', '\n']) && !v.contains(['\t', '\n']) {
+            if !k.is_empty() && !k.contains(['\t', '\n', '\r', '\0']) && !v.contains(['\t', '\n', '\r', '\0']) {
                 out.push_str(&format!("{domain}\tTRUE\t/\tTRUE\t0\t{k}\t{v}\n"));
             }
         }
@@ -1012,6 +1022,9 @@ impl Manager {
         self.set_note(id, Some("looking up the video"));
 
         let page = url::Url::parse(&item.request.url)?;
+        if !matches!(page.scheme(), "http" | "https") {
+            bail!("unsupported scheme {:?}", page.scheme());
+        }
         let dir = item.path.parent().context("download has no folder")?.to_path_buf();
         std::fs::create_dir_all(&dir)?;
         // The name the browser suggested ("Title 1080p"), or else the video's own title.
@@ -1643,5 +1656,25 @@ mod tests {
         let e = explain(&["ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to errors".into()], Some(1));
         assert!(e.contains("install ffmpeg"));
         assert_eq!(explain(&[], Some(2)), "yt-dlp stopped (exit code 2)");
+    }
+
+    #[test]
+    fn cookie_file_rejects_control_characters() {
+        let page = url::Url::parse("https://www.youtube.com/watch?v=x").unwrap();
+        let f = cookie_file("SID=abc; BAD=val\r\n.evil.com\tTRUE; NUL=a\0b; OK=1", &page);
+        assert!(f.contains("\tSID\tabc\n"));
+        assert!(f.contains("\tOK\t1\n"));
+        assert!(!f.contains("evil.com"));
+        assert!(!f.contains("NUL"));
+    }
+
+    #[tokio::test]
+    async fn video_info_rejects_non_http_schemes() {
+        let d = std::env::temp_dir().join(format!("reidm-vinfo-scheme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = Manager::open(&d, d.join("dl"), 2).unwrap();
+        assert!(m.video_info("file:///etc/passwd").await.is_err());
+        assert!(m.video_info("not a url").await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
