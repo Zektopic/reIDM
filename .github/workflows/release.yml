@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux-deb:
@@ -46,11 +46,14 @@ jobs:
       - run: cargo build --release --locked
       - name: Inno Setup
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           # A manual run on a branch builds a test installer; only tags are versioned releases.
           # Name the test build after the workspace version, as the macOS job does.
-          $v = "${{ github.ref_name }}".TrimStart("v")
-          if ("${{ github.ref_type }}" -ne "tag") {
+          $v = $env:REF_NAME.TrimStart("v")
+          if ($env:REF_TYPE -ne "tag") {
             $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
             $v = "$ver-dev"
           }
@@ -117,20 +120,25 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux-deb, windows-exe, macos-dmg]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
       - name: Create release
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          REF_NAME: "${{ github.ref_name }}"
+          REPO: "${{ github.repository }}"
         run: |
           PRE=""
-          case "${{ github.ref_name }}" in *-*) PRE="--prerelease" ;; esac
+          case "$REF_NAME" in *-*) PRE="--prerelease" ;; esac
           ls -la dist
           # Files only: artifact folders come along with the downloads, and a release asset
           # cannot be a directory.
           ASSETS=$(find dist -maxdepth 1 -type f -print)
-          gh release create "${{ github.ref_name }}" $ASSETS --repo "${{ github.repository }}" \
-            --title "reIDM ${GITHUB_REF_NAME#v}" --notes-file - $PRE <<'EON'
+          gh release create "$REF_NAME" $ASSETS --repo "$REPO" \
+            --title "reIDM ${REF_NAME#v}" --notes-file - $PRE <<'EON'
           A cross-platform download manager that takes over your browser's downloads. See CHANGELOG.md for what is new.
 
           * `reIDM-setup-*.exe` – Windows installer (the app, the browser extension, native hosts, start at login)

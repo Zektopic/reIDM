@@ -365,6 +365,8 @@ async fn a_finished_torrents_files_are_deleted_after_a_restart() {
         let m = quiet_manager(&dir);
         id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
         assert_eq!(finished(&m, id).await.status, Status::Done);
+        // Ensure the final path and completion state reach downloads.json before the simulated restart.
+        assert!(m.flush());
     }
     let it = {
         let m = quiet_manager(&dir);

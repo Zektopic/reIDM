@@ -221,7 +221,7 @@ fn with_etag(mut r: Response, tag: &str) -> Response {
 }
 
 fn json_bytes(body: Vec<u8>) -> Response {
-    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+    ([(header::CONTENT_TYPE, "application/json"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], body).into_response()
 }
 
 /// "No such download", as every per-download call says it.
@@ -240,6 +240,8 @@ async fn index(State(app): State<App>, h: HeaderMap) -> Response {
     }
     let mut r = Html(PAGE.replace("__TOKEN__", &app.token)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    r.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    r.headers_mut().insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     r.headers_mut().insert("content-security-policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'".parse().unwrap());
     r
 }
@@ -1394,11 +1396,12 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
 fn write_token_file(dir: &std::path::Path, token: &str) {
     let path = dir.join("api-token");
     let tmp = dir.join("api-token.tmp");
-    // Create the file already private: chmod-ing afterwards leaves a window where the token is
-    // world-readable on a system with a permissive umask.
+    // Remove any leftover temp file first so create_new applies 0o600 rather than keeping stale
+    // permissions from an earlier crash.
+    let _ = std::fs::remove_file(&tmp);
     let file = {
         let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
+        o.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -1965,5 +1968,22 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(header::IF_NONE_MATCH, "\"a\", W/\"b\"".parse().unwrap());
         assert!(etag_matches(&h, "\"a\"") && etag_matches(&h, "\"b\"") && !etag_matches(&h, "\"c\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_file_is_private_even_with_a_stale_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("reidm-tok-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let tmp = d.join("api-token.tmp");
+        std::fs::write(&tmp, b"stale").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_token_file(&d, "secret-token");
+        let mode = std::fs::metadata(d.join("api-token")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(d.join("api-token")).unwrap(), "secret-token");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

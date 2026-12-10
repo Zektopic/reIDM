@@ -153,6 +153,9 @@ fn listening_pids(port: u16) -> Result<Vec<String>, String> {
 }
 
 fn stop_pid(pid: &str, force: bool) {
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return;
+    }
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("kill").args([if force { "-KILL" } else { "-TERM" }, pid]).status();
@@ -169,6 +172,9 @@ fn stop_pid(pid: &str, force: bool) {
 /// Whether the process is a reIDM binary, so a port found between two checks cannot make the
 /// window signal something else.
 fn is_reidm(pid: &str) -> bool {
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
     #[cfg(unix)]
     {
         let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", pid]).output();
