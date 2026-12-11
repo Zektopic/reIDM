@@ -57,8 +57,24 @@ jobs:
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" } else { $iscc = $iscc.Source }
           & $iscc "/DAppVersion=$v" packaging\windows\reidm.iss
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          # The programs, the extension and the `portable` marker: run from any folder or USB
+          # stick, keeping the list, settings and downloads there and registering nothing.
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $p = "portable\reIDM"
+          New-Item -ItemType Directory -Force -Path $p | Out-Null
+          Copy-Item target\release\reidm.exe, target\release\reidm-gui.exe, target\release\reidm-host.exe $p
+          Copy-Item -Recurse extension "$p\extension"
+          Set-Content -Path "$p\portable" -Value "This copy of reIDM keeps its settings, list and downloads in this folder."
+          Compress-Archive -Path $p -DestinationPath "dist\reIDM-$ver-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v7
-        with: { name: exe, path: dist/*.exe }
+        with:
+          name: exe
+          path: |
+            dist/*.exe
+            dist/*-portable.zip
 
   macos-dmg:
     runs-on: macos-15
@@ -134,6 +150,7 @@ jobs:
           A cross-platform download manager that takes over your browser's downloads. See CHANGELOG.md for what is new.
 
           * `reIDM-setup-*.exe` – Windows installer (the app, the browser extension, native hosts, start at login)
+          * `reIDM-*-windows-x64-portable.zip` – Windows, portable: unzip anywhere (a USB stick); it keeps everything in its folder and registers nothing
           * `reidm_*_amd64.deb` – Debian/Ubuntu (desktop entry, the browser extension, native hosts, systemd user unit)
           * `reIDM-*-universal.dmg` – macOS app bundle (Intel + Apple silicon; drag it to Applications; ad-hoc signed unless a Developer ID is configured)
           * `reidm-extension-*.zip` – the browser extension on its own, for Chrome, Edge, Brave, Vivaldi and Opera

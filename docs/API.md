@@ -707,6 +707,19 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
 
+## AI models
+
+#### `POST /api/models/huggingface`
+
+From 0.14. `{ "model": "org/name" (or an address), "include": ["*Q4_K_M*"], "folder": null,
+"lm_studio": false, "endpoint": null, "token": null, "later": false, "list": false }`. With
+`list`, the files and which reIDM would take:
+`{ "model", "revision", "files": [ { "path", "size", "sha256", "picked" } ] }`. Otherwise it adds the
+picked files (or `include`'s), each with the Hub's SHA-256 as its checksum and the token as its
+`Authorization` header (kept like cookies, never shown back): the answer is per file, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch). `400` with the reason for a model that doesn't
+exist, or a gated one without a token.
+
 ## Servers' connection limits
 
 From 0.12. `GET /api/hosts` → `{ "hosts": [ { "host": "dl.example.com", "connections": 2, "learnt": 1797000000 } ] }`:

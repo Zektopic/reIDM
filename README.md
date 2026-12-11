@@ -49,6 +49,8 @@ reIDM is made by Zektopic, with its own browser extension.
 - Up to 32 connections per download with **dynamic segmentation**: a connection that finishes early takes over half of the slowest one's remaining part.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
 - Global and per-download **speed limiter**, a **queue** and a **scheduler** (start and stop times, weekdays).
+- **AI models from Hugging Face** by name: one GGUF quantization or the weights in one format, every file checked against its SHA-256 (Tasks › Add AI model…, `reidm model`).
+- **Portable**: a `portable` file beside the programs keeps everything in their folder, for a USB stick.
 - **FTP and FTPS** addresses, resumed where they stopped and checked against the server's size and date.
 - **Archives extracted** when they finish (Options › Advanced) or from Properties: ZIP and tar.gz built in, 7z and RAR with 7-Zip.
 - Files sorted into **category folders** (Video, Compressed, Programs…), with unfinished downloads kept in a temporary folder until complete.
@@ -71,6 +73,7 @@ Download the latest release for your system from the [Releases page](https://git
 | System | Package | |
 |---|---|---|
 | **Windows** 10/11 (x64) | `reIDM-setup-<version>.exe` | Per-user install, no admin rights. Starts with Windows. |
+| **Windows**, portable | `reIDM-<version>-windows-x64-portable.zip` | Unzip anywhere — a USB stick. Keeps everything in its folder; registers nothing. |
 | **macOS** 11+ (Intel and Apple silicon) | `reIDM-<version>-universal.dmg` | Open it and drag reIDM onto Applications. |
 | **Debian / Ubuntu** (x64) | `reidm_<version>-1_amd64.deb` | `sudo apt install ./reidm_*.deb` |
 | Any | `reidm-extension-<version>.zip` | The browser extension on its own (Chromium). |

@@ -9,6 +9,37 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — AI models from Hugging Face; portable mode (0.14.0)
+
+**Context.** The owner asked for all the other projects' features. Prism downloads models from
+Hugging Face by name; all three have a portable build.
+
+**Models** (`hf.rs`). The Hub's `/api/models/<repo>/tree/<rev>?recursive=true`, every page (it
+pages with a `Link` header), gives each file's size and, for large files, the SHA-256 Git LFS
+keeps. The pick is what a person would take: one GGUF quantization (Q4_K_M, then the nearest
+common ones, else the smallest; a split model whole), else the weights in the first format of
+safetensors, bin, pt… with everything that isn't weights. Patterns override it, and a link to one
+file is that file. Each is a plain reIDM download — so many connections, resume, the queue — with
+the SHA-256 as its checksum, which reIDM already checks: a mismatch fails the file and keeps it.
+A gated model's token became a new `Request::authorization`, sent as `Authorization` (reqwest
+drops it on the redirect to the CDN's other host) and hidden from every API answer like the
+cookies. The token is read from `HF_TOKEN`, never taken on the command line, where other users
+could see it. The window lists the files with the pick ticked; the CLI's `--list` marks them.
+
+**Portable.** A `portable` file beside the programs: `default_data_dir` is `data/` there and the
+default download folder `Downloads/` (reidm-host follows the same rule, and the test keeping the
+two equal still holds), sign-in start is unavailable, and the service registers no browser helpers
+— a USB copy leaves nothing on the computer. A marker file rather than a command-line switch: a
+switch would have to be passed by every way reIDM is started (the browser's helper starts the
+service too). The Windows release gains a portable zip.
+
+**Evidence.** Unit tests: names and links, the pick (GGUF quantizations, split models, weight
+formats, patterns in folders), addresses encoded per segment, the portable marker. `tests/hf.rs`
+against a stand-in Hub: a two-page list, one quantization downloaded byte for byte and checked
+(`checksum_ok`), the token on every request; a file whose published SHA-256 is wrong fails; a gated
+model's error names `HF_TOKEN`. Portable by hand: a copy with the marker, started with an empty
+HOME that has a Chrome profile, kept `data/` beside itself and wrote nothing to HOME.
+
 ## 2026-12-11 — FTP and FTPS; archives extracted (0.13.0)
 
 **Context.** Items 6 and 7 of the review. reIDM's README listed "No FTP" among its limits; Prism and

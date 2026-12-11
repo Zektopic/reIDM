@@ -141,6 +141,12 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("REIDM_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
+    // A portable copy's: `data` beside the programs, when a `portable` file is there.
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        if ["portable", "portable.txt"].iter().any(|n| dir.join(n).is_file()) {
+            return dir.join("data");
+        }
+    }
     directories::ProjectDirs::from("com", "Zektopic", "reIDM").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(".reidm"))
 }
 

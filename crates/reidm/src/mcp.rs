@@ -44,6 +44,21 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "add_model",
+            "title": "Download an AI model",
+            "description": "Download an AI model from Hugging Face by name (org/name) or link: one GGUF quantization (Q4_K_M first) or the weights in one format, each file checked against its SHA-256. Gated models use the HF_TOKEN the agent's environment gives reIDM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": { "type": "string", "description": "org/name, or the model's or one file's address." },
+                    "include": { "type": "array", "items": { "type": "string" }, "description": "Patterns for other files: \"*Q8_0*\", \"*.onnx\"." },
+                    "lm_studio": { "type": "boolean", "description": "Into LM Studio's model folder." },
+                    "later": { "type": "boolean" }
+                },
+                "required": ["model"]
+            }
+        },
+        {
             "name": "list_downloads",
             "title": "List downloads",
             "description": "reIDM's downloads, newest first, with their state and progress.",
@@ -327,6 +342,20 @@ impl<A: Api> Server<A> {
                 }
                 Ok((lines.join("\n"), json!({ "downloads": data })))
             }
+            "add_model" => {
+                let model = args["model"].as_str().ok_or("model is org/name or a link")?;
+                let token = std::env::var("HF_TOKEN").ok().or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok());
+                let endpoint = std::env::var("HF_ENDPOINT").ok();
+                let body = json!({ "model": model, "include": args["include"], "lm_studio": args["lm_studio"].as_bool().unwrap_or(false), "later": args["later"].as_bool().unwrap_or(false), "token": token, "endpoint": endpoint });
+                let body = if body["include"].is_null() { let mut b = body; b["include"] = json!([]); b } else { body };
+                let v = self.api.post("/api/models/huggingface", body).await.map_err(e)?;
+                let results = v["results"].as_array().cloned().unwrap_or_default();
+                let lines: Vec<String> = results.iter().map(|r| match r["error"].as_str() {
+                    Some(err) => format!("{} — not added: {err}", r["url"].as_str().unwrap_or("")),
+                    None => format!("#{} {}", r["id"], r["url"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("")),
+                }).collect();
+                Ok((format!("{model}: {} file(s)\n{}", results.len(), lines.join("\n")), json!({ "downloads": results })))
+            }
             "list_downloads" => {
                 let want = args["status"].as_str().unwrap_or("all");
                 let search = args["search"].as_str().map(str::to_lowercase);
@@ -581,7 +610,7 @@ mod tests {
         assert!(Server::new(&f).answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
         let t = call(&f, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
         let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 11);
         for tool in t["result"]["tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             assert!(tool["description"].as_str().unwrap().len() > 20);

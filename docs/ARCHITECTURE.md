@@ -367,6 +367,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
 | `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: one connection, `REST`, size and date checked on resume |
 | `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest) |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |

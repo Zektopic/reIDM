@@ -297,6 +297,26 @@ $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
 
+## AI models
+
+### `model`
+
+```text
+reidm model <org/name | address> [--include <pattern>]... [--folder <dir> | --lm-studio]
+                                 [--endpoint <mirror>] [--list] [--later]
+```
+
+Downloads a model from Hugging Face: reIDM's pick (one GGUF quantization, or the weights in one
+format), or the files matching `--include` patterns (`'*Q8_0*'`, `'*.onnx'`), each checked against
+its SHA-256, into `<download folder>/Models/<org>/<name>/`. `--list` only shows the files, with
+`*` beside the picked ones. A gated model's token comes from `HF_TOKEN` (never from the command
+line); a mirror from `--endpoint` or `HF_ENDPOINT`.
+
+```sh
+reidm model TheBloke/Llama-2-7B-GGUF --list
+reidm model TheBloke/Llama-2-7B-GGUF --include '*Q5_K_M*' --lm-studio
+```
+
 ## Archives
 
 ### `extract`

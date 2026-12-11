@@ -360,6 +360,36 @@ from the browser**, which comes up by itself:
 - Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
   an hour.
 
+## AI models
+
+**Tasks › Add AI model…** downloads a model from [Hugging Face](https://huggingface.co): type its
+name (`TheBloke/Llama-2-7B-GGUF`) or paste its page's address, and **List files**. reIDM ticks
+what you most likely want:
+
+- a **GGUF** model: one quantization — Q4_K_M if there is one, else the nearest common choice
+  (a model split into parts comes whole);
+- otherwise the **weights in one format** — safetensors before `.bin` or `.pt` — with the
+  configuration, tokenizer and model card beside them.
+
+Tick other files to add them, then **Download**. Each file downloads over many connections into
+`Models/<organisation>/<model>/` in your download folder, or LM Studio's model folder with *Into
+LM Studio's model folder*, and is **checked against the SHA-256** the Hub publishes for it: a file
+that doesn't match fails, saying so. `reidm model` does the same from a terminal, and AI agents can
+ask for a model with the `add_model` tool.
+
+**Gated or private models** (Llama, Gemma…) need you to accept their terms on their page and your
+Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
+hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
+
+## Portable reIDM
+
+A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps
+everything in its own folder — its list and settings in `data/`, downloads in `Downloads/` — and
+registers nothing with the computer: it doesn't start at sign-in, and doesn't register its browser
+helpers (run `reidm install-host` if you want them there). That is what the Windows
+`…-portable.zip` is: unzip it onto a USB stick and run `reidm-gui.exe`. Any copy becomes portable by
+adding the file; deleting it makes it an ordinary installation again (its `data/` stays where it is).
+
 ## Archives
 
 A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
