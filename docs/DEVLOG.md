@@ -9,6 +9,49 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — RSS and Atom feeds (0.17.0)
+
+**Context.** Mister Download Manager watches RSS feeds and downloads what matches; reIDM had
+nothing that looked for new files by itself.
+
+**Decision.** Feeds are a list in the settings (`FeedDef`: address, filter, how often, which queue,
+folder), edited all at once like the queues, and checked by the scheduler's existing 15-second
+tick when due. What a feed has seen lives apart, in `feeds.json`, so the settings stay small and
+a feed's state can be dropped with it. **The first check only remembers** (unless
+`take_existing`): adding a podcast must not download its whole back catalogue by surprise.
+**An entry is taken once**: its key is the guid or id, else its link, else its title; keys are
+remembered per address, so a feed moved to a new address starts again rather than matching
+against another feed's keys. **The filter is words, not regular expressions**: every word of
+*Titles with* (`a|b` for either), none of *But not*, any case — what people type, with nothing to
+escape, and *Preview* shows what it takes before saving. **The link** prefers the entry's file
+(enclosure, magnet, media content) to its web page, since a podcast entry's link is a page about
+the episode. New entries default to *Download Later* from the command line, so a feed added from a
+terminal doesn't start downloads unasked. Parsing uses `quick-xml`, already in the build through
+another crate, rather than a feed crate.
+
+**Alternatives.** A feed crate (`feed-rs`): more formats than RSS 2.0, RSS 1.0 and Atom, but a
+larger tree for formats nobody uses for downloads. Regular expressions in the filter: more power,
+and more ways to write a filter that silently matches nothing. Keeping seen keys in the settings:
+every check would rewrite settings.json.
+
+**Evidence.** Unit: RSS 2.0 (enclosure with an escaped `&`, CDATA title, `torrent:magnetURI`,
+`media:content`, numeric entities), Atom (`rel="enclosure"` before `alternate`), RSS 1.0
+(`rdf:about`), and HTML, JSON and empty bodies refused; the filter; invalid feeds refused
+(non-http, duplicates, every < 5 min, a missing queue, a relative folder). Engine, against a
+local server: the first check remembers two entries and adds nothing; of two new ones the trailer
+is skipped and the episode goes into *Night* paused; nothing new adds nothing; a feed answering
+HTML records the error and isn't due again at once; after a restart only the newest is new; a
+`take_existing` feed started its entry at once and it finished; deleting the queue moved the feed
+to *Download Later*; deleting the feed forgot its state. Service: saved, listed, refused for
+`file://`, a failing check is 502 and listed with its error, `all`, 404, preview validation. By
+hand: `reidm feed add/preview/check/list` against `python3 -m http.server`, the second episode
+downloaded byte-for-byte into Music; the window's *Preview* under Xvfb ticked 2 of 5 entries
+(screenshot checked).
+
+**Follow-ups.** Feeds from sites behind a login (cookies); a feed's own speed limit (use a queue).
+
+---
+
 ## 2026-12-11 — Named queues, each with a schedule and a speed limit (0.16.0)
 
 **Context.** Prism and Mister both have several queues, each started and stopped by its own

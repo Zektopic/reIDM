@@ -245,6 +245,14 @@ queue: *Download Later*'s (`settings.schedule`), then each named queue's (`setti
 stop time before the start time means the next morning. Missing a start while asleep starts the
 queue on waking, unless the stop time also passed.
 
+**Feeds.** The scheduler's tick also checks each enabled feed whose `every_mins` has passed since
+its last check (`feeds_due`), one task per feed, never two at once for one feed. A check fetches
+the feed (8 MiB at most), reads it with `quick-xml` (RSS 2.0, RSS 1.0, Atom), and marks every entry
+whose key (guid/id, else link, else title) it hasn't seen; the first check for an address stops
+there unless `take_existing`. New matching entries are added oldest first, with the feed's queue
+and folder. `feeds.json` keeps per feed the address the keys belong to (a new address starts
+again), the last 2,000 keys, when it was checked, its last error and the last 20 it took.
+
 **Queues.** *Download Later* is queue 1: `Item.scheduled` with no `Item.queue`. A named queue is
 `scheduled` plus `queue: Some(n)`, n ≥ 2, defined in `settings.queues` with its schedule, a shared
 speed limit and `max_concurrent`. `pump()` steps over a waiting download whose queue already runs
@@ -379,6 +387,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
 | `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
 | `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: one connection, `REST`, size and date checked on resume |
 | `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest) |

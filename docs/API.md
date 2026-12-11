@@ -468,6 +468,7 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
@@ -737,6 +738,28 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## RSS feeds
+
+From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once.
+
+#### `GET /api/feeds`
+
+Each feed as set, with what it last did: `title` (the feed's own), `checked` (Unix seconds, or
+`null`), `error` (why the last check failed, or `null`) and `taken` (the last 20 entries it added,
+newest first: `title`, `url`, `id`, `error`, `at`).
+
+#### `POST /api/feeds/{id}/check` · `POST /api/feeds/all/check`
+
+Check now. `{ "id": 1, "entries": 12, "new": 1, "added": 1, "first": false }`; `first: true` is the
+first check, which only remembers. `all` answers a list, one per enabled feed, with `error` for
+those that failed; one feed that fails answers `502` with why. `404` for a feed that isn't there.
+
+#### `POST /api/feeds/preview`
+
+`{ "url": "https://…/feed.xml", "include": "episode, 1080p|720p", "exclude": "trailer" }` →
+`{ "title": "…", "entries": [{ "title", "link", "key", "date", "matches" }] }`, at most 200
+entries, nothing saved.
 
 ## AI models
 

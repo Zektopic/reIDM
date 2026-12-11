@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0
+
+### Added
+
+* **RSS and Atom feeds.** reIDM watches a feed (a podcast, a release page, a torrent site's feed)
+  and downloads each new entry whose title matches — every word of *Titles with* (`a|b` for
+  either), none of *But not* — into a queue, *Download Later*, or started at once. The first check
+  only remembers what is already there, unless asked to take it. Tasks › *RSS feeds…* (with
+  *Preview*, which ticks what the filter takes), `reidm feed add|set|remove|check|preview`, and
+  `GET /api/feeds`, `POST /api/feeds/{id}/check`, `POST /api/feeds/preview` and the `feeds` setting.
+  An entry's enclosure, magnet link or media link is preferred to its page; magnet and `.torrent`
+  links become torrents.
+
 ## 0.16.0
 
 ### Added
