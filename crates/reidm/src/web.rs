@@ -1239,6 +1239,13 @@ struct SettingsBody {
     video_sponsorblock: Option<bool>,
     #[serde(default)]
     extract_archives: Option<bool>,
+    #[serde(default)]
+    remote_access: Option<bool>,
+    #[serde(default)]
+    remote_port: Option<u16>,
+    /// A new password for remote control: at least 8 characters. Stored only as a hash.
+    #[serde(default)]
+    remote_password: Option<String>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1382,6 +1389,10 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "video_auto_subtitles": s.video_auto_subtitles,
         "video_sponsorblock": s.video_sponsorblock,
         "extract_archives": s.extract_archives,
+        "remote_access": s.remote_access,
+        "remote_port": s.remote_port,
+        // Whether a password is set: never the password, nor its hash.
+        "remote_password_set": !s.remote_password_hash.is_empty(),
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     }))
@@ -1415,6 +1426,14 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         return c.into_response();
     }
     let dir = b.default_dir.map(std::path::PathBuf::from).filter(|d| !d.as_os_str().is_empty());
+    let remote_password_hash = match b.remote_password.as_deref().map(str::trim) {
+        Some(p) if p.chars().count() < 8 => return (StatusCode::BAD_REQUEST, "a remote control password is at least 8 characters").into_response(),
+        Some(p) => {
+            let p = p.to_string();
+            Some(blocking(move || crate::remote::hash_password(&p)).await)
+        }
+        None => None,
+    };
     let patch = SettingsPatch {
         default_dir: dir,
         connections: b.connections,
@@ -1449,9 +1468,22 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_auto_subtitles: b.video_auto_subtitles,
         video_sponsorblock: b.video_sponsorblock,
         extract_archives: b.extract_archives,
+        remote_access: b.remote_access,
+        remote_port: b.remote_port,
+        remote_password_hash,
     };
     let other = b.other_extensions;
-    let listening = [patch.aria2_rpc.is_some(), patch.aria2_port.is_some(), patch.aria2_secret.is_some(), patch.aria2_web_pages.is_some(), patch.click_n_load.is_some()].contains(&true);
+    let listening = [
+        patch.aria2_rpc.is_some(),
+        patch.aria2_port.is_some(),
+        patch.aria2_secret.is_some(),
+        patch.aria2_web_pages.is_some(),
+        patch.click_n_load.is_some(),
+        patch.remote_access.is_some(),
+        patch.remote_port.is_some(),
+        patch.remote_password_hash.is_some(),
+    ]
+    .contains(&true);
     let mgr = app.mgr.clone();
     let (r, applied) = blocking(move || {
         let before = serde_json::to_value(mgr.settings()).ok();
@@ -2413,6 +2445,56 @@ mod tests {
         assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_secret": "short" })).send().await.unwrap().status(), 400);
         assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": false })).send().await.unwrap().status(), 204);
         assert!(reqwest::Client::new().post(&url).json(&serde_json::json!({})).send().await.is_err(), "nothing listens any more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_control_signs_in_with_a_password_and_refuses_what_another_page_sends() {
+        let s = server("remote", 0).await;
+        let port = free_port();
+        // On without a password: it says so, and nothing listens.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert!(st["listeners"]["remote"]["error"].as_str().unwrap().contains("no password"), "{st}");
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_password": "short" })).send().await.unwrap().status(), 400);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_password": "correct horse battery" })).send().await.unwrap().status(), 204);
+        let shown = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(shown.contains("\"remote_password_set\":true") && !shown.contains("pbkdf2") && !shown.contains("horse"), "never the password nor its hash");
+        assert!(!std::fs::read_to_string(s.dir.join("settings.json")).unwrap().contains("horse"), "kept only as a hash");
+
+        let base = format!("http://127.0.0.1:{port}");
+        let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let page = c.get(format!("{base}/")).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("type=\"password\""), "signed out: the sign-in page");
+        assert_eq!(c.get(format!("{base}/api/downloads")).send().await.unwrap().status(), 401);
+        let wrong = c.post(format!("{base}/login")).form(&[("password", "nope")]).send().await.unwrap();
+        assert!(wrong.headers().get(header::SET_COOKIE).is_none());
+        let ok = c.post(format!("{base}/login")).form(&[("password", "correct horse battery")]).send().await.unwrap();
+        let cookie = ok.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        let session = cookie.split(';').next().unwrap().to_string();
+        let list = c.get(format!("{base}/api/downloads")).header(header::COOKIE, &session).send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        // A change without the page's header — a form from another site — is refused.
+        let forged = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).json(&serde_json::json!({ "url": "https://example.com/a.zip", "later": true })).send().await.unwrap();
+        assert_eq!(forged.status(), 403);
+        let added: serde_json::Value = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).header("X-Reidm-Remote", "1")
+            .json(&serde_json::json!({ "url": "https://example.com/a.zip", "later": true })).send().await.unwrap().json().await.unwrap();
+        assert!(added["id"].as_u64().is_some(), "{added}");
+        let bad = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).header("X-Reidm-Remote", "1").json(&serde_json::json!({ "url": "file:///etc/passwd" })).send().await.unwrap();
+        assert_eq!(bad.status(), 400);
+        // Nothing that reaches this computer's files: no open, no delete.
+        let open = c.post(format!("{base}/api/downloads/{}/open", added["id"])).header(header::COOKIE, &session).header("X-Reidm-Remote", "1").send().await.unwrap();
+        assert_eq!(open.status(), 400);
+        // Guessing is made to wait.
+        for _ in 0..5 {
+            c.post(format!("{base}/login")).form(&[("password", "guess")]).send().await.unwrap();
+        }
+        assert_eq!(c.post(format!("{base}/login")).form(&[("password", "correct horse battery")]).send().await.unwrap().status(), 429);
+        // Off: a connection already open is answered no more, and the port closes.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": false })).send().await.unwrap().status(), 204);
+        let kept = c.get(format!("{base}/api/downloads")).header(header::COOKIE, &session).send().await;
+        assert!(kept.as_ref().map_or(true, |r| r.status() == 503), "{kept:?}");
+        assert!(reqwest::Client::new().get(format!("{base}/")).send().await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

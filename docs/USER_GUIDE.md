@@ -381,6 +381,15 @@ ask for a model with the `add_model` tool.
 Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
 hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
 
+## Remote control from a phone
+
+Options › Advanced › *Remote control from the local network* lets a phone or another computer at
+home use reIDM from a browser: set a password in Help › Browser integration, which then shows the
+address to open (`http://192.168.1.20:61080/`). Signed in, the page adds links, shows the list and
+pauses, resumes or removes downloads. It answers devices on the local network only, and can't
+open or delete files on this computer. Everything about it — and running reIDM on a server or in
+Docker — is in [Server and remote control](SERVER.md).
+
 ## Portable reIDM
 
 A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps

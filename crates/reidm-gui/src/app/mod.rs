@@ -162,6 +162,8 @@ pub struct App {
     links: browser_links::BrowserLinks,
     /// *Add AI model…*.
     models: models::ModelsWindow,
+    /// The remote control password being typed in Help › Browser integration.
+    remote_password: String,
 }
 
 /// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
@@ -242,6 +244,7 @@ impl App {
             grab: GrabState::default(),
             links: Default::default(),
             models: Default::default(),
+            remote_password: String::new(),
         }
     }
 

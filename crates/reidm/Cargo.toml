@@ -26,6 +26,8 @@ base64 = "0.22"
 # Click'n'Load's encrypted links: AES-128-CBC.
 aes = "0.8"
 cbc = "0.1"
+# Remote control's password hash.
+sha2 = "0.10"
 
 [package.metadata.deb]
 name = "reidm"

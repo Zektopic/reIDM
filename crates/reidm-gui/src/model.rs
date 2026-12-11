@@ -440,6 +440,13 @@ pub struct Settings {
     pub video_sponsorblock: Option<bool>,
     #[serde(default)]
     pub extract_archives: Option<bool>,
+    /// Remote control from the local network; `None` from a service that can't.
+    #[serde(default)]
+    pub remote_access: Option<bool>,
+    #[serde(default)]
+    pub remote_port: Option<u16>,
+    #[serde(default)]
+    pub remote_password_set: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,

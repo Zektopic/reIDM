@@ -7,6 +7,7 @@ mod launch;
 mod logfile;
 mod lookups;
 mod offers;
+mod remote;
 mod rows;
 mod web;
 
@@ -174,6 +175,15 @@ enum Cmd {
     /// Serve reIDM to an AI agent over the Model Context Protocol (stdin/stdout). Add it to the
     /// agent: `claude mcp add reidm -- reidm mcp`.
     Mcp,
+    /// Remote control from a phone or another computer on the local network: show it, turn it
+    /// `on` or `off`, or set its `password` (read from standard input, or REIDM_REMOTE_PASSWORD).
+    Remote {
+        /// `on`, `off` or `password`; nothing to show it.
+        action: Option<String>,
+        /// With `on`: the port (61080 by default).
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Show Click'n'Load's state, or turn it `on` or `off` (port 9666).
     ClickNLoad {
         /// `on` or `off`.
@@ -547,7 +557,10 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let stop = std::sync::Arc::new(stop);
     let app = web::App::new(mgr.clone(), ui_port, stop.clone());
-    // aria2 RPC and Click'n'Load, when the settings have them on.
+    // A server or container is set up from its environment: remote control on, its port and
+    // password (kept only as a hash), as Options would.
+    apply_remote_env(&mgr);
+    // aria2 RPC, Click'n'Load and remote control, when the settings have them on.
     {
         let listeners = app.listeners();
         tokio::spawn(async move { listeners.apply().await });
@@ -577,6 +590,39 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
         tracing::error!("could not save the download list before stopping; the most recent changes may be lost");
     }
     Ok(())
+}
+
+/// `REIDM_REMOTE=on|off`, `REIDM_REMOTE_PORT`, `REIDM_REMOTE_PASSWORD`: remote control for a
+/// machine without a window (a server, a container), set at each start.
+fn apply_remote_env(mgr: &reidm_core::Manager) {
+    let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let mut patch = reidm_core::SettingsPatch::default();
+    match var("REIDM_REMOTE").as_deref() {
+        Some("on" | "1" | "true" | "yes") => patch.remote_access = Some(true),
+        Some("off" | "0" | "false" | "no") => patch.remote_access = Some(false),
+        Some(other) => tracing::warn!("REIDM_REMOTE={other:?}: use on or off"),
+        None => {}
+    }
+    if let Some(p) = var("REIDM_REMOTE_PORT") {
+        match p.parse::<u16>() {
+            Ok(p) => patch.remote_port = Some(p),
+            Err(_) => tracing::warn!("REIDM_REMOTE_PORT={p:?} is not a port"),
+        }
+    }
+    if let Some(pw) = var("REIDM_REMOTE_PASSWORD") {
+        // Only when it changed: hashing it afresh at every start would sign every device out.
+        let current = mgr.settings().remote_password_hash;
+        if current.is_empty() || !remote::check_password(&current, &pw) {
+            if pw.chars().count() < 8 {
+                tracing::warn!("REIDM_REMOTE_PASSWORD is shorter than 8 characters; not used");
+            } else {
+                patch.remote_password_hash = Some(remote::hash_password(&pw));
+            }
+        }
+    }
+    if let Err(e) = mgr.update_settings(patch) {
+        tracing::warn!("remote control from the environment: {e:#}");
+    }
 }
 
 /// Stderr always. The daemon also keeps a small log beside its data, where a hang or a failed
@@ -800,6 +846,41 @@ async fn main() -> Result<()> {
             println!("ok");
         }
         Cmd::Mcp => mcp::run().await?,
+        Cmd::Remote { action, port } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": false })).await?,
+                Some("password") => {
+                    // Never an argument: other users can read a command line.
+                    let pw = match std::env::var("REIDM_REMOTE_PASSWORD").ok().filter(|p| !p.is_empty()) {
+                        Some(p) => p,
+                        None => {
+                            eprint!("New password (at least 8 characters): ");
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line)?;
+                            line.trim_end_matches(['\r', '\n']).to_string()
+                        }
+                    };
+                    api_post_empty("/api/settings", serde_json::json!({ "remote_password": pw })).await?;
+                    println!("password set; devices signed in before must sign in again");
+                }
+                Some(other) => bail!("use `reidm remote`, `reidm remote on [--port N]`, `reidm remote off` or `reidm remote password`, not {other:?}"),
+            }
+            let s: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let r = &st["listeners"]["remote"];
+            if s["remote_access"] != true {
+                println!("remote control: off (`reidm remote password`, then `reidm remote on`)");
+            } else if let Some(e) = r["error"].as_str() {
+                println!("remote control: on, but not answering: {e}");
+            } else {
+                println!("remote control: on; open on a phone or computer on this network:");
+                for a in r["addresses"].as_array().into_iter().flatten() {
+                    println!("  {}", a.as_str().unwrap_or(""));
+                }
+            }
+        }
         Cmd::Model { model, include, folder, lm_studio, endpoint, list, later } => {
             // A gated model's token comes from the environment, never the command line, where
             // other users can read it.

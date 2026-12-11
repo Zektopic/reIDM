@@ -11,6 +11,7 @@ impl App {
         let mut open = true;
         let svc = self.snap.service.clone();
         let mut copy: Option<String> = None;
+        let mut set_password: Option<String> = None;
         egui::Window::new("Browser integration")
             .open(&mut open)
             .collapsible(false)
@@ -92,6 +93,33 @@ impl App {
                     }
                     _ => label(ui, p, "Off. Options › Advanced › Answer aria2 RPC calls."),
                 }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Remote control from a phone").strong());
+                match (s.remote_access, l["remote"]["addresses"].as_array(), l["remote"]["error"].as_str()) {
+                    (Some(true), Some(addrs), _) if !addrs.is_empty() => {
+                        label(ui, p, "On a phone or computer on this network, open:");
+                        for a in addrs.iter().filter_map(|a| a.as_str()) {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(RichText::new(a).monospace().color(p.text)));
+                                if ui.small_button("Copy").clicked() {
+                                    copy = Some(a.to_string());
+                                }
+                            });
+                        }
+                    }
+                    (Some(true), _, Some(e)) => {
+                        ui.label(RichText::new(e).color(p.warn));
+                    }
+                    (Some(true), _, None) => label(ui, p, "On; this computer's network address wasn't found."),
+                    _ => label(ui, p, "Off. Options › Advanced › Remote control from the local network."),
+                }
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.remote_password).password(true).hint_text(if s.remote_password_set == Some(true) { "new password" } else { "password, 8 characters or more" }).desired_width(220.0));
+                    let ok = self.remote_password.chars().count() >= 8;
+                    if ui.add_enabled(ok, egui::Button::new("Set password")).clicked() {
+                        set_password = Some(std::mem::take(&mut self.remote_password));
+                    }
+                });
                 ui.add_space(4.0);
                 ui.label(RichText::new("Click'n'Load").strong());
                 match (s.click_n_load, l["click_n_load"]["error"].as_str()) {
@@ -102,6 +130,15 @@ impl App {
                     _ => label(ui, p, "Off. Options › Advanced › Answer Click'n'Load."),
                 }
             });
+        if let Some(pw) = set_password {
+            self.cmd.run(move |c| {
+                let r = c.post("/api/settings", serde_json::json!({ "remote_password": pw }));
+                reply(move |app: &mut App| match r {
+                    Ok(_) => app.toast("Password set. Devices signed in before must sign in again."),
+                    Err(e) => app.toast(format!("The password wasn't set: {e}")),
+                })
+            });
+        }
         if let Some(c) = copy {
             self.copy_text(ctx, c);
             self.toast("Copied");

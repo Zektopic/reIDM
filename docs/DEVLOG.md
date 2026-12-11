@@ -9,6 +9,45 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — Remote control from the local network; reIDM in Docker (0.15.0)
+
+**Context.** Mister Download Manager can be run on a server and controlled from a phone. reIDM's
+web view answered only `127.0.0.1`, with the API token embedded in its page — fine for this
+computer, unusable from another.
+
+**Decision.** A separate listener (`remote.rs`), off by default, started by `listeners.rs` like
+aria2 RPC, on every IPv4 address — and a check of every request's peer address: loopback, private,
+link-local or CGNAT (Tailscale), else 403. Checking the peer rather than choosing interfaces means a
+router forwarding the port can't bring the internet in, and a container's bridge network works.
+Sign-in is a password, stored as a salted PBKDF2-SHA256 hash (100,000 iterations; written on
+`sha2` with a test against RFC 7914's vector rather than another dependency), compared in
+constant time, five wrong ones per address per minute; the session is a random cookie,
+`HttpOnly; SameSite=Strict`, kept in memory (a restart signs devices out; so does a new password,
+since the listener restarts on it). Cross-site requests: every change needs `X-Reidm-Remote`,
+which a page of another site can't send without a preflight that is never answered, and a
+same-page `Origin` when there is one. What a device may do is deliberately less than the window:
+add (web, FTP, magnet), list, pause, resume, restart, remove keeping files — nothing that opens or
+deletes files on this computer, changes settings or stops reIDM. The settings API takes the
+password and stores only the hash; it never answers either, only `remote_password_set`.
+
+A server sets it up from its environment (`REIDM_REMOTE`, `REIDM_REMOTE_PORT`,
+`REIDM_REMOTE_PASSWORD`, applied at each start; the password re-hashed only when it changed, so a
+restart doesn't sign devices out). `packaging/docker/Dockerfile` builds only `reidm` (no window),
+with ffmpeg, running as uid 1000, `/data` and `/downloads` as volumes.
+
+**Alternatives rejected.** Serving the existing web view to the LAN with its token (anyone on the
+network could read it from the page). HTTPS with a self-signed certificate (phones warn loudly
+and people click through; the local network and a password are what MDM and Prism offer too).
+Pairing codes (a password works from any browser, with nothing to install).
+
+**Evidence.** Unit tests: which addresses are local (IPv4, IPv6, mapped), the PBKDF2 vector and
+salted hashes, the same-page rule. A web test over real HTTP: on without a password says so; a
+short password is refused; the hash never in the settings answer or the file's plain text;
+signed out gets the sign-in page and 401; a wrong password sets no cookie; the right one sets an
+`HttpOnly; SameSite=Strict` cookie; a change without the header is 403, with it adds; `file://` and
+`open` are refused; the sixth guess in a minute is 429; off, an open connection gets 503 and the
+port closes. The Docker image was built and run here (see below).
+
 ## 2026-12-11 — AI models from Hugging Face; portable mode (0.14.0)
 
 **Context.** The owner asked for all the other projects' features. Prism downloads models from

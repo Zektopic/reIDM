@@ -439,6 +439,7 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
@@ -504,7 +505,7 @@ What the service is able to do right now.
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
 | `show` | goes up by one each time something asks for the window ([`POST /api/window/show`](#post-apiwindowshow)); a window that sees it go up comes forward (from 0.9) |
 | `offers` | how many lists of links wait in *Links from the browser* ([Links to pick from](#links-to-pick-from)) (from 0.9) |
-| `listeners` | `{ "aria2": { "on", "address", "error" }, "click_n_load": { "on", "error" } }`: whether each answers, and why not when it should (a port another program holds) (from 0.10) |
+| `listeners` | `{ "aria2": { "on", "address", "error" }, "click_n_load": { "on", "error" }, "remote": { "on", "addresses", "error" } }`: whether each answers, and why not when it should (a port another program holds) (from 0.10) |
 
 ## When everything is done
 
