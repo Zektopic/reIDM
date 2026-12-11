@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.19.0
+
+### Added
+
+* **Debrid accounts**: Real-Debrid, AllDebrid, Premiumize and TorBox. A link of a file host the
+  account supports (1fichier, Rapidgator and hundreds more) downloads at full speed through your
+  own account: each time such a download starts or resumes, the account gives a direct link on its
+  servers, which reIDM fetches over many connections; the list keeps the host's link, so a
+  download resumed tomorrow gets a fresh one. Tasks › *Debrid accounts…* (also in Options),
+  `reidm debrid set|on|off|remove|check|test`, `GET /api/debrid`, `POST /api/debrid/check`,
+  `POST /api/debrid/unrestrict` and the `debrid` setting. Tokens are kept in the settings file
+  (readable by you only) and never sent back by the API or shown in the window.
+
 ## 0.18.0
 
 ### Added

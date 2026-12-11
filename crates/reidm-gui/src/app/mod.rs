@@ -12,6 +12,7 @@ mod browser_links;
 mod commands;
 mod complete;
 mod confirm;
+mod debrid;
 mod feeds;
 mod galleries;
 mod grabber;
@@ -166,6 +167,7 @@ pub struct App {
     models: models::ModelsWindow,
     feeds: feeds::FeedsWindow,
     gallery: galleries::GalleryWindow,
+    debrid: debrid::DebridWindow,
     /// The remote control password being typed in Help › Browser integration.
     remote_password: String,
 }
@@ -250,6 +252,7 @@ impl App {
             models: Default::default(),
             feeds: Default::default(),
             gallery: Default::default(),
+            debrid: Default::default(),
             remote_password: String::new(),
         }
     }
@@ -481,6 +484,7 @@ impl eframe::App for App {
         self.models_window(&ctx, &p);
         self.feeds_window(&ctx, &p);
         self.gallery_window(&ctx, &p);
+        self.debrid_window(&ctx, &p);
         self.props_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);
