@@ -39,7 +39,7 @@ flowchart LR
 |---|---|
 | **`reidm daemon`** | The service: the download engine, the HTTP API and web view on port 61002. Everything else is a client of it. |
 | **`reidm-gui`** | The desktop window (egui). It polls `/api/downloads` about three times a second and renders it; every button is an API call. Starts the service if it isn't running. |
-| **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). |
+| **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). `reidm mcp` is the same calls as an MCP server for AI agents ([AI_AGENTS.md](AI_AGENTS.md)). |
 | **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. Registered under Prism's, Mister Download Manager's and Awesome Downloader's host names (where those apps aren't installed), it translates their extensions' messages into the service's `/ext/add` and `/api/*` requests ([below](#other-download-managers-extensions)). |
 | **reIDM's extension** | `extension/`, a Manifest V3 extension for Chromium browsers ([BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md)). |
 
@@ -364,6 +364,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/install.rs` | native-messaging registration, extension staging |
 | `crates/reidm-host` | the native-messaging helper; `compat/` translates other download managers' extensions |
 | `crates/reidm/src/offers.rs` | links from the browser waiting to be picked |
+| `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |

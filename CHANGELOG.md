@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+### Added
+
+* **reIDM for AI agents.** `reidm mcp` is a Model Context Protocol server: Claude, Cursor, VS Code
+  and other agents add downloads (files, video pages, magnet links), follow them, wait until they
+  finish, pause, resume and remove them (their files kept) and set the speed limit. It starts
+  reIDM's service when needed. `claude mcp add reidm -- reidm mcp`; see
+  [docs/AI_AGENTS.md](docs/AI_AGENTS.md).
+
+### Changed
+
+* The command line's log lines go to standard error, never standard output.
+
 ## 0.10.0
 
 ### Added
