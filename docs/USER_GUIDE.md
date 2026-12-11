@@ -12,6 +12,7 @@ Opening the window starts the service if it isn't running.
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
   - [Queues of your own](#queues-of-your-own)
+- [Image galleries](#image-galleries)
 - [RSS feeds](#rss-feeds)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
@@ -404,6 +405,22 @@ ask for a model with the `add_model` tool.
 **Gated or private models** (Llama, Gemma…) need you to accept their terms on their page and your
 Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
 hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
+
+## Image galleries
+
+**Tasks › Add image gallery…** downloads every image of a gallery, album or profile: paste its page
+(Imgur, Reddit, Pixiv, DeviantArt, Flickr, Tumblr and the many other sites
+[gallery-dl](https://github.com/mikf/gallery-dl) knows) and **List files**. Every file is ticked;
+untick what you don't want (**All** / **None**), then **Download** or **Download later…**. Each
+file is an ordinary download — many connections, resumable, one line in the list — saved into
+`Images/<site>/<gallery>/` in your download folder. A video in a gallery is fetched through yt-dlp,
+as video pages are.
+
+The first time, reIDM fetches gallery-dl (the project's own standalone build, checked against the
+SHA-256 GitHub records for it) and keeps it up to date; on a system it has no build for (Linux on
+Arm, say), install gallery-dl yourself (`pip install gallery-dl`) and reIDM uses that. Sites that
+need you to sign in: gallery-dl's own configuration file (cookies, accounts) is used as usual. From
+a terminal: [`reidm gallery`](CLI.md#gallery).
 
 ## RSS feeds
 

@@ -27,6 +27,10 @@ impl App {
                             self.models.open = true;
                             ui.close();
                         }
+                        if ui.button("Add image gallery…").on_hover_text("Every image of a gallery, album or profile, through gallery-dl").clicked() {
+                            self.open_gallery();
+                            ui.close();
+                        }
                         if ui.button("RSS feeds…").on_hover_text("Download new episodes and releases as their feeds list them").clicked() {
                             self.open_feeds();
                             ui.close();

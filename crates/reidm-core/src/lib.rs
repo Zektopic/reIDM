@@ -11,6 +11,7 @@ mod disk;
 pub mod extract;
 pub mod feeds;
 pub mod ftp;
+pub mod gallery;
 pub mod grabber;
 pub mod hf;
 pub mod hosts;

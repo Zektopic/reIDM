@@ -60,6 +60,21 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "add_gallery",
+            "title": "Download an image gallery",
+            "description": "Download every image of a gallery, album or profile page (Imgur, Reddit, Pixiv, DeviantArt, Flickr and the many other sites gallery-dl knows) into Images/<site>/<gallery>/, each an ordinary download. With list, only lists the files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "The gallery's page." },
+                    "list": { "type": "boolean", "description": "Only list the files, numbered from 0, without downloading." },
+                    "indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Only these files, by their numbers in the list." },
+                    "later": { "type": "boolean", "description": "Add to Download Later instead of starting now." }
+                },
+                "required": ["url"]
+            }
+        },
+        {
             "name": "list_downloads",
             "title": "List downloads",
             "description": "reIDM's downloads, newest first, with their state and progress.",
@@ -374,6 +389,23 @@ impl<A: Api> Server<A> {
                 }).collect();
                 Ok((format!("{model}: {} file(s)\n{}", results.len(), lines.join("\n")), json!({ "downloads": results })))
             }
+            "add_gallery" => {
+                let url = args["url"].as_str().ok_or("url is the gallery's page")?;
+                if args["list"].as_bool() == Some(true) {
+                    let g = self.api.post("/api/galleries", json!({ "url": url, "list": true })).await.map_err(e)?;
+                    let files = g["files"].as_array().cloned().unwrap_or_default();
+                    let lines: Vec<String> = files.iter().enumerate().take(200).map(|(i, f)| format!("{i}: {}", f["name"].as_str().unwrap_or(""))).collect();
+                    let more = if files.len() > 200 { format!("\n… and {} more", files.len() - 200) } else { String::new() };
+                    return Ok((format!("{} — {} file(s) into Images/{}\n{}{more}", g["title"].as_str().unwrap_or(""), files.len(), g["folder"].as_str().unwrap_or(""), lines.join("\n")), g));
+                }
+                let body = json!({ "url": url, "indices": args["indices"], "later": args["later"].as_bool().unwrap_or(false) });
+                let v = self.api.post("/api/galleries", body).await.map_err(e)?;
+                let results = v["results"].as_array().cloned().unwrap_or_default();
+                let added = results.iter().filter(|r| r["error"].is_null()).count();
+                let failed: Vec<String> = results.iter().filter_map(|r| r["error"].as_str().map(|err| format!("{} — {err}", r["name"].as_str().unwrap_or("")))).take(10).collect();
+                let text = format!("{}: {added} of {} file(s) added into Images/{}{}", v["title"].as_str().unwrap_or(""), results.len(), v["folder"].as_str().unwrap_or(""), if failed.is_empty() { String::new() } else { format!("\n{}", failed.join("\n")) });
+                Ok((text, json!({ "downloads": results })))
+            }
             "list_downloads" => {
                 let want = args["status"].as_str().unwrap_or("all");
                 let search = args["search"].as_str().map(str::to_lowercase);
@@ -641,7 +673,7 @@ mod tests {
         assert!(Server::new(&f).answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
         let t = call(&f, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
         let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 12);
         for tool in t["result"]["tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             assert!(tool["description"].as_str().unwrap().len() > 20);

@@ -20,6 +20,7 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
+| [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
 | [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
@@ -265,6 +266,27 @@ already running. `RATE` is bytes per second, in binary units: `500K` = 500 KiB/s
 
 A limit for a single download is set in its Properties window, or with
 [`POST /api/downloads/{id}/limit`](API.md#per-download-speed-limit).
+
+### `gallery`
+
+```text
+reidm gallery URL --list                         # number its files
+reidm gallery URL [--only 1,3-9] [--later | --queue QUEUE] [--dir FOLDER]
+```
+
+Lists a gallery's, album's or profile's files through gallery-dl, or downloads them (all, or
+`--only` those numbers from `--list`) into `Images/<site>/<gallery>/`, each as an ordinary
+download. The first run fetches gallery-dl, so it can take a moment.
+
+```text
+$ reidm gallery https://imgur.com/a/abc123 --list
+Iceland road trip 2026 — 24 file(s), into Images/imgur/Iceland road trip 2026
+    1  IMG_4311.jpg
+    …
+$ reidm gallery https://imgur.com/a/abc123 --only 1-10
+Iceland road trip 2026 → Images/imgur/Iceland road trip 2026
+10 queued, 0 resumed, 0 already complete, 0 failed
+```
 
 ### `feed`
 

@@ -721,6 +721,63 @@ pub(crate) fn queue_list(mgr: &Manager) -> serde_json::Value {
     serde_json::Value::Array(out)
 }
 
+#[derive(Deserialize)]
+struct GalleryBody {
+    url: String,
+    /// List the gallery's files instead of adding them.
+    #[serde(default)]
+    list: bool,
+    /// Only these files, by their place in the list; all when missing.
+    #[serde(default)]
+    indices: Option<Vec<usize>>,
+    /// The folder, instead of `<Images>/<site>/<gallery>`.
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    queue: Option<u32>,
+    /// The browser's cookies for the site, for galleries behind a sign-in.
+    #[serde(default)]
+    cookie: Option<String>,
+}
+
+/// An image gallery through gallery-dl: its files listed, or added as downloads.
+async fn gallery(State(app): State<App>, h: HeaderMap, Json(b): Json<GalleryBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if let Some(q) = b.queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+        return (StatusCode::BAD_REQUEST, "the folder must be a full path").into_response();
+    }
+    if b.list {
+        return match app.mgr.gallery(&b.url, b.cookie.as_deref()).await {
+            Ok(g) => Json(g).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+        };
+    }
+    let how = reidm_core::gallery::GalleryAdd { indices: b.indices, dir, opts: AddOptions { later: b.later, queue: b.queue, ..Default::default() }, cookie: b.cookie };
+    match app.mgr.add_gallery(&b.url, how).await {
+        Ok((g, results)) => {
+            let results: Vec<serde_json::Value> = results
+                .into_iter()
+                .map(|(name, r)| match r {
+                    Ok(o) => serde_json::json!({ "name": name, "id": o.id, "outcome": o.outcome }),
+                    Err(e) => serde_json::json!({ "name": name, "error": format!("{e:#}") }),
+                })
+                .collect();
+            Json(serde_json::json!({ "title": g.title, "folder": g.folder, "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
 /// The feeds, each with what it last did.
 async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, false) {
@@ -2015,6 +2072,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
+        .route("/api/galleries", post(gallery))
         .route("/api/feeds", get(feeds))
         .route("/api/feeds/preview", post(feed_preview))
         .route("/api/feeds/:id/check", post(feed_check))

@@ -13,3 +13,6 @@ are used only to say which extension is meant.
 
 reIDM can also answer aria2's JSON-RPC and Click'n'Load, written from aria2's manual and the
 Click'n'Load form posts; it contains no code of aria2, JDownloader or Mister Download Manager.
+
+For videos and image galleries reIDM runs yt-dlp and gallery-dl as separate programs, which it
+fetches from those projects' own releases when first needed; it contains none of their code.
