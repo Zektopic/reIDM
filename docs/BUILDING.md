@@ -126,6 +126,19 @@ cargo build -p reidm
 xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <folder with AriaNg's index.html>]
 ```
 
+### Remote control
+
+`tools/remote-test.mjs` runs a service set up from `REIDM_REMOTE*` (API 61952, remote control
+61980) and drives the phone page in Chromium (8 checks): sign-in, a wrong password, a pasted link
+downloaded byte for byte, another site's form and `fetch` refused, sign-out.
+
+```sh
+cargo build -p reidm
+xvfb-run -a node tools/remote-test.mjs
+```
+
+The image: `docker build -f packaging/docker/Dockerfile --build-arg CARGO_BUILD_JOBS=2 -t reidm .`
+
 ### AI agents (MCP)
 
 `tools/mcp-test.mjs` runs `reidm mcp` as an agent does (14 checks): the handshake and the ten

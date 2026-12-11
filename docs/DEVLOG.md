@@ -46,7 +46,11 @@ short password is refused; the hash never in the settings answer or the file's p
 signed out gets the sign-in page and 401; a wrong password sets no cookie; the right one sets an
 `HttpOnly; SameSite=Strict` cookie; a change without the header is 403, with it adds; `file://` and
 `open` are refused; the sixth guess in a minute is 429; off, an open connection gets 503 and the
-port closes. The Docker image was built and run here (see below).
+port closes. `tools/remote-test.mjs`, the page in Chromium: **8/8** — set up from the environment,
+the sign-in form, a wrong password said, the list, a pasted link downloaded byte for byte and shown
+done, another site's form and `fetch` in the same browser adding nothing, sign-out. The Docker image
+built (782 MB, two compile jobs) and ran: signed out 401, signed in, a download added through
+remote control finished whole into the `/downloads` volume.
 
 ## 2026-12-11 — AI models from Hugging Face; portable mode (0.14.0)
 
