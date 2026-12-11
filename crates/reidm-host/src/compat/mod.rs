@@ -312,7 +312,8 @@ pub mod tests {
 
     #[test]
     fn the_stock_file_types_are_the_extensions() {
-        let defaults = include_str!("../../../../extension/defaults.js");
+        // A Windows checkout may have CRLF line ends.
+        let defaults = include_str!("../../../../extension/defaults.js").replace("\r\n", "\n");
         let start = defaults.find("fileTypes:").unwrap();
         let rest = &defaults[start..defaults[start..].find(",\n  //").map(|e| start + e).unwrap()];
         let listed: String = rest.split('\'').skip(1).step_by(2).collect();

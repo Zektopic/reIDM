@@ -29,7 +29,8 @@ flowchart LR
   GR --> SW
   SW -- "HTTP 61002 /ext/*" --> D
   SW -- "native messaging: launch" --> H
-  H -- "starts" --> D
+  OX[Prism / Mister / Awesome<br>extensions] -- "native messaging:<br>their own protocols" --> H
+  H -- "starts; /ext/add, /api/offers" --> D
   G -- "HTTP 61002 /api/* + token" --> D
   C -- "HTTP 61002 /api/* + token" --> D
 ```
@@ -39,7 +40,7 @@ flowchart LR
 | **`reidm daemon`** | The service: the download engine, the HTTP API and web view on port 61002. Everything else is a client of it. |
 | **`reidm-gui`** | The desktop window (egui). It polls `/api/downloads` about three times a second and renders it; every button is an API call. Starts the service if it isn't running. |
 | **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). |
-| **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. |
+| **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. Registered under Prism's, Mister Download Manager's and Awesome Downloader's host names (where those apps aren't installed), it translates their extensions' messages into the service's `/ext/add` and `/api/*` requests ([below](#other-download-managers-extensions)). |
 | **reIDM's extension** | `extension/`, a Manifest V3 extension for Chromium browsers ([BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md)). |
 
 All four programs run as the user, not as a system service, and talk over `127.0.0.1` only.
@@ -112,6 +113,47 @@ parse, a cookies file made from the browser's cookies, and the page after `--`. 
 the file name before downloading and the final path after merging; progress goes into the same
 fields as any download's. Stopping kills yt-dlp's whole process tree (its process group on Unix,
 `taskkill /T` on Windows); resuming runs it again and it carries on from its `.part` files.
+
+### Other download managers' extensions
+
+From 0.9, `reidm-host` also answers the browser extensions of Prism, Mister Download Manager and
+Awesome Downloader. Each extension finds its app through a native-messaging host of the app's
+name; the service registers `reidm-host` under those names at every start
+(`install::ensure_other_hosts`), **only where the app itself isn't installed**: a manifest that
+names an existing program other than `reidm-host` — in the user's folder, the system's, or (on
+Windows) the HKCU or HKLM registry in either view — is left alone; one naming a program that is
+gone is replaced and kept as `.json.before-reidm`. Turning the option off removes only reIDM's.
+
+```mermaid
+flowchart LR
+  P[Prism extension] -- "dev.prism.host" --> H
+  M[Mister extension] -- "com.misterdownloadmanager.host" --> H
+  A[Awesome Downloader extension] -- "com.awesome.downloader" --> H
+  H[reidm-host<br>compat::Caller] -- "/ext/add (+ within_ms)" --> D[service]
+  H -- "/api/media/info, /api/offers, /api/window/show (token)" --> D
+  D -- "show, offers in /api/status" --> G[window: Links from the browser]
+```
+
+The browser passes the caller's identity (Chromium: the extension's origin; Firefox: its add-on
+ID); `compat::caller` maps it to a protocol, and each message is answered on a thread of its own
+(Prism's extension keeps one connection open and correlates answers by `id`). The translations,
+in `crates/reidm-host/src/compat/`:
+
+- **Prism** (`prism.rs`, its documented protocol 1): `hello`/`status` check the extension in and
+  hand over reIDM's file types; `download` becomes `/ext/add` with `verify` and `within_ms` under
+  the extension's 5 s limit; `batch` becomes an offer; `probeVideo` lists heights from
+  `/api/media/info`; `video` adds the chosen quality or stream; `open` shows the window.
+- **Mister** (`mister.rs`): `hello`/`rules` are answered without starting the service; a bare
+  `url` is a download; `links` an offer; `video` downloads the best quality; the sites its popup
+  excludes or hides the button on are kept in `other-extensions.json` in the data folder.
+- **Awesome Downloader** (`awesome.rs`): `download` only (it captures nothing); YouTube choices,
+  sent as the player's expiring stream addresses or a SABR session, become yt-dlp downloads of the
+  same video by the same format numbers.
+
+Links a page offers wait in the service's memory (`offers.rs`) — at most 20 lists of 5,000 links,
+for an hour — until the window's *Links from the browser* takes or dismisses them. The window
+marks its own `rows` polls with `X-Reidm-Window`, which is how `/api/window/show` knows whether
+to ask the open window forward or let the host start one.
 
 ## The download engine
 
@@ -260,6 +302,7 @@ to `127.0.0.1`, so each entry point says how it tells the two apart.
 | `/` (the web view) | your browser, typing the address | served without the token check, with the token embedded in the page. `Host` and `Origin` checks as above; `frame-ancestors 'none'` so no page can frame it. |
 | `/ext/*` (port 61002) | reIDM's browser extension | the same `Host` rule as `/api/*`, and an `Origin` that is a browser extension, or no `Origin` at all. Browsers set `Origin` themselves; a page can't claim an extension's origin, and can't leave its own off. CORS preflights are answered only for extension origins, so a page can't even send the JSON request. A ping a browser marks `Sec-Fetch-Site: cross-site` (an `<img>` on a page) is answered but not counted as the extension checking in. |
 | `reidm-host` | reIDM's extension | the native-messaging manifest lists exactly one extension ID in `allowed_origins`; the browser refuses every other caller, and the host itself refuses to start the service for any caller but that one. It can start the service and answer a ping, nothing else. |
+| `reidm-host` under another app's name | that app's extension | each manifest lists only that extension's IDs (for Awesome Downloader's unpacked build, the IDs found to be it in the browsers' profiles). The host decides the protocol from the caller the browser names and refuses anyone else; what it may ask of the service is what the extension endpoints allow anyway, plus listing qualities, offering links (which download nothing until the user picks them in the window) and bringing the window up — the last three with the token, which it reads as the window does. Links offered keep their cookies in the service, never in the window. |
 
 What this does and doesn't protect against:
 
@@ -305,7 +348,8 @@ What this does and doesn't protect against:
 | `crates/reidm/src/main.rs` | the CLI and service start-up |
 | `crates/reidm/src/web.rs` | the HTTP API, extension endpoints and web view |
 | `crates/reidm/src/install.rs` | native-messaging registration, extension staging |
-| `crates/reidm-host` | the native-messaging helper |
+| `crates/reidm-host` | the native-messaging helper; `compat/` translates other download managers' extensions |
+| `crates/reidm/src/offers.rs` | links from the browser waiting to be picked |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |
 | `tools/capture-test.mjs` | the real-browser test suite ([BUILDING.md](BUILDING.md#the-real-browser-tests)) |

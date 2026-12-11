@@ -9,6 +9,68 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — Other download managers' extensions work with reIDM (0.9.0)
+
+**Context.** The owner asked for features from three open-source download managers — Prism (MIT),
+Mister Download Manager (GPL-3.0) and Awesome Downloader (MIT) — and for reIDM to work with their
+browser extensions. All three extensions reach their app through a native-messaging host of the
+app's own name, which makes them answerable by any program registered under that name for their
+IDs. This is not the compatibility layer 0.8.0 removed: that one was built from a closed product's
+decompiled extension; these protocols are open — Prism documents its own — and were implemented
+from their message formats, with no code of those projects in reIDM (MDM's GPL forbids copying
+into MIT code; talking to its extension is interoperability). The full comparison is in
+`docs/reviews/2026-12/other-download-managers.md`.
+
+**Decision.** `reidm-host` gains `compat/`: the browser names the caller, `compat::caller` maps it to
+a protocol, and each message is translated into the requests reIDM's own extension makes
+(`/ext/add` with `verify`), plus three token-guarded ones (`/api/media/info`, `/api/offers`,
+`/api/window/show`). The service registers the three host names at every start **only where the
+app isn't installed** — the rule MDM itself follows: a manifest naming an existing other program,
+in the user's folder or the system's (HKCU or HKLM, both views, on Windows), wins; one naming a
+program that is gone is replaced and kept as `.before-reidm`. A user who has both keeps the other
+app's extension with that app.
+
+Three things the protocols forced:
+
+- **Prism waits 5 s** for a captured download's answer, then lets the browser download it. reIDM's
+  check can take 12 s, so a slow server could end up downloaded twice. `/ext/add` takes
+  `within_ms`: the service drops its own check and refuses before the caller gives up (4 s for
+  Prism, 19 s for Mister's 30 s).
+- **A page's links are not downloads.** Prism's `batch` and MDM's `links` carry every link of a
+  page; their apps show a picker. They now wait in the service (`offers.rs`, in memory, bounded,
+  an hour) and the window's new *Links from the browser* shows them, files ticked. The same
+  window will serve Click'n'Load, which any web page can call: nothing reaches the download list
+  without the user's click.
+- **Awesome Downloader's YouTube** sends the player's own stream addresses or a SABR session. Both
+  expire and SABR is the player's private protocol, so its choice becomes a yt-dlp download of
+  the same video (from the page's address, or the session's video ID) by the same format numbers.
+
+The window has to come forward for the picker and for *Open Prism*: it marks its `rows` polls with
+`X-Reidm-Window`, the service counts show requests in `/api/status`, and the host starts
+`reidm-gui` when no window polled in 15 s. Mister's video button downloads the best quality: its
+quality menu needs the look-up to live in the service across one-shot host processes, which is a
+follow-up. yt-dlp now gets `--referer` from the request, which all three extensions' streams need.
+
+**Alternatives rejected.** One host binary per protocol (three more programs to sign, package and
+keep registered; the caller already says who it is). Deciding the protocol from the message's shape
+(an unknown extension admitted under one name could then speak another's protocol). Starting a
+page's links at once, or as *Download later* (hundreds of web pages in the list). Building Prism's
+extension for the tests (its build runs its own npm scripts; the published zip is used instead).
+
+**Evidence.** Unit tests: 34 in `reidm-host` (each protocol against a stand-in service, the caller
+rules, the 1 MiB answer limit), 6 new in `reidm` (registration: another app's working manifest kept,
+a stale one replaced and backed up, an app installed for everyone wins, Awesome's unpacked ID found
+in a profile; offers bounded and cookie-free), 4 new web tests (deadline, offers, window, setting),
+2 in the window. Real browser, `tools/other-extensions-test.mjs` in Chromium 160 with Prism's
+published extension 1.3.1, MDM's and Awesome Downloader's unpacked extensions: **25/25** — each
+extension's downloads reach reIDM byte for byte with the page's cookie and the browser keeps
+nothing, a web page named like a file stays with the browser, Prism's and MDM's hellos name them in
+the status, links wait until picked, Awesome's ordinary downloads stay with the browser, and a
+stopped reIDM is started by the first message.
+
+**Follow-ups.** aria2 JSON-RPC and Click'n'Load (MDM's; from aria2's manual and the CNL description,
+not MDM's code), an MCP server, MDM's quality menu, per-host connection memory; see the review.
+
 ## 2026-10-26 — The third-party extension support leaves, and the review's 15 findings are fixed (0.8.0)
 
 **Context.** The owner asked for the decompiled reference material to leave the working tree

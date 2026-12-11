@@ -342,15 +342,29 @@ Prints the folder to choose in the browser's *Load unpacked* (and refreshes it).
 
 ```text
 reidm install-host
+reidm install-host --dir <NativeMessagingHosts folder> [--firefox]
 reidm uninstall-host
 ```
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
-Chromium, Edge, Brave, Vivaldi and Opera for the current user. reIDM's extension uses it to
-start the service.
+Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user. reIDM's extension uses
+it to start the service.
 
-The service registers it by itself at every start, so `install-host` is mostly for repairing. A
-registration made by an installer is left alone.
+It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
+Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
+`com.awesome.downloader`), so those extensions hand their downloads to reIDM — but only where
+that app isn't installed: a working registration of the app's own, for you or for every user, is
+left alone. Off when *Take downloads from other managers' extensions* is off in Options; see
+[Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions).
+`uninstall-host` removes reIDM's registrations of those names too, never another app's.
+
+`--dir` writes every manifest into one folder instead, for a browser reIDM doesn't know: a
+profile of its own (`--user-data-dir`, whose `NativeMessagingHosts` folder it is), a portable
+browser. `--firefox` says the folder is Firefox's. The same rule applies there, and Awesome
+Downloader's unpacked extension is looked for in that profile as well.
+
+The service registers everything by itself at every start, so `install-host` is mostly for
+repairing. A registration made by an installer is left alone.
 
 ## Other
 

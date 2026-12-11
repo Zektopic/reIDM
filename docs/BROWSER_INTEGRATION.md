@@ -299,6 +299,53 @@ most people need are at the top; the rest are under **Advanced**.
 | Look for video and audio | on | Media detection, the popup's list and the quality picker. Off: no page is watched — the extension's page hook isn't loaded and the video button doesn't appear. |
 | Never capture or list addresses starting with | `blob:`, `data:`, … | Address prefixes the extension ignores entirely. |
 
+## Other download managers' extensions
+
+Already have the browser extension of **Prism**, **Mister Download Manager** or **Awesome
+Downloader**? You can keep it. reIDM answers those extensions in place of their apps (from 0.9),
+so what they hand over goes to reIDM — there is nothing to install in the browser, and reIDM's
+own extension isn't needed alongside.
+
+| Extension | What reIDM takes from it | Differences from its own app |
+|---|---|---|
+| **Prism** (Chrome Web Store; Firefox) | downloads it takes from the browser; *Download with Prism*; the video button's qualities (listed by reIDM's yt-dlp) and the streams it found on a page; *Download all links / images / videos / selection links* | *Open Prism* opens reIDM. Its FTP downloads, and a form's download, stay with the browser |
+| **Mister Download Manager** (Chrome Web Store; Firefox) | downloads it takes from the browser; *Download with …*; the button over a video (the best quality: its quality menu isn't offered); the right-click menu's links | The popup's *don't download from this site* and *hide the button here* are kept by reIDM. Its popup's list of downloads stays empty |
+| **Awesome Downloader** (store or unpacked) | *Download with Awesome Downloader*; its menu over a video | Its YouTube qualities are downloaded through yt-dlp, by the same format numbers. An HLS stream whose sound is a separate playlist is refused with an explanation. Ordinary downloads stay with the browser, as that extension intends |
+
+**How.** Each of these extensions talks to its app through a native-messaging host of the app's
+own name: `dev.prism.host`, `com.misterdownloadmanager.host`, `com.awesome.downloader`. At every
+start, reIDM registers its helper (`reidm-host`) under those names, for each browser it knows —
+**only where that app isn't installed**:
+
+- a registration of the app's own that works (its program exists), for you or for every user, is
+  left alone — the app keeps its extension;
+- a registration naming a program that is gone (the app was uninstalled) is replaced, and the
+  old file kept beside it as `<name>.json.before-reidm`;
+- Awesome Downloader's unpacked extension has no fixed ID, so reIDM finds it in the browsers'
+  profiles — reading only their list of installed extensions — and admits exactly the IDs that
+  are that extension.
+
+The helper then checks who is calling (the browser says which extension) and translates its
+messages into the same requests reIDM's own extension makes, with the same checks: a download
+taken from the browser is tried with your cookies first, and if reIDM can't take it — within the
+few seconds that extension waits — the browser keeps it.
+
+**Links from the browser.** *Download all links* and the like start nothing. The links wait in
+reIDM's **Links from the browser** window — files ticked, pages and pictures to tick by hand —
+until you choose *Download*, *Download later* or *Dismiss*. Their cookies stay in the service and
+never reach the window; a list nobody looked at is dropped after an hour.
+
+**Turning it off.** Options › Advanced › *Take downloads from other managers' extensions*. reIDM
+then removes its registrations of those names at once (never another app's).
+
+**A browser reIDM doesn't know** — a profile of its own, a portable browser:
+`reidm install-host --dir <that profile's NativeMessagingHosts folder>`.
+
+Only one program can answer a host name, so with both reIDM and, say, Prism installed, Prism's
+extension goes to Prism. reIDM's own extension is the one to use with reIDM: it holds downloads
+before the browser saves them, asks with its *Download file info* dialog, and has the resource
+grabber.
+
 ## Privacy and permissions
 
 The extension talks only to reIDM on your own machine (`127.0.0.1`). It reads cookies **only for
@@ -330,7 +377,8 @@ The service only listens on `127.0.0.1`. Its extension endpoints accept requests
 extensions and local programs, and refuse web pages: browsers set the `Origin` header themselves,
 a page can't fake an extension's origin, and reIDM answers cross-origin preflights only for
 extension origins. The control API used by the window needs a per-run token kept in reIDM's data
-folder. The native-messaging helper admits only this extension's ID. See
+folder. The native-messaging helper admits only this extension's ID, and — under the other
+download managers' host names — only theirs. See
 [ARCHITECTURE.md](ARCHITECTURE.md#security-model) for the details and the limits of each.
 
 ## When it doesn't connect

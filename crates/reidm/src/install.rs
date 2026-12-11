@@ -182,7 +182,17 @@ pub fn install_into(dir: &Path, firefox: bool) -> Result<()> {
     if write_if_changed(&f, &reidm_manifest(&host, firefox))? {
         println!("wrote {}", f.display());
     }
-    let awesome = awesome_unpacked_ids();
+    // The folder's parent is the browser's user-data folder: its profiles count too.
+    let mut awesome = awesome_unpacked_ids();
+    if let Some(root) = dir.parent() {
+        for p in [root.join("Default"), root.to_path_buf()] {
+            for id in awesome_in_profile(&p) {
+                if !awesome.contains(&id) {
+                    awesome.push(id);
+                }
+            }
+        }
+    }
     for h in &OTHER_HOSTS {
         if let Some(line) = place(dir, h, firefox, &host, true, &awesome, false)? {
             println!("{line}");
@@ -372,7 +382,9 @@ fn holder(manifest: &Path, host: &Path) -> Holder {
 }
 
 /// Folders browsers read for every user, where an app's package puts its manifest: one there
-/// means the app is installed, whatever the user's own folder holds.
+/// means the app is installed, whatever the user's own folder holds. (Windows has the registry's
+/// HKLM instead, read in `ensure_other_hosts`.)
+#[cfg(not(windows))]
 fn system_dirs(firefox: bool) -> Vec<PathBuf> {
     let d: &[&str] = match (std::env::consts::OS, firefox) {
         ("linux", true) => &["/usr/lib/mozilla/native-messaging-hosts", "/usr/lib64/mozilla/native-messaging-hosts"],
@@ -390,13 +402,13 @@ fn system_dirs(firefox: bool) -> Vec<PathBuf> {
             "/Library/Microsoft/Edge/NativeMessagingHosts",
             "/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts",
         ],
-        // Windows registers hosts in the registry, read in `ensure_other_hosts`.
         _ => &[],
     };
     d.iter().map(PathBuf::from).collect()
 }
 
 /// Is `h` registered for every user by its own app?
+#[cfg(not(windows))]
 fn installed_for_everyone(h: &OtherHost, firefox: bool, host: &Path) -> bool {
     system_dirs(firefox).iter().any(|d| holder(&d.join(format!("{}.json", h.name)), host) == Holder::Theirs)
 }

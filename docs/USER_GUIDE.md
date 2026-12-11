@@ -334,6 +334,22 @@ JavaScript, or that need you signed in, use the browser extension's **Resource g
 it sees the page as you do. reIDM says so when a page looks script-built rather than reporting
 "nothing found".
 
+## Links from the browser
+
+Another download manager's browser extension (Prism's, Mister Download Manager's, Awesome
+Downloader's — see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions))
+can send a whole page's links: *Download all links*, *all images*, a selection's links. reIDM
+doesn't download them straight away — a page's links are mostly other pages. They wait in **Links
+from the browser**, which comes up by itself:
+
+- **Files** and **Video and audio** are ticked; **Pictures** and **Web pages** are listed to tick by
+  hand. The buttons along the top show one group at a time; **Tick all** and **Tick none** act on
+  the group shown.
+- **Download** adds the ticked links, each with the cookies it came with; **Download later** puts
+  them in the scheduled queue; **Dismiss** drops the list.
+- Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
+  an hour.
+
 ## Import and export
 
 **Tasks › Import** reads a plain list of addresses (one per line, `#` comments allowed).
@@ -373,7 +389,10 @@ or later.
 
 **Advanced settings** (bottom left; reIDM remembers the choice) adds a sixth tab, a grid of
 everything else, each with its unit and a **Default** button. Hover over a name for what it does.
-Those marked *requires restart* apply the next time reIDM starts.
+Those marked *requires restart* apply the next time reIDM starts. Among them, *Take downloads
+from other managers' extensions* (on by default) lets Prism's, Mister Download Manager's and
+Awesome Downloader's browser extensions hand their downloads to reIDM where those apps aren't
+installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions).
 
 | Advanced | Default | |
 |---|---|---|

@@ -67,6 +67,24 @@ use reIDM without the extension (paste links into *Add URL*).
 when it starts, and the browser reads it again when the browser restarts — or immediately if you
 press the reload arrow on the extension's card.
 
+### Prism's, Mister's or Awesome Downloader's extension doesn't reach reIDM
+
+reIDM answers those extensions only where their own app isn't installed (see [Browser
+integration](BROWSER_INTEGRATION.md#other-download-managers-extensions)). Check, in order:
+
+1. **Is that app still installed?** Then its extension talks to it, as it should. Uninstall the
+   app if you want reIDM to take its place, then restart reIDM.
+2. **Is the option on?** Options › Advanced › *Take downloads from other managers' extensions*.
+3. **Is the browser one reIDM knows?** Run `reidm install-host`: it prints what it registered. A
+   browser with a profile of its own needs `reidm install-host --dir <profile>/NativeMessagingHosts`.
+4. **Awesome Downloader loaded unpacked:** its ID follows its folder. reIDM looks for it at every
+   start; after loading it, restart reIDM (or run `reidm install-host`).
+5. **Restart the browser** after any of these: an extension that found no host waits a while
+   before asking again.
+
+The status bar then says *Browser: Prism 1.3.1 · Chrome 141* (or *MDM …*) once the extension has
+said hello.
+
 ## Downloads
 
 **"The file changed on the server since this download began".** The server now has a different
