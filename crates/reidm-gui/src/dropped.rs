@@ -24,7 +24,7 @@ pub enum Dropped {
 /// A link a download can start from.
 fn is_link(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
-    ["http://", "https://", "ftp://", "magnet:?"].iter().any(|p| l.starts_with(p))
+    ["http://", "https://", "ftp://", "ftps://", "magnet:?"].iter().any(|p| l.starts_with(p))
 }
 
 fn extension(name: &str) -> String {
@@ -84,7 +84,7 @@ pub fn download_link(text: &str) -> Option<String> {
     if l.starts_with("magnet:?") && l.contains("xt=urn:") {
         return Some(t.to_string());
     }
-    if !(l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://")) {
+    if !(l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://") || l.starts_with("ftps://")) {
         return None;
     }
     // The path's last part, without the query or fragment.

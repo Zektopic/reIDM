@@ -360,6 +360,35 @@ from the browser**, which comes up by itself:
 - Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
   an hour.
 
+## Archives
+
+A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
+(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept.
+
+- **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
+  12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
+- **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
+- **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
+  Windows its installer's (`7-Zip\7z.exe`), on macOS and Linux `7zz`, `7z` or `7za` on the PATH
+  (the `7zip` or `p7zip` package). Without it, Properties says so.
+- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
+  the other volumes are there too. Password-protected archives are left to you.
+- Nothing is written outside that folder: entries with `..`, absolute paths or links are skipped,
+  and an archive that says it holds more than the drive can spare is refused before anything is
+  written.
+
+## FTP
+
+`ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
+from the browser, the command line or an aria2 program. They go over one connection (FTP servers
+rarely allow more), and a broken transfer resumes where it stopped. reIDM notes the file's size
+and date on the server, and refuses to continue onto a file that has changed since.
+
+To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
+(they are kept with the download, as part of its address). Without them reIDM signs in as
+`anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+proxy in Options is for web addresses.
+
 ## aria2 RPC and Click'n'Load
 
 Two ways for other programs to hand reIDM their downloads, both **off by default** and both

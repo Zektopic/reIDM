@@ -112,8 +112,8 @@ fn download(svc: &dyn Service, m: &Value) -> Value {
             refusal("refused", why)
         }
     };
-    let Some(url) = web_url(m["url"].as_str()).or_else(|| magnet(m["url"].as_str())) else {
-        return keep("reIDM downloads http(s) addresses and magnet links only".into());
+    let Some(url) = web_url(m["url"].as_str()).or_else(|| ftp_url(m["url"].as_str())).or_else(|| magnet(m["url"].as_str())) else {
+        return keep("reIDM downloads http(s), ftp(s) and magnet links only".into());
     };
     if m["method"].as_str().is_some_and(|x| !x.eq_ignore_ascii_case("GET")) {
         return keep("a form's download can only be sent again by the browser".into());
@@ -368,7 +368,7 @@ mod tests {
         for m in [
             json!({ "id": "1", "type": "download", "url": "https://host/a.zip", "method": "POST" }),
             json!({ "id": "2", "type": "download", "url": "blob:https://host/123" }),
-            json!({ "id": "3", "type": "download", "url": "ftp://host/a.zip" }),
+            json!({ "id": "3", "type": "download", "url": "gopher://host/a.zip" }),
         ] {
             let r = answer(&svc, &m);
             assert_eq!(r["accepted"], false, "{m} → {r}");

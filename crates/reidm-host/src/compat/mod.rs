@@ -116,6 +116,13 @@ pub fn web_url(s: Option<&str>) -> Option<String> {
     (matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() && u.host_str().is_some()).then(|| u.to_string())
 }
 
+/// An ftp(s) address, which reIDM downloads too: no spaces or control characters.
+pub fn ftp_url(s: Option<&str>) -> Option<String> {
+    let s = s?.trim();
+    let u = url::Url::parse(s).ok()?;
+    (matches!(u.scheme(), "ftp" | "ftps") && u.host_str().is_some() && s.len() <= 16 * 1024 && !s.chars().any(|c| c.is_whitespace() || c.is_control())).then(|| u.to_string())
+}
+
 /// A magnet link, as typed (reIDM's service reads it).
 pub fn magnet(s: Option<&str>) -> Option<String> {
     let s = s?.trim();

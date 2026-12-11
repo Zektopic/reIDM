@@ -135,6 +135,11 @@ enum Cmd {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Extract a finished archive into a folder beside it (ZIP, tar.gz; 7z and RAR with 7-Zip).
+    Extract {
+        /// The download's number, as `reidm list` shows it.
+        id: u64,
+    },
     /// What reIDM has learnt about servers' connection limits: list, `forget <host>`, `forget-all`.
     Hosts {
         /// `forget` or `forget-all`; nothing to list.
@@ -764,6 +769,22 @@ async fn main() -> Result<()> {
             println!("ok");
         }
         Cmd::Mcp => mcp::run().await?,
+        Cmd::Extract { id } => {
+            api_post_empty(&format!("/api/downloads/{id}/extract"), serde_json::json!({})).await?;
+            // It runs in the service; wait for it here, as a command is expected to.
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let d: serde_json::Value = serde_json::from_str(&api_get(&format!("/api/downloads/{id}")).await?)?;
+                match d["extracted"]["state"].as_str() {
+                    Some("done") => {
+                        println!("extracted {} file(s) into {}", d["extracted"]["files"], d["extracted"]["folder"].as_str().unwrap_or_default());
+                        break;
+                    }
+                    Some("failed") => bail!("{}", d["extracted"]["error"].as_str().unwrap_or("extraction failed")),
+                    _ => {}
+                }
+            }
+        }
         Cmd::Hosts { action, host } => match (action.as_deref(), host) {
             (None, _) => {
                 let v: serde_json::Value = serde_json::from_str(&api_get("/api/hosts").await?)?;

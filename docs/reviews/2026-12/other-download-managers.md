@@ -112,8 +112,8 @@ Details worth knowing, met while making reIDM answer them:
 | 3 | ✔ 0.11 — **MCP server** (`reidm mcp`) | Prism, MDM | AI agents add, follow and wait for downloads; reIDM's API already has every call it needs | small |
 | 4 | ✔ 0.12 — **Per-host connection memory** | Prism, MDM | A server that refuses extra connections is remembered instead of rediscovered | small |
 | 5 | ✔ 0.12 — **Subtitles, SponsorBlock, FLAC** for videos | Prism | yt-dlp flags behind the existing video window | small |
-| 6 | **Archive extraction after download** | MDM | Common request; 7-Zip on the system for 7z/rar | medium |
-| 7 | **FTP/FTPS** | Prism, MDM | Stated as missing in reIDM's README | medium |
+| 6 | ✔ 0.13 — **Archive extraction after download** | MDM | Common request; 7-Zip on the system for 7z/rar | medium |
+| 7 | ✔ 0.13 — **FTP/FTPS** (one connection; resume) | Prism, MDM | Stated as missing in reIDM's README | medium |
 | 8 | ✔ 0.12 — **Mister's quality menu** (`videoLookup`) | MDM | Its extension's button would offer qualities instead of downloading the best | small, needs a look-up cache in the service |
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
 

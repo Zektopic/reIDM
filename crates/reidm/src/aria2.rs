@@ -265,9 +265,9 @@ impl Aria2 {
         // The URIs of one call are mirrors of one file: reIDM downloads from the first it can.
         let url = uris.into_iter().find(|u| {
             let l = u.to_ascii_lowercase();
-            l.starts_with("http://") || l.starts_with("https://") || l.starts_with("magnet:?")
+            l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://") || l.starts_with("ftps://") || l.starts_with("magnet:?")
         });
-        let url = url.ok_or_else(|| err("reIDM downloads http(s) addresses and magnet links; none was given"))?;
+        let url = url.ok_or_else(|| err("reIDM downloads http(s), ftp(s) and magnet links; none was given"))?;
         let opts = p.get(1).cloned().unwrap_or(Value::Null);
         let (req, add, limit) = self.request(url, &opts)?;
         let o = self.mgr.add_with(req, add).map_err(|e| err(format!("{e:#}")))?;
@@ -803,7 +803,7 @@ mod tests {
         let (m, d) = mgr("add");
         let a = Aria2::new(m.clone(), 6800, "s3cret-s3cret-s3cret".into(), false);
         let t = json!("token:s3cret-s3cret-s3cret");
-        let r = call(&a, "aria2.addUri", json!([t, ["ftp://x/a.iso", "http://127.0.0.1:9/a.iso"], {
+        let r = call(&a, "aria2.addUri", json!([t, ["sftp://x/a.iso", "http://127.0.0.1:9/a.iso"], {
             "out": "../evil/renamed.iso", "dir": d.join("in").to_string_lossy(), "pause": "true",
             "header": ["Cookie: s=1", "Referer: https://site/page", "X-Other: y"], "max-download-limit": "1M",
             "checksum": "sha-256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -862,7 +862,7 @@ mod tests {
         let a = Aria2::new(m, 6800, "s3cret-s3cret-s3cret".into(), false);
         let t = "token:s3cret-s3cret-s3cret";
         assert!(call(&a, "aria2.shutdown", json!([t]))["error"]["message"].as_str().unwrap().contains("not stopped"));
-        assert_eq!(call(&a, "aria2.addUri", json!([t, ["ftp://x/a"]]))["error"]["code"], 1);
+        assert_eq!(call(&a, "aria2.addUri", json!([t, ["sftp://x/a"]]))["error"]["code"], 1);
         assert_eq!(call(&a, "aria2.changeGlobalOption", json!([t, { "max-overall-download-limit": "2M", "bt-tracker": "udp://x" }]))["result"], "OK");
         assert_eq!(a.mgr.settings().speed_limit, 2 << 20);
         assert!(a.mgr.settings().limit_enabled);

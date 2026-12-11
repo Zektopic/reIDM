@@ -9,6 +9,43 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — FTP and FTPS; archives extracted (0.13.0)
+
+**Context.** Items 6 and 7 of the review. reIDM's README listed "No FTP" among its limits; Prism and
+Mister both download over FTP. Mister extracts archives after downloading them.
+
+**FTP.** `ftp.rs`, on `suppaftp` 13 (MIT/Apache, tokio and rustls with ring, as reIDM already
+uses): one connection, `TYPE I`, `REST` to resume. Not split: FTP servers rarely allow several
+logins from one client, and the ones that do gain little over one stream on a local line. FTP has
+no `ETag`, so `SIZE` and `MDTM` stand in: recorded on the first run, checked on every resume, and
+a difference is `ChangedOnServer` — never continued, as for HTTP. Progress is recorded only once
+it is on disk, as everywhere else, and *before* the server is asked how the transfer ended: the
+test server's `426` after a cut-off made the first version drop the bytes it had (caught by the
+resume test). A captured FTP download is checked by signing in and asking its size, as an HTTP one
+is probed. `ftps://` is explicit FTPS with the web's certificate roots; credentials come from the
+address, `anonymous` otherwise. Prism's and Mister's translators and aria2's `addUri` take FTP
+addresses now; tests that used `ftp://` as an unsupported example use `gopher://`.
+
+**Archives.** `extract.rs`: ZIP (the `zip` crate, deflate only) and tar.gz (`tar` + flate2) by
+reIDM, everything else by 7-Zip when it is on the system (`-p` with no password so an encrypted
+archive fails rather than waits; `-snl-`; `--` before the name; links it made are removed after).
+Into a new folder beside the archive, which is kept: deleting a user's download is not something
+an extractor should do. Entries are placed through `safe_path` (no `..`, roots or drive letters),
+links skipped, the declared size checked against the free space less what Options keeps free, and
+a failed extraction's folder renamed `(incomplete)` so half an archive doesn't pass for all of it.
+Automatic after a download when *Extract archives when they finish* is on; by hand from
+Properties, `reidm extract`, or `POST /api/downloads/{id}/extract`. The item's `extracted` says
+how it went.
+
+**Evidence.** FTP, against a small FTP server in `tests/ftp.rs`: a signed-in download byte for
+byte (and a wrong password failing with its reason); a transfer cut off at 300 kB failing with its
+bytes kept, then resumed with `REST` to the exact file; a file replaced on the server between the
+two refused. Extraction: unit tests for names, volumes, hostile paths, ZIP (with `../evil.txt`),
+tar.gz with a symlink to `/etc/passwd`, the free-space refusal, and 7-Zip's arguments with a
+stand-in; an engine test downloads a ZIP with the setting on and finds it extracted beside it,
+the escape entry skipped and the archive byte for byte. Not tested: FTPS against a real server
+(the test server is plain), and real 7-Zip (none on this machine; its arguments are checked).
+
 ## 2026-12-11 — Servers' connection limits remembered; subtitles, SponsorBlock, FLAC; Mister's quality menu (0.12.0)
 
 **Context.** Items 4, 5 and 8 of the review: Prism and Mister both remember a server's connection

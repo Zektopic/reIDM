@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.0
+
+### Added
+
+* **FTP and FTPS.** `ftp://` and `ftps://` addresses download like any other — from Add URL, the
+  browser (Prism's and Mister's extensions send them too), aria2 RPC, the command line or an AI
+  agent — over one connection, resumed with `REST` where they stopped. The server's size and date
+  are recorded and checked on every resume, so a file that changed is never continued onto the
+  old one. The address's user name and password sign in; without them, `anonymous`. `ftps://` is
+  explicit FTPS (`AUTH TLS`), checked against the usual certificate roots. Taken from the browser,
+  an FTP address is checked first (signing in and asking its size), as an HTTP one is.
+* **Archives are extracted** into a folder beside them, named after them; the archive is kept.
+  Options › Advanced › *Extract archives when they finish* (off by default), or *Extract* in a
+  finished archive's Properties, or `reidm extract <id>`. ZIP and tar.gz by reIDM itself; 7z, RAR
+  and other formats with 7-Zip when it is installed. Nothing lands outside the folder (`..`,
+  absolute paths and links are skipped), and what an archive holds is checked against the free
+  space first. Split archives are extracted from their first volume.
+
 ## 0.12.0
 
 ### Added

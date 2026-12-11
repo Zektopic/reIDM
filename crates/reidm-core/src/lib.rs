@@ -8,6 +8,8 @@
 pub mod category;
 pub mod checksum;
 mod disk;
+pub mod extract;
+pub mod ftp;
 pub mod grabber;
 pub mod hosts;
 mod limiter;
@@ -258,6 +260,9 @@ pub struct Item {
     /// A torrent's name, files, peers and what it has shared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentStatus>,
+    /// A finished archive's extraction, when there has been one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extracted: Option<extract::Extraction>,
     /// Where the unfinished data is, once there is some. Recorded rather than worked out again
     /// each time, so that changing the temporary folder (or losing the settings) does not start
     /// every unfinished download again from nothing and leave its old data behind. Lists from
@@ -967,6 +972,55 @@ impl Manager {
         w
     }
 
+    /// Extract a finished archive into a folder beside it, in the background; its progress and
+    /// outcome are the item's [`Item::extracted`]. Refused for what isn't a finished archive.
+    pub fn extract(&self, id: u64) -> Result<()> {
+        let path = {
+            let mut db = self.0.db.lock().unwrap();
+            let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
+            if it.status != Status::Done {
+                bail!("only a finished download can be extracted");
+            }
+            if it.torrent.is_some() || it.request.media.is_some() {
+                bail!("a torrent's or a video's files are not extracted by reIDM");
+            }
+            if extract::kind_of(&it.path).is_none() {
+                bail!("{} is not an archive reIDM extracts (ZIP, tar.gz, and with 7-Zip 7z and RAR)", it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+            if matches!(it.extracted, Some(extract::Extraction::Running)) {
+                bail!("it is being extracted already");
+            }
+            if !it.path.is_file() {
+                bail!("{} is no longer there", it.path.display());
+            }
+            let path = it.path.clone();
+            if let Some(it) = db.items.get_mut(&id) {
+                it.extracted = Some(extract::Extraction::Running);
+            }
+            path
+        };
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let floor = me.settings().min_free_space_mib << 20;
+            let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
+            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
+                Ok((folder, files)) => {
+                    tracing::info!("download {id}: extracted {files} file(s) into {}", folder.display());
+                    extract::Extraction::Done { folder, files }
+                }
+                Err(e) => {
+                    tracing::warn!("download {id}: extraction failed: {e:#}");
+                    extract::Extraction::Failed { error: format!("{e:#}") }
+                }
+            };
+            if let Some(it) = me.0.db.lock().unwrap().items.get_mut(&id) {
+                it.extracted = Some(outcome);
+            }
+            me.save();
+        });
+        Ok(())
+    }
+
     /// What has been learnt about servers' connection limits, host by host.
     pub fn host_limits(&self) -> Vec<(String, hosts::Limit)> {
         self.0.hosts.list()
@@ -1204,9 +1258,17 @@ impl Manager {
         if req.torrent.is_some() || torrent::is_torrent_url(&req.url) {
             return self.add_off_runtime(req, opts, None).await;
         }
+        // An FTP address: signing in and asking its size is the check.
+        if ftp::is_ftp(&req.url) && req.media.is_none() {
+            match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+                Ok(r) => r?,
+                Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
+            };
+            return self.add_off_runtime(req, opts, None).await;
+        }
         let u = url::Url::parse(&req.url).context("invalid URL")?;
         if !matches!(u.scheme(), "http" | "https") {
-            bail!("unsupported scheme {:?} (only http/https)", u.scheme());
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         let key = url_key(&u);
         let known = self.0.db.lock().unwrap().with_key(&key).any(|i| same_media(i, req.media.as_ref()));
@@ -1240,8 +1302,12 @@ impl Manager {
             req.torrent = Some(TorrentRequest::default());
         }
         let torrent_ok = req.torrent.is_some() && u.scheme() == "magnet";
-        if !matches!(u.scheme(), "http" | "https") && !torrent_ok {
-            bail!("unsupported scheme {:?} (only http/https, and magnet links)", u.scheme());
+        let ftp_ok = matches!(u.scheme(), "ftp" | "ftps") && req.media.is_none() && req.torrent.is_none();
+        if ftp_ok {
+            ftp::target(&req.url)?;
+        }
+        if !matches!(u.scheme(), "http" | "https") && !torrent_ok && !ftp_ok {
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
@@ -1364,6 +1430,7 @@ impl Manager {
             scheduled: opts.later,
             note: None,
             torrent: None,
+            extracted: None,
             part: None,
             replace: false,
             order: db.next_order,
@@ -1932,6 +1999,7 @@ impl Manager {
                     Status::Failed(format!("{e:#}"))
                 }
             };
+            let done = st == Status::Done;
             let removed = {
                 // Under both locks, so a Resume or Remove arriving now either sees the download
                 // still live (and leaves its request in `live`) or sees it stopped.
@@ -1973,6 +2041,15 @@ impl Manager {
             }
             me.save_now();
             me.pump();
+            // An archive is extracted when it is done, if the settings say so.
+            if done && me.settings().extract_archives {
+                let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
+                if auto {
+                    if let Err(e) = me.extract(id) {
+                        tracing::warn!("download {id}: not extracted: {e:#}");
+                    }
+                }
+            }
         });
     }
 
@@ -2068,6 +2145,9 @@ impl Manager {
         }
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
+        }
+        if ftp::is_ftp(&item.request.url) {
+            return self.run_ftp(id, live, item).await;
         }
         // Downloaded, but it failed its checksum: resuming it checks the file again (the
         // expected value may have been the wrong one) rather than fetching it a second time.

@@ -154,8 +154,8 @@ fn magnet_links_and_torrent_addresses_become_torrents() {
         .add_with(Request { url: "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&tr=udp://t.example:1".into(), ..Default::default() }, reidm_core::AddOptions { later: true, ..Default::default() })
         .unwrap();
     assert_eq!(again.id, a.id);
-    // Not every scheme: only magnet links besides web addresses.
-    assert!(m.add(Request { url: "ftp://example.org/x.zip".into(), ..Default::default() }).is_err());
+    // Not every scheme: only magnet links besides web and FTP addresses.
+    assert!(m.add(Request { url: "gopher://example.org/x.zip".into(), ..Default::default() }).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

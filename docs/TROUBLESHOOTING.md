@@ -85,6 +85,18 @@ integration](BROWSER_INTEGRATION.md#other-download-managers-extensions)). Check,
 The status bar then says *Browser: Prism 1.3.1 · Chrome 141* (or *MDM …*) once the extension has
 said hello.
 
+### An FTP download or an extraction fails
+
+- *the server refused to sign in*: put the user name and password in the address
+  (`ftp://me:password@host/file`); without them reIDM signs in as `anonymous`.
+- *the file changed on the server*: it was replaced since the download began; restart it.
+- An FTP download that stalls at 0 % behind a router: the server may name an address the data
+  connection can't reach; reIDM already uses the server's own address instead, so ask the
+  server's administrator, or try `ftps://` / `ftp://` the other way round.
+- *7z and RAR archives need 7-Zip*: install it (on Linux the `7zip` or `p7zip` package), then
+  choose Extract again. A password-protected archive is left to you.
+- *more than the drive has to spare*: free some space; reIDM keeps the space Options keeps free.
+
 ### aria2 RPC or Click'n'Load doesn't answer
 
 - `reidm aria2` and `reidm click-n-load` say whether each answers, and why not. *Port 6800 is

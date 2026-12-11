@@ -49,6 +49,8 @@ reIDM is made by Zektopic, with its own browser extension.
 - Up to 32 connections per download with **dynamic segmentation**: a connection that finishes early takes over half of the slowest one's remaining part.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
 - Global and per-download **speed limiter**, a **queue** and a **scheduler** (start and stop times, weekdays).
+- **FTP and FTPS** addresses, resumed where they stopped and checked against the server's size and date.
+- **Archives extracted** when they finish (Options › Advanced) or from Properties: ZIP and tar.gz built in, 7z and RAR with 7-Zip.
 - Files sorted into **category folders** (Video, Compressed, Programs…), with unfinished downloads kept in a temporary folder until complete.
 - **Refresh an expired link** and carry on where it stopped — by pasting the new address, or by clicking the link in the browser again.
 
@@ -133,7 +135,7 @@ reIDM is young and moving quickly; see the [changelog](CHANGELOG.md). Things it 
 
 - The browser extension runs in **Chromium-based browsers** and in **Firefox 128 and later** (from extension 1.8; Firefox cannot hold a download before it starts, so a very small one may finish in the browser first). Firefox also needs the add-on signed for a permanent install, or Developer Edition/Nightly; see [docs/BROWSER_INTEGRATION.md](docs/BROWSER_INTEGRATION.md).
 - Video streams on sites other than YouTube are found and listed, but reIDM does not merge their HLS/DASH segments into one file. DRM-protected media cannot be downloaded by any tool.
-- No FTP, no HTTP authentication prompts.
+- No HTTP authentication prompts. FTP and FTPS are downloaded over one connection (resumed with `REST`), not split.
 - The extension isn't on the Chrome Web Store or addons.mozilla.org yet, hence *Load unpacked* or a temporary Firefox add-on.
 
 ## Legal
