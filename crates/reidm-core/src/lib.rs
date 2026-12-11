@@ -9,6 +9,7 @@ pub mod category;
 pub mod checksum;
 mod disk;
 pub mod extract;
+pub mod ftp;
 pub mod grabber;
 pub mod hosts;
 mod limiter;
@@ -1257,9 +1258,17 @@ impl Manager {
         if req.torrent.is_some() || torrent::is_torrent_url(&req.url) {
             return self.add_off_runtime(req, opts, None).await;
         }
+        // An FTP address: signing in and asking its size is the check.
+        if ftp::is_ftp(&req.url) && req.media.is_none() {
+            match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+                Ok(r) => r?,
+                Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
+            };
+            return self.add_off_runtime(req, opts, None).await;
+        }
         let u = url::Url::parse(&req.url).context("invalid URL")?;
         if !matches!(u.scheme(), "http" | "https") {
-            bail!("unsupported scheme {:?} (only http/https)", u.scheme());
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         let key = url_key(&u);
         let known = self.0.db.lock().unwrap().with_key(&key).any(|i| same_media(i, req.media.as_ref()));
@@ -1293,8 +1302,12 @@ impl Manager {
             req.torrent = Some(TorrentRequest::default());
         }
         let torrent_ok = req.torrent.is_some() && u.scheme() == "magnet";
-        if !matches!(u.scheme(), "http" | "https") && !torrent_ok {
-            bail!("unsupported scheme {:?} (only http/https, and magnet links)", u.scheme());
+        let ftp_ok = matches!(u.scheme(), "ftp" | "ftps") && req.media.is_none() && req.torrent.is_none();
+        if ftp_ok {
+            ftp::target(&req.url)?;
+        }
+        if !matches!(u.scheme(), "http" | "https") && !torrent_ok && !ftp_ok {
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
@@ -2132,6 +2145,9 @@ impl Manager {
         }
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
+        }
+        if ftp::is_ftp(&item.request.url) {
+            return self.run_ftp(id, live, item).await;
         }
         // Downloaded, but it failed its checksum: resuming it checks the file again (the
         // expected value may have been the wrong one) rather than fetching it a second time.

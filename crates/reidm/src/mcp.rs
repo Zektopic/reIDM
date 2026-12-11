@@ -550,7 +550,7 @@ mod tests {
         async fn post(&self, path: &str, body: Value) -> Result<Value> {
             self.calls.lock().unwrap().push((path.into(), body.clone()));
             if path == "/api/downloads" {
-                if body["url"].as_str().unwrap().starts_with("ftp:") {
+                if body["url"].as_str().unwrap().starts_with("gopher:") {
                     anyhow::bail!("unsupported scheme \"ftp\" (only http/https)");
                 }
                 return Ok(json!({ "id": 7, "outcome": "new" }));
@@ -594,17 +594,17 @@ mod tests {
     async fn adding_files_and_videos() {
         let f = Fake::with(vec![]);
         let r = call(&f, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "add_download", "arguments": {
-            "urls": ["https://h/a.zip", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "ftp://h/x"], "folder": "/tmp/x"
+            "urls": ["https://h/a.zip", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "gopher://h/x"], "folder": "/tmp/x"
         } } })).await;
         assert_eq!(r["result"]["isError"], false, "{r}");
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("#7 https://h/a.zip — added") && text.contains("ftp://h/x — not added"), "{text}");
+        assert!(text.contains("#7 https://h/a.zip — added") && text.contains("gopher://h/x — not added"), "{text}");
         let calls = f.calls.lock().unwrap().clone();
         assert!(calls[0].1["media"].is_null(), "a file goes to the engine");
         assert_eq!(calls[1].1["media"]["format"], "bestvideo*+bestaudio/best", "a video site's page to yt-dlp");
         assert_eq!(calls[0].1["dir"], "/tmp/x");
         // Every link refused: the tool says it failed.
-        let r = call(&f, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["ftp://h/x"] } } })).await;
+        let r = call(&f, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["gopher://h/x"] } } })).await;
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(media(Some("audio"), "https://h/").unwrap().unwrap()["audio"], "mp3");
         assert!(media(Some("720p"), "https://h/").unwrap().unwrap()["format"].as_str().unwrap().contains("height<=720"));

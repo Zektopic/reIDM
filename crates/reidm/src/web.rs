@@ -2201,7 +2201,7 @@ mod tests {
         let c: serde_json::Value = ext(&s, body.clone()).send().await.unwrap().json().await.unwrap();
         assert_eq!(c, a);
         // A refusal is an answer, repeated as such.
-        let bad = serde_json::json!({ "url": "ftp://nowhere/x", "request_id": "dl-42" });
+        let bad = serde_json::json!({ "url": "gopher://nowhere/x", "request_id": "dl-42" });
         let r1 = ext(&s, bad.clone()).send().await.unwrap();
         assert_eq!(r1.status(), 400);
         let r1 = r1.text().await.unwrap();
@@ -2218,7 +2218,7 @@ mod tests {
                 m.insert(format!("old-{i}"), (Instant::now(), Answer1::default()));
             }
         }
-        ext(&s, serde_json::json!({ "url": "ftp://x/y", "request_id": "newest" })).send().await.unwrap();
+        ext(&s, serde_json::json!({ "url": "gopher://x/y", "request_id": "newest" })).send().await.unwrap();
         assert!(s.app.ext_answers.lock().unwrap().len() <= MAX_REQUEST_IDS);
     }
 

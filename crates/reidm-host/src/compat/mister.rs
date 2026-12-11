@@ -296,8 +296,8 @@ fn video(svc: &dyn Service, m: &Value) -> Value {
 
 fn download(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
     let explicit = flag(m, "explicit");
-    let Some(url) = web_url(m["url"].as_str()).or_else(|| magnet(m["url"].as_str())) else {
-        return failed("refused", "not an http(s) URL");
+    let Some(url) = web_url(m["url"].as_str()).or_else(|| ftp_url(m["url"].as_str())).or_else(|| magnet(m["url"].as_str())) else {
+        return failed("refused", "not an http(s) or ftp(s) URL");
     };
     if m["post"].is_string() {
         return failed("refused", "a form's download can only be sent again by the browser");

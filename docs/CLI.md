@@ -297,6 +297,17 @@ $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
 
+## Archives
+
+### `extract`
+
+```text
+reidm extract <id>
+```
+
+Extracts a finished archive into a folder beside it and waits until it is done. ZIP and tar.gz
+always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
+
 ## Servers
 
 ### `hosts`

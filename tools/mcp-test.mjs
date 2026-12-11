@@ -149,8 +149,8 @@ async function main() {
   const rm = await c.tool('remove_downloads', { ids: [ida] });
   const left = await c.tool('list_downloads', {});
   check('remove_downloads takes it off the list and keeps the file', !rm.isError && !left.structuredContent.downloads.some((d) => d.id === ida) && fs.existsSync(wa.structuredContent.path));
-  const bad = await c.tool('add_download', { urls: ['ftp://example.com/x'] });
-  check('a link reIDM can\'t download is a tool error, explained', bad.isError === true && /ftp/.test(bad.content[0].text), bad.content[0].text);
+  const bad = await c.tool('add_download', { urls: ['gopher://example.com/x'] });
+  check('a link reIDM can\'t download is a tool error, explained', bad.isError === true && /gopher/.test(bad.content[0].text), bad.content[0].text);
   check('nothing but protocol messages on stdout', !c.junk, c.junk);
   proc.stdin.end();
 
