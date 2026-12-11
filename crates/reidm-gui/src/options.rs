@@ -212,6 +212,7 @@ pub struct OptionsForm {
     pub video_subtitles: Option<String>,
     pub video_auto_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
+    pub extract_archives: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -261,6 +262,7 @@ impl OptionsForm {
             video_subtitles: s.video_subtitles.clone(),
             video_auto_subtitles: s.video_auto_subtitles,
             video_sponsorblock: s.video_sponsorblock,
+            extract_archives: s.extract_archives,
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -351,6 +353,7 @@ impl OptionsForm {
         put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
+        put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -550,6 +553,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "extract_archives",
+        label: "Extract archives when they finish",
+        unit: "",
+        hint: "ZIP and tar.gz into a folder beside the archive, which is kept; 7z and RAR too when 7-Zip is installed. Properties has Extract for any finished archive.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.extract_archives.map(AdvValue::Flag),
+        set: |f, v| f.extract_archives = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "video_subtitles",
         label: "Save videos' subtitles in these languages",
         unit: "",
@@ -709,7 +722,7 @@ mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
-            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "extract_archives": false,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

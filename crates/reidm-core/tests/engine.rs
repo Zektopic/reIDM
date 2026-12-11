@@ -374,6 +374,34 @@ async fn a_servers_connection_limit_is_learnt_and_the_next_download_keeps_to_it(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_finished_archive_is_extracted_beside_it_when_asked_and_the_archive_kept() {
+    use std::io::Write;
+    let mut zipped = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut zipped));
+        z.start_file("docs/readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"read me").unwrap();
+        z.start_file("../escape.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"no").unwrap();
+        z.finish().unwrap();
+    }
+    let srv = serve(Cfg::default());
+    srv.cfg.files.lock().unwrap().insert("/bundle.zip".into(), zipped.clone());
+    let (m, dl, _dir) = manager("extract", 4);
+    m.update_settings(SettingsPatch { extract_archives: Some(true), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: srv.url("/bundle.zip"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("downloaded and extracted", || matches!(m.get(id).unwrap().extracted, Some(reidm_core::extract::Extraction::Done { .. } | reidm_core::extract::Extraction::Failed { .. })));
+    let it = m.get(id).unwrap();
+    let Some(reidm_core::extract::Extraction::Done { folder, files }) = it.extracted.clone() else { panic!("{:?}", it.extracted) };
+    assert_eq!((folder.clone(), files), (dl.join("bundle"), 1));
+    assert_eq!(std::fs::read(folder.join("docs/readme.txt")).unwrap(), b"read me");
+    assert!(!dl.join("escape.txt").exists(), "nothing outside its folder");
+    assert_eq!(std::fs::read(dl.join("bundle.zip")).unwrap(), zipped, "the archive is kept, whole");
+    // Asked by hand: refused for what isn't a finished archive.
+    assert!(m.extract(9999).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_speed_limiter_caps_the_rate() {
     let data = body(768 << 10, 3);
     let srv = serve(Cfg::default());

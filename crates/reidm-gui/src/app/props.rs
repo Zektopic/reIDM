@@ -89,6 +89,42 @@ impl App {
                     if let Some(t) = it.finished_at {
                         row(ui, "Completed", since_human(t, now_secs()));
                     }
+                    // *Archive*: a finished archive's extraction, or the offer to extract it.
+                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && reidm_core::extract::kind_of(&it.path).is_some();
+                    if archive || it.extracted.is_some() {
+                        label(ui, p, "Archive");
+                        ui.vertical(|ui| match &it.extracted {
+                            Some(reidm_core::extract::Extraction::Running) => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    label(ui, p, "extracting…");
+                                });
+                            }
+                            Some(reidm_core::extract::Extraction::Done { folder, files }) => {
+                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}", folder.display())).color(p.ok));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Open that folder").clicked() {
+                                        open_external(&folder.to_string_lossy());
+                                    }
+                                    if ui.button("Extract again").clicked() {
+                                        cmd = Some("extract");
+                                    }
+                                });
+                            }
+                            Some(reidm_core::extract::Extraction::Failed { error }) => {
+                                ui.label(RichText::new(format!("Not extracted: {error}")).color(p.err));
+                                if ui.button("Try again").clicked() {
+                                    cmd = Some("extract");
+                                }
+                            }
+                            None => {
+                                if ui.button("Extract").on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
+                                    cmd = Some("extract");
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
                     // *Integrity*: with a service that checks checksums, for a finished file.
                     if let (Some(ok), true) = (it.checksum_ok, it.status == Status::Done || it.checksum_ok == Some(Some(false))) {
                         label(ui, p, "Integrity");

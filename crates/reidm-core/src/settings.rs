@@ -369,6 +369,9 @@ pub struct Settings {
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
+    /// Extract a downloaded archive into a folder beside it when it is done.
+    #[serde(default)]
+    pub extract_archives: bool,
 }
 
 fn default_aria2_port() -> u16 {
@@ -411,6 +414,7 @@ impl Settings {
             video_subtitles: String::new(),
             video_auto_subtitles: false,
             video_sponsorblock: false,
+            extract_archives: false,
         };
         s.normalize();
         s
@@ -603,6 +607,9 @@ impl Settings {
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
         }
+        if let Some(v) = patch.extract_archives {
+            self.extract_archives = v;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -689,6 +696,8 @@ pub struct SettingsPatch {
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    pub extract_archives: Option<bool>,
 }
 
 #[cfg(test)]

@@ -112,6 +112,8 @@ pub struct Item {
     /// Paused because a drive is too full; it carries on by itself when there is room, and
     /// `note` says which drive and how much.
     pub waiting_for_space: bool,
+    /// A finished archive's extraction, when there has been one.
+    pub extracted: Option<reidm_core::extract::Extraction>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -161,6 +163,8 @@ struct RowWire {
     checksum_ok: Option<Option<bool>>,
     #[serde(default)]
     waiting_for_space: bool,
+    #[serde(default)]
+    extracted: Option<reidm_core::extract::Extraction>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -196,6 +200,7 @@ impl From<RowWire> for Item {
             order: w.order,
             checksum_ok: w.checksum_ok,
             waiting_for_space: w.waiting_for_space,
+            extracted: w.extracted,
         }
     }
 }
@@ -433,6 +438,8 @@ pub struct Settings {
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    pub extract_archives: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,

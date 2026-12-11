@@ -20,6 +20,9 @@ sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
 flate2 = "1"
+# Extracting downloaded archives: ZIP (deflate only, no C) and tar.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = { version = "0.4", default-features = false }
 librqbit = { version = "9.0.1", default-features = false, features = ["rust-tls"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 

@@ -445,7 +445,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 10] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture"];
+const ACTIONS: [&str; 11] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -487,6 +487,8 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
         }
         // Take the next link the browser hands over as this download's new address.
         "refresh-capture" => blocking(move || m.arm_refresh(id)).await,
+        // Extract a finished archive beside it, in the background.
+        "extract" => m.extract(id),
         other => return Err(format!("unknown action {other:?}")),
     };
     r.map_err(|e| format!("{e:#}"))
@@ -1230,6 +1232,8 @@ struct SettingsBody {
     video_auto_subtitles: Option<bool>,
     #[serde(default)]
     video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    extract_archives: Option<bool>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1372,6 +1376,9 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "video_subtitles": s.video_subtitles,
         "video_auto_subtitles": s.video_auto_subtitles,
         "video_sponsorblock": s.video_sponsorblock,
+        "extract_archives": s.extract_archives,
+        // Whether 7z and RAR can be extracted here.
+        "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     }))
     .into_response()
 }
@@ -1436,6 +1443,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
         video_sponsorblock: b.video_sponsorblock,
+        extract_archives: b.extract_archives,
     };
     let other = b.other_extensions;
     let listening = [patch.aria2_rpc.is_some(), patch.aria2_port.is_some(), patch.aria2_secret.is_some(), patch.aria2_web_pages.is_some(), patch.click_n_load.is_some()].contains(&true);
