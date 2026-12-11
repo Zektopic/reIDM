@@ -23,6 +23,9 @@ url.workspace = true
 axum.workspace = true
 reqwest.workspace = true
 base64 = "0.22"
+# Click'n'Load's encrypted links: AES-128-CBC.
+aes = "0.8"
+cbc = "0.1"
 
 [package.metadata.deb]
 name = "reidm"

@@ -84,6 +84,8 @@ pub struct App {
     window_seen: Arc<Mutex<Option<Instant>>>,
     /// Counts the requests to bring the window up; a window that sees it go up comes forward.
     show: Arc<AtomicU64>,
+    /// aria2 RPC and Click'n'Load, as the settings have them.
+    listeners: Arc<crate::listeners::Listeners>,
 }
 
 impl App {
@@ -91,7 +93,9 @@ impl App {
         // Its own random value rather than part of the token: the boot id is sent in every
         // `ETag`, and nothing about the token should ever be.
         let boot = u64::from_str_radix(&random_token()[..16], 16).unwrap_or(0);
+        let offers: Arc<Mutex<crate::offers::Offers>> = Arc::default();
         App {
+            listeners: crate::listeners::Listeners::new(mgr.clone(), offers.clone()),
             mgr,
             token: Arc::new(random_token()),
             port,
@@ -102,10 +106,16 @@ impl App {
             exiting: Arc::default(),
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
-            offers: Arc::default(),
+            offers,
             window_seen: Arc::default(),
             show: Arc::default(),
         }
+    }
+
+    /// The listeners the settings switch on: started from the service's start, and again after
+    /// a change of their settings.
+    pub fn listeners(&self) -> Arc<crate::listeners::Listeners> {
+        self.listeners.clone()
     }
 
     /// Stop the service because everything is done: the status says `exiting` for a moment (a
@@ -136,6 +146,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
+}
+
+/// `n` (up to 64) random hex digits from the OS source: the aria2 secret, its session id.
+pub(crate) fn random_hex(n: usize) -> String {
+    random_token()[..n.min(64)].to_string()
 }
 
 fn random_token() -> String {
@@ -191,7 +206,7 @@ fn our_host(h: &HeaderMap, port: u16) -> Option<&str> {
 
 /// Compare a secret without stopping at the first difference, so how long a wrong guess takes
 /// says nothing about how much of it was right.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y))) == 0
 }
 
@@ -1196,6 +1211,16 @@ struct SettingsBody {
     /// Serve other download managers' extensions (registers or removes their hosts).
     #[serde(default)]
     other_extensions: Option<bool>,
+    #[serde(default)]
+    aria2_rpc: Option<bool>,
+    #[serde(default)]
+    aria2_port: Option<u16>,
+    #[serde(default)]
+    aria2_secret: Option<String>,
+    #[serde(default)]
+    aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    click_n_load: Option<bool>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1253,6 +1278,8 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         "show": app.show.load(Ordering::SeqCst),
         // Lists of links waiting in *Links from the browser*.
         "offers": app.offers.lock().unwrap_or_else(|p| p.into_inner()).count(),
+        // aria2 RPC and Click'n'Load: on or off, and why not when they should be on.
+        "listeners": app.listeners.status(),
     }))
     .into_response()
 }
@@ -1327,6 +1354,12 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "keep_awake_seeding": s.keep_awake_seeding,
         "min_free_space_mib": s.min_free_space_mib,
         "other_extensions": s.other_extensions,
+        "aria2_rpc": s.aria2_rpc,
+        "aria2_port": s.aria2_port,
+        // The token the window shows to copy into a front-end; this API needs the token anyway.
+        "aria2_secret": s.aria2_secret,
+        "aria2_web_pages": s.aria2_web_pages,
+        "click_n_load": s.click_n_load,
     }))
     .into_response()
 }
@@ -1383,8 +1416,14 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
         other_extensions: b.other_extensions,
+        aria2_rpc: b.aria2_rpc,
+        aria2_port: b.aria2_port,
+        aria2_secret: b.aria2_secret,
+        aria2_web_pages: b.aria2_web_pages,
+        click_n_load: b.click_n_load,
     };
     let other = b.other_extensions;
+    let listening = [patch.aria2_rpc.is_some(), patch.aria2_port.is_some(), patch.aria2_secret.is_some(), patch.aria2_web_pages.is_some(), patch.click_n_load.is_some()].contains(&true);
     let mgr = app.mgr.clone();
     let (r, applied) = blocking(move || {
         let before = serde_json::to_value(mgr.settings()).ok();
@@ -1393,6 +1432,10 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         (r, applied)
     })
     .await;
+    if listening && (r.is_ok() || applied) {
+        // Before answering: whoever turned a listener on can use it as soon as this returns.
+        app.listeners.apply().await;
+    }
     if let (Some(on), true) = (other, r.is_ok() || applied) {
         // Off the request: the registration writes files and, on Windows, runs `reg`.
         std::thread::spawn(move || crate::install::log_changes(crate::install::ensure_other_hosts(on)));
@@ -2140,6 +2183,55 @@ mod tests {
         let saved = std::fs::read_to_string(s.dir.join("settings.json")).unwrap();
         assert!(saved.contains("\"other_extensions\": false") || saved.contains("\"other_extensions\":false"));
         assert!(!reidm_core::other_extensions_on(&s.dir));
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aria2_rpc_follows_its_settings_and_answers_only_its_own_callers() {
+        let s = server("aria2", 0).await;
+        let port = free_port();
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": true, "aria2_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["listeners"]["aria2"]["on"], true, "{st}");
+        let secret = s.mgr.settings().aria2_secret;
+        assert!(secret.len() >= 16, "turning it on made a secret");
+        let url = format!("http://127.0.0.1:{port}/jsonrpc");
+        let call = |body: serde_json::Value| reqwest::Client::new().post(&url).json(&body);
+        let v: serde_json::Value = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getVersion", "params": [format!("token:{secret}")] })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["result"]["reidm"], env!("CARGO_PKG_VERSION"));
+        // A browser add-on may read the answers; a web page of another site may not, until allowed.
+        let r = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getVersion", "params": [] })).header("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop").send().await.unwrap();
+        assert_eq!(r.headers()["access-control-allow-origin"], "chrome-extension://abcdefghijklmnopabcdefghijklmnop");
+        assert_eq!(call(serde_json::json!({})).header("Origin", "https://evil.example").send().await.unwrap().status(), 403);
+        // A page that rebinds its host name to 127.0.0.1 is refused by name.
+        assert_eq!(call(serde_json::json!({})).header("Host", format!("evil.example:{port}")).send().await.unwrap().status(), 403);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_web_pages": true })).send().await.unwrap().status(), 204);
+        let r = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "system.listMethods" })).header("Origin", "http://127.0.0.1:6880").send().await.unwrap();
+        assert_eq!(r.status(), 200, "AriaNg in a tab, once allowed");
+        // The GET form, as old front-ends use it.
+        use base64::Engine;
+        let p = base64::engine::general_purpose::STANDARD.encode(serde_json::json!([format!("token:{secret}")]).to_string());
+        let v: serde_json::Value = reqwest::get(format!("{url}?method=aria2.getGlobalStat&id=7&params={p}")).await.unwrap().json().await.unwrap();
+        assert_eq!(v["id"], "7");
+        assert_eq!(v["result"]["numActive"], "0");
+        // A short secret is refused, and turning it off closes the port.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_secret": "short" })).send().await.unwrap().status(), 400);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": false })).send().await.unwrap().status(), 204);
+        assert!(reqwest::Client::new().post(&url).json(&serde_json::json!({})).send().await.is_err(), "nothing listens any more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_taken_port_is_reported_not_fatal() {
+        let s = server("aria2-taken", 0).await;
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": true, "aria2_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["listeners"]["aria2"]["on"], false);
+        assert!(st["listeners"]["aria2"]["error"].as_str().unwrap().contains("taken"), "{st}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

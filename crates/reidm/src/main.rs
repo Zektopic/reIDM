@@ -1,4 +1,7 @@
+mod aria2;
+mod cnl;
 mod install;
+mod listeners;
 mod launch;
 mod logfile;
 mod offers;
@@ -483,6 +486,11 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let stop = std::sync::Arc::new(stop);
     let app = web::App::new(mgr.clone(), ui_port, stop.clone());
+    // aria2 RPC and Click'n'Load, when the settings have them on.
+    {
+        let listeners = app.listeners();
+        tokio::spawn(async move { listeners.apply().await });
+    }
     // Keep the computer awake while downloads run, and do the when-done action; *exit* stops
     // the service the way the window's Quit does, after telling the window.
     let exit_app = app.clone();

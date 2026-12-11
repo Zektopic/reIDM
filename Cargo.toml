@@ -20,7 +20,7 @@ clap = { version = "4", features = ["derive"] }
 directories = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json", "query"] }
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json", "query", "form", "ws"] }
 url = "2"
 percent-encoding = "2"
 

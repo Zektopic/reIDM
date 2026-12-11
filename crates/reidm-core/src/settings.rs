@@ -342,6 +342,28 @@ pub struct Settings {
     /// registered as reIDM's.
     #[serde(default = "yes")]
     pub other_extensions: bool,
+    /// Answer aria2's JSON-RPC (AriaNg, browser add-ons made for aria2, scripts) on
+    /// `127.0.0.1:aria2_port`, for callers that know `aria2_secret`.
+    #[serde(default)]
+    pub aria2_rpc: bool,
+    #[serde(default = "default_aria2_port")]
+    pub aria2_port: u16,
+    /// What every call must carry (`token:<secret>`). Made the first time aria2 RPC is turned
+    /// on; never empty while it is on.
+    #[serde(default)]
+    pub aria2_secret: String,
+    /// Let web pages of other sites call it (AriaNg opened in a browser tab). Programs and
+    /// browser add-ons can whether or not.
+    #[serde(default)]
+    pub aria2_web_pages: bool,
+    /// Answer Click'n'Load on `127.0.0.1:9666`: links a web page sends wait in *Links from the
+    /// browser*, never downloaded before the user picks them.
+    #[serde(default)]
+    pub click_n_load: bool,
+}
+
+fn default_aria2_port() -> u16 {
+    6800
 }
 
 impl Settings {
@@ -372,6 +394,11 @@ impl Settings {
             keep_awake_seeding: false,
             min_free_space_mib: default_min_free_space(),
             other_extensions: true,
+            aria2_rpc: false,
+            aria2_port: default_aria2_port(),
+            aria2_secret: String::new(),
+            aria2_web_pages: false,
+            click_n_load: false,
         };
         s.normalize();
         s
@@ -452,6 +479,15 @@ impl Settings {
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
+        if let Some(s) = &patch.aria2_secret {
+            let s = s.trim();
+            if s.len() < 16 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                bail!("an aria2 secret is at least 16 characters, without spaces");
+            }
+        }
+        if patch.aria2_port.is_some_and(|p| p < 1024) {
+            bail!("the aria2 port must be 1024 or above");
+        }
         let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
         // The preset first: numbers given in the same change are the user's own and win.
         if let Some(p) = patch.performance {
@@ -531,6 +567,21 @@ impl Settings {
         if let Some(v) = patch.other_extensions {
             self.other_extensions = v;
         }
+        if let Some(s) = &patch.aria2_secret {
+            self.aria2_secret = s.trim().to_string();
+        }
+        if let Some(v) = patch.aria2_port {
+            self.aria2_port = v;
+        }
+        if let Some(v) = patch.aria2_web_pages {
+            self.aria2_web_pages = v;
+        }
+        if let Some(v) = patch.aria2_rpc {
+            self.aria2_rpc = v;
+        }
+        if let Some(v) = patch.click_n_load {
+            self.click_n_load = v;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -600,6 +651,17 @@ pub struct SettingsPatch {
     pub min_free_space_mib: Option<u64>,
     #[serde(default)]
     pub other_extensions: Option<bool>,
+    #[serde(default)]
+    pub aria2_rpc: Option<bool>,
+    #[serde(default)]
+    pub aria2_port: Option<u16>,
+    /// A new secret; at least 16 characters, no spaces.
+    #[serde(default)]
+    pub aria2_secret: Option<String>,
+    #[serde(default)]
+    pub aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    pub click_n_load: Option<bool>,
 }
 
 #[cfg(test)]
