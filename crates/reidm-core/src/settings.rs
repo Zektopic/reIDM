@@ -337,6 +337,11 @@ pub struct Settings {
     /// Stop a download before it would leave less than this much free space, in MiB.
     #[serde(default = "default_min_free_space")]
     pub min_free_space_mib: u64,
+    /// Take downloads from other download managers' browser extensions (Prism, Mister Download
+    /// Manager, Awesome Downloader) where that manager isn't installed: their native hosts are
+    /// registered as reIDM's.
+    #[serde(default = "yes")]
+    pub other_extensions: bool,
 }
 
 impl Settings {
@@ -366,6 +371,7 @@ impl Settings {
             keep_awake: true,
             keep_awake_seeding: false,
             min_free_space_mib: default_min_free_space(),
+            other_extensions: true,
         };
         s.normalize();
         s
@@ -522,6 +528,9 @@ impl Settings {
         if let Some(v) = patch.min_free_space_mib {
             self.min_free_space_mib = v;
         }
+        if let Some(v) = patch.other_extensions {
+            self.other_extensions = v;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -589,6 +598,8 @@ pub struct SettingsPatch {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    #[serde(default)]
+    pub other_extensions: Option<bool>,
 }
 
 #[cfg(test)]

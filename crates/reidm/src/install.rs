@@ -160,7 +160,34 @@ pub fn install() -> Result<()> {
     for line in ensure_reidm_host()? {
         println!("{line}");
     }
+    let on = reidm_core::other_extensions_on(&reidm_core::default_data_dir());
+    for line in ensure_other_hosts(on)? {
+        println!("{line}");
+    }
     println!("host binary: {}", host.display());
+    if !on {
+        println!("other download managers' extensions: off (Options › Browser)");
+    }
+    Ok(())
+}
+
+/// `reidm install-host --dir <folder>`: every host's manifest into one folder, for a browser
+/// whose folder reIDM doesn't know (a profile of its own, a portable or Flatpak browser) and for
+/// the browser tests. The same rules as for the browsers reIDM knows: another app's working
+/// manifest is left alone.
+pub fn install_into(dir: &Path, firefox: bool) -> Result<()> {
+    let host = host_binary()?;
+    std::fs::create_dir_all(dir)?;
+    let f = dir.join(format!("{REIDM_HOST_NAME}.json"));
+    if write_if_changed(&f, &reidm_manifest(&host, firefox))? {
+        println!("wrote {}", f.display());
+    }
+    let awesome = awesome_unpacked_ids();
+    for h in &OTHER_HOSTS {
+        if let Some(line) = place(dir, h, firefox, &host, true, &awesome, false)? {
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 
@@ -233,6 +260,9 @@ fn manifest_points_at(manifest: &Path, host: &Path) -> bool {
 }
 
 pub fn uninstall() -> Result<()> {
+    for line in ensure_other_hosts(false)? {
+        println!("{line}");
+    }
     #[cfg(windows)]
     {
         for (_, base) in WINDOWS_BROWSERS {
@@ -254,6 +284,307 @@ pub fn uninstall() -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ── other download managers' extensions ──────────────────────────────────
+//
+// Prism, Mister Download Manager and Awesome Downloader each have a browser extension that hands
+// downloads to its app through a native host of the app's own name. Where that app isn't
+// installed, reIDM registers `reidm-host` under the name, and the extension's downloads come to
+// reIDM instead (the host translates; see `reidm-host`'s `compat`). Where the app *is* installed
+// — its manifest names a program that exists, in the user's or the system's folders — its
+// registration is left alone: reIDM never takes an extension away from its own app.
+
+/// One of the other download managers' native hosts.
+pub struct OtherHost {
+    /// The host's name, as the extension asks for it.
+    pub name: &'static str,
+    pub product: &'static str,
+    /// Its extension's fixed Chromium IDs (store, and unpacked where the manifest has a key).
+    pub chromium_ids: &'static [&'static str],
+    pub firefox_id: &'static str,
+    /// Its unpacked extension has no fixed ID: the IDs found in the browsers' profiles count too.
+    pub unpacked_found: bool,
+}
+
+pub const OTHER_HOSTS: [OtherHost; 3] = [
+    OtherHost { name: "dev.prism.host", product: "Prism", chromium_ids: &["mmcdeiglkbfbicdjboocmhehodogilfl"], firefox_id: "prism@prismdl.site", unpacked_found: false },
+    OtherHost {
+        name: "com.misterdownloadmanager.host",
+        product: "Mister Download Manager",
+        chromium_ids: &["oogbclbbninliongijffeeggalppliok", "ejoleppdfgjdndddcjoehopknmlglojp"],
+        firefox_id: "integration@misterdownloadmanager.com",
+        unpacked_found: false,
+    },
+    OtherHost { name: "com.awesome.downloader", product: "Awesome Downloader", chromium_ids: &["dnolinbkicmedadaigcedkmndcpahmml"], firefox_id: "awesome-downloader@morluto.local", unpacked_found: true },
+];
+
+/// The manifest that sends `h`'s extension to `host_path`.
+fn other_manifest(h: &OtherHost, host_path: &Path, firefox: bool, found: &[String]) -> serde_json::Value {
+    let mut m = serde_json::json!({
+        "name": h.name,
+        "description": format!("reIDM, taking downloads from {}'s browser extension", h.product),
+        "type": "stdio",
+        "path": host_path,
+    });
+    if firefox {
+        m["allowed_extensions"] = serde_json::json!([h.firefox_id]);
+    } else {
+        let mut ids: Vec<String> = h.chromium_ids.iter().map(|i| i.to_string()).collect();
+        if h.unpacked_found {
+            for id in found {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        m["allowed_origins"] = serde_json::json!(ids.iter().map(|i| format!("chrome-extension://{i}/")).collect::<Vec<_>>());
+    }
+    m
+}
+
+/// Who holds a manifest file.
+#[derive(Debug, PartialEq)]
+enum Holder {
+    /// Nobody: no file.
+    Free,
+    /// reIDM: it names `reidm-host`.
+    Ours,
+    /// The other app: it names a program that exists.
+    Theirs,
+    /// A file naming a program that is gone (its app was uninstalled), or no manifest at all.
+    Stale,
+}
+
+fn holder(manifest: &Path, host: &Path) -> Holder {
+    let Ok(bytes) = std::fs::read(manifest) else {
+        return if manifest.exists() { Holder::Stale } else { Holder::Free };
+    };
+    let Some(p) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["path"].as_str().map(PathBuf::from)) else {
+        return Holder::Stale;
+    };
+    let p = if p.is_absolute() { p } else { manifest.parent().unwrap_or(Path::new(".")).join(p) };
+    match (p.canonicalize(), host.canonicalize()) {
+        (Ok(a), Ok(b)) if a == b => Holder::Ours,
+        (Ok(_), _) => Holder::Theirs,
+        _ => Holder::Stale,
+    }
+}
+
+/// Folders browsers read for every user, where an app's package puts its manifest: one there
+/// means the app is installed, whatever the user's own folder holds.
+fn system_dirs(firefox: bool) -> Vec<PathBuf> {
+    let d: &[&str] = match (std::env::consts::OS, firefox) {
+        ("linux", true) => &["/usr/lib/mozilla/native-messaging-hosts", "/usr/lib64/mozilla/native-messaging-hosts"],
+        ("linux", false) => &[
+            "/etc/opt/chrome/native-messaging-hosts",
+            "/etc/chromium/native-messaging-hosts",
+            "/etc/opt/edge/native-messaging-hosts",
+            "/etc/opt/brave.com/brave/native-messaging-hosts",
+            "/etc/opt/vivaldi/native-messaging-hosts",
+        ],
+        ("macos", true) => &["/Library/Application Support/Mozilla/NativeMessagingHosts"],
+        ("macos", false) => &[
+            "/Library/Google/Chrome/NativeMessagingHosts",
+            "/Library/Application Support/Chromium/NativeMessagingHosts",
+            "/Library/Microsoft/Edge/NativeMessagingHosts",
+            "/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+        ],
+        // Windows registers hosts in the registry, read in `ensure_other_hosts`.
+        _ => &[],
+    };
+    d.iter().map(PathBuf::from).collect()
+}
+
+/// Is `h` registered for every user by its own app?
+fn installed_for_everyone(h: &OtherHost, firefox: bool, host: &Path) -> bool {
+    system_dirs(firefox).iter().any(|d| holder(&d.join(format!("{}.json", h.name)), host) == Holder::Theirs)
+}
+
+/// Bring `h`'s manifest in `dir` to what it should be: reIDM's while `on` and the app isn't
+/// installed, otherwise not reIDM's. A stale manifest that reIDM replaces is kept beside as
+/// `.json.before-reidm`. Returns a line when something changed.
+fn place(dir: &Path, h: &OtherHost, firefox: bool, host: &Path, on: bool, found: &[String], elsewhere: bool) -> Result<Option<String>> {
+    let f = dir.join(format!("{}.json", h.name));
+    match (on, holder(&f, host)) {
+        (_, Holder::Theirs) => Ok(None),
+        (true, _) if elsewhere => {
+            // The app is installed for every user; a manifest of ours here would win over its.
+            if holder(&f, host) == Holder::Ours {
+                std::fs::remove_file(&f)?;
+                return Ok(Some(format!("{}: left to {} (installed)", f.display(), h.product)));
+            }
+            Ok(None)
+        }
+        (true, held) => {
+            if held == Holder::Stale {
+                let _ = std::fs::copy(&f, dir.join(format!("{}.json.before-reidm", h.name)));
+            }
+            Ok(write_if_changed(&f, &other_manifest(h, host, firefox, found))?.then(|| format!("wrote {} for {}'s extension", f.display(), h.product)))
+        }
+        (false, Holder::Ours) => {
+            std::fs::remove_file(&f)?;
+            Ok(Some(format!("removed {}", f.display())))
+        }
+        (false, _) => Ok(None),
+    }
+}
+
+/// The IDs Awesome Downloader's unpacked extension has in the browsers' profiles: an unpacked
+/// extension without a key gets an ID from the folder it was loaded from. Only the extensions'
+/// own settings are read, never history, cookies or anything a page left.
+pub fn awesome_unpacked_ids() -> Vec<String> {
+    let mut ids = Vec::new();
+    for root in chromium_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        let mut profiles: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n == "Default" || n.starts_with("Profile ")))
+            .map(|e| e.path())
+            .collect();
+        // Opera keeps its one profile in the root itself.
+        profiles.push(root.clone());
+        for p in profiles {
+            for id in awesome_in_profile(&p) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn awesome_in_profile(profile: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    for file in ["Preferences", "Secure Preferences"] {
+        let Some(v) = std::fs::read(profile.join(file)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
+        let Some(settings) = v["extensions"]["settings"].as_object() else { continue };
+        for (id, e) in settings {
+            let Some(dir) = e["path"].as_str().map(PathBuf::from).filter(|d| d.is_absolute()) else { continue };
+            let valid = id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
+            if valid && !ids.contains(id) && is_awesome_extension(&dir) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    ids
+}
+
+/// Is the extension in `dir` Awesome Downloader's? Its name, and the host it talks to.
+fn is_awesome_extension(dir: &Path) -> bool {
+    let named = std::fs::read(dir.join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|m| m["name"] == "Awesome Downloader Integration");
+    named && std::fs::read_to_string(dir.join("background.js")).is_ok_and(|b| b.contains("'com.awesome.downloader'"))
+}
+
+/// The Chromium-family browsers' user-data folders, whose profiles hold their extensions.
+fn chromium_roots() -> Vec<PathBuf> {
+    #[cfg(not(windows))]
+    {
+        targets().into_iter().filter(|t| !t.firefox).filter_map(|t| t.dir.parent().map(Path::to_path_buf)).collect()
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+        let mut r = Vec::new();
+        if let Some(l) = local {
+            for d in ["Google/Chrome/User Data", "Microsoft/Edge/User Data", "BraveSoftware/Brave-Browser/User Data", "Vivaldi/User Data"] {
+                r.push(l.join(d));
+            }
+        }
+        if let Some(a) = roaming {
+            r.push(a.join("Opera Software/Opera Stable"));
+        }
+        r
+    }
+}
+
+/// Register the other download managers' hosts as reIDM's where their apps aren't installed
+/// (`on`), or take reIDM's registrations of them away (`!on`). Idempotent, like
+/// [`ensure_reidm_host`], and run at every start of the service. Returns a line per change.
+pub fn ensure_other_hosts(on: bool) -> Result<Vec<String>> {
+    let host = host_binary()?;
+    let found = if on { awesome_unpacked_ids() } else { Vec::new() };
+    let mut changed = Vec::new();
+    #[cfg(not(windows))]
+    for t in targets() {
+        let Some(parent) = t.dir.parent() else { continue };
+        if !parent.exists() {
+            continue;
+        }
+        for h in &OTHER_HOSTS {
+            let elsewhere = installed_for_everyone(h, t.firefox, &host);
+            if let Some(line) = place(&t.dir, h, t.firefox, &host, on, &found, elsewhere)? {
+                changed.push(format!("{}: {line}", t.browser));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let dir = reidm_core::default_data_dir();
+        let keys: Vec<(&str, String, bool)> = WINDOWS_BROWSERS
+            .iter()
+            .map(|(b, base)| (*b, base.to_string(), false))
+            .chain(std::iter::once(("firefox", r"HKCU\Software\Mozilla\NativeMessagingHosts".to_string(), true)))
+            .collect();
+        for h in &OTHER_HOSTS {
+            let chromium = dir.join(format!("{}.json", h.name));
+            let firefox = dir.join(format!("{}.firefox.json", h.name));
+            for (browser, base, ff) in &keys {
+                let key = format!(r"{base}\{}", h.name);
+                let current = reg_default_value(&key);
+                let held = current.as_deref().map(|m| holder(Path::new(m), &host)).unwrap_or(Holder::Free);
+                // The app's own registration, for this user or for everyone (HKLM, both views).
+                let machine = key.replacen("HKCU", "HKLM", 1);
+                let theirs = held == Holder::Theirs
+                    || [reg_default_value(&machine), reg_value_32(&machine)].iter().flatten().any(|m| holder(Path::new(m), &host) == Holder::Theirs);
+                let file = if *ff { &firefox } else { &chromium };
+                if on && !theirs {
+                    write_if_changed(file, &other_manifest(h, &host, *ff, &found))?;
+                    if current.as_deref() != Some(&*file.to_string_lossy()) && reg_set_default(&key, file) {
+                        changed.push(format!("{browser}: registered {} for {}'s extension", h.name, h.product));
+                    }
+                } else if held == Holder::Ours {
+                    let _ = std::process::Command::new("reg").args(["delete", &key, "/f"]).output();
+                    changed.push(format!("{browser}: removed {}", h.name));
+                }
+            }
+            if !on {
+                let _ = std::fs::remove_file(&chromium);
+                let _ = std::fs::remove_file(&firefox);
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// The default value of `key` in the registry's 32-bit view, which 64-bit Chrome reads too.
+#[cfg(windows)]
+fn reg_value_32(key: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("reg").args(["query", key, "/ve", "/reg:32"]).creation_flags(0x0800_0000).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+}
+
+/// Log what a registration changed, for the service's log.
+pub fn log_changes(r: Result<Vec<String>>) {
+    match r {
+        Ok(changes) => {
+            for c in changes {
+                tracing::info!("native host: {c}");
+            }
+        }
+        Err(e) => tracing::debug!("native hosts not registered: {e:#}"),
+    }
 }
 
 // ── the extension itself ─────────────────────────────────────────────────
@@ -389,6 +720,105 @@ mod tests {
         let m = reidm_manifest(Path::new("/usr/bin/reidm-host"), false);
         assert_eq!(m["name"], REIDM_HOST_NAME);
         assert_eq!(m["allowed_origins"], serde_json::json!([format!("chrome-extension://{REIDM_EXTENSION_ID}/")]));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("reidm-other-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn another_apps_working_registration_is_left_alone() {
+        let root = scratch("theirs");
+        let host = root.join("reidm-host");
+        let prism = root.join("prism-native-host");
+        std::fs::write(&host, b"").unwrap();
+        std::fs::write(&prism, b"").unwrap();
+        let dir = root.join("NativeMessagingHosts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = serde_json::json!({ "name": "dev.prism.host", "path": prism, "type": "stdio", "allowed_origins": [] });
+        std::fs::write(dir.join("dev.prism.host.json"), theirs.to_string()).unwrap();
+        let h = &OTHER_HOSTS[0];
+        assert_eq!(place(&dir, h, false, &host, true, &[], false).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(dir.join("dev.prism.host.json")).unwrap(), theirs.to_string());
+        // Turning the option off doesn't touch it either.
+        assert_eq!(place(&dir, h, false, &host, false, &[], false).unwrap(), None);
+        assert!(dir.join("dev.prism.host.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_free_or_stale_name_is_taken_and_given_back() {
+        let root = scratch("free");
+        let host = root.join("reidm-host");
+        std::fs::write(&host, b"").unwrap();
+        let dir = root.join("NativeMessagingHosts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mister = &OTHER_HOSTS[1];
+        let f = dir.join("com.misterdownloadmanager.host.json");
+        assert!(place(&dir, mister, false, &host, true, &[], false).unwrap().is_some());
+        let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(m["allowed_origins"], serde_json::json!(["chrome-extension://oogbclbbninliongijffeeggalppliok/", "chrome-extension://ejoleppdfgjdndddcjoehopknmlglojp/"]));
+        assert_eq!(holder(&f, &host), Holder::Ours);
+        assert_eq!(place(&dir, mister, false, &host, true, &[], false).unwrap(), None, "a second run changes nothing");
+        // The app was uninstalled and left its manifest naming a program that is gone.
+        let stale = serde_json::json!({ "name": "dev.prism.host", "path": root.join("gone/prism-native-host"), "type": "stdio" });
+        std::fs::write(dir.join("dev.prism.host.json"), stale.to_string()).unwrap();
+        assert!(place(&dir, &OTHER_HOSTS[0], true, &host, true, &[], false).unwrap().is_some());
+        assert!(dir.join("dev.prism.host.json.before-reidm").exists());
+        // Off: reIDM's registrations go.
+        assert!(place(&dir, mister, false, &host, false, &[], false).unwrap().is_some());
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_app_installed_for_everyone_wins_over_reidm() {
+        let root = scratch("everyone");
+        let host = root.join("reidm-host");
+        std::fs::write(&host, b"").unwrap();
+        let dir = root.join("NativeMessagingHosts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let h = &OTHER_HOSTS[2];
+        assert_eq!(place(&dir, h, false, &host, true, &[], true).unwrap(), None);
+        assert!(!dir.join("com.awesome.downloader.json").exists());
+        // A manifest of ours from before the app was installed goes, or it would win over the app's.
+        place(&dir, h, false, &host, true, &[], false).unwrap();
+        assert!(place(&dir, h, false, &host, true, &[], true).unwrap().is_some());
+        assert!(!dir.join("com.awesome.downloader.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn awesome_downloaders_unpacked_ids_are_found_and_admitted() {
+        let root = scratch("awesome");
+        let ext = root.join("awesome-extension");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("manifest.json"), r#"{"name":"Awesome Downloader Integration","background":{"service_worker":"background.js"}}"#).unwrap();
+        std::fs::write(ext.join("background.js"), "const HOST = 'com.awesome.downloader';").unwrap();
+        let other = root.join("other-extension");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("manifest.json"), r#"{"name":"Something else"}"#).unwrap();
+        let profile = root.join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        let prefs = serde_json::json!({ "extensions": { "settings": {
+            "abcdefghijklmnopabcdefghijklmnop": { "path": ext },
+            "ponmlkjihgfedcbaponmlkjihgfedcba": { "path": other },
+            "not-an-id": { "path": ext }
+        }}});
+        std::fs::write(profile.join("Secure Preferences"), prefs.to_string()).unwrap();
+        let ids = awesome_in_profile(&profile);
+        assert_eq!(ids, vec!["abcdefghijklmnopabcdefghijklmnop".to_string()]);
+        let m = other_manifest(&OTHER_HOSTS[2], Path::new("/usr/bin/reidm-host"), false, &ids);
+        assert_eq!(m["allowed_origins"], serde_json::json!(["chrome-extension://dnolinbkicmedadaigcedkmndcpahmml/", "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"]));
+        // Only Awesome Downloader's host admits IDs found this way.
+        let m = other_manifest(&OTHER_HOSTS[0], Path::new("/usr/bin/reidm-host"), false, &ids);
+        assert_eq!(m["allowed_origins"], serde_json::json!(["chrome-extension://mmcdeiglkbfbicdjboocmhehodogilfl/"]));
+        let m = other_manifest(&OTHER_HOSTS[0], Path::new("/usr/bin/reidm-host"), true, &ids);
+        assert_eq!(m["allowed_extensions"], serde_json::json!(["prism@prismdl.site"]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

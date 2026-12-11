@@ -1083,6 +1083,10 @@ impl Manager {
             if let Some(ua) = &item.request.user_agent {
                 cmd.args(["--user-agent", ua]);
             }
+            // The page a stream was found on: many sites refuse a stream's pieces without it.
+            if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
+                cmd.args(["--referer", r]);
+            }
             // In the download's own folder when there is one, so it goes with it; written
             // private from the start, never readable by other users even for a moment.
             let cookies = item.request.cookie.as_deref().filter(|c| !c.is_empty()).map(|c| {

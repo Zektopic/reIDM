@@ -411,6 +411,10 @@ pub struct Settings {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    /// Take downloads from other download managers' browser extensions; `None` from a service
+    /// that can't.
+    #[serde(default)]
+    pub other_extensions: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,

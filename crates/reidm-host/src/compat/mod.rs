@@ -85,6 +85,7 @@ pub fn caller(args: &[String]) -> Option<Caller> {
             REIDM_EXTENSION_ID => Some(Caller::Reidm),
             id if PRISM_IDS.contains(&id) => Some(Caller::Prism),
             id if MISTER_IDS.contains(&id) => Some(Caller::Mister),
+            AWESOME_STORE_ID => Some(Caller::Awesome),
             id if chromium_id(id) => Some(Caller::Awesome),
             _ => None,
         };

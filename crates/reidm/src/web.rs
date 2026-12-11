@@ -14,7 +14,7 @@ use reidm_core::checksum::Algo;
 use reidm_core::{AddOptions, Category, Checksum, Manager, Media, Move, Performance, Proxy, Request, SettingsPatch, WhenDone};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,12 @@ pub struct App {
     /// Answers to `/ext/add` by `request_id`, so a repeat (the extension retrying after a
     /// timeout) gets the first answer instead of a second download.
     ext_answers: Arc<Mutex<HashMap<String, (Instant, Answer1)>>>,
+    /// Links another download manager's extension sent, waiting for the user to pick from.
+    offers: Arc<Mutex<crate::offers::Offers>>,
+    /// When the desktop window last asked for the list: whether one is open.
+    window_seen: Arc<Mutex<Option<Instant>>>,
+    /// Counts the requests to bring the window up; a window that sees it go up comes forward.
+    show: Arc<AtomicU64>,
 }
 
 impl App {
@@ -96,6 +102,9 @@ impl App {
             exiting: Arc::default(),
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
+            offers: Arc::default(),
+            window_seen: Arc::default(),
+            show: Arc::default(),
         }
     }
 
@@ -281,6 +290,10 @@ struct RowsQuery {
 async fn rows(State(app): State<App>, h: HeaderMap, Query(q): Query<RowsQuery>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
+    }
+    // The desktop window says so; the command line and scripts don't.
+    if h.contains_key("x-reidm-window") {
+        *app.window_seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
     }
     let since = q.since.or_else(|| h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string));
     let (mgr, cache) = (app.mgr.clone(), app.rows.clone());
@@ -835,6 +848,10 @@ struct ExtAdd {
     /// address, which stays waiting.
     #[serde(default)]
     no_refresh: bool,
+    /// With `verify`: give up the check after this long and refuse, rather than take the
+    /// download after the caller stopped waiting (the browser would then download it too).
+    #[serde(default)]
+    within_ms: Option<u64>,
 }
 
 fn ext_error(e: anyhow::Error) -> Response {
@@ -926,7 +943,13 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
 
     let opts = AddOptions { later: b.later, refuse_html: b.refuse_html };
     let r = if b.verify {
-        app.mgr.add_checked(req, opts).await
+        match b.within_ms.map(|ms| Duration::from_millis(ms.clamp(500, 120_000))) {
+            Some(limit) => match tokio::time::timeout(limit, app.mgr.add_checked(req, opts)).await {
+                Ok(r) => r,
+                Err(_) => Err(anyhow::anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64())),
+            },
+            None => app.mgr.add_checked(req, opts).await,
+        }
     } else {
         let mgr = app.mgr.clone();
         blocking(move || mgr.add_with(req, opts)).await
@@ -1170,6 +1193,9 @@ struct SettingsBody {
     keep_awake_seeding: Option<bool>,
     #[serde(default)]
     min_free_space_mib: Option<u64>,
+    /// Serve other download managers' extensions (registers or removes their hosts).
+    #[serde(default)]
+    other_extensions: Option<bool>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1223,6 +1249,10 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         "when_done": when_done_json(&app.mgr),
         // The service is stopping because everything is done: a window should quit too.
         "exiting": app.exiting.load(Ordering::SeqCst),
+        // Goes up each time something asks for the window: the window comes forward.
+        "show": app.show.load(Ordering::SeqCst),
+        // Lists of links waiting in *Links from the browser*.
+        "offers": app.offers.lock().unwrap_or_else(|p| p.into_inner()).count(),
     }))
     .into_response()
 }
@@ -1296,6 +1326,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "keep_awake": s.keep_awake,
         "keep_awake_seeding": s.keep_awake_seeding,
         "min_free_space_mib": s.min_free_space_mib,
+        "other_extensions": s.other_extensions,
     }))
     .into_response()
 }
@@ -1351,7 +1382,9 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
+        other_extensions: b.other_extensions,
     };
+    let other = b.other_extensions;
     let mgr = app.mgr.clone();
     let (r, applied) = blocking(move || {
         let before = serde_json::to_value(mgr.settings()).ok();
@@ -1360,6 +1393,10 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         (r, applied)
     })
     .await;
+    if let (Some(on), true) = (other, r.is_ok() || applied) {
+        // Off the request: the registration writes files and, on Windows, runs `reg`.
+        std::thread::spawn(move || crate::install::log_changes(crate::install::ensure_other_hosts(on)));
+    }
     match r {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         // In effect, but not on disk (a full disk, say): not a refusal of the request, so not a
@@ -1386,6 +1423,105 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+// ── links to pick from, and the window ──────────────────────────────────
+
+/// Keep a list of links for the user to pick from in the window (sent by `reidm-host` for
+/// another download manager's extension). Nothing is downloaded yet.
+async fn add_offer(State(app): State<App>, h: HeaderMap, Json(b): Json<crate::offers::New>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let n = b.items.len();
+    let r = app.offers.lock().unwrap_or_else(|p| p.into_inner()).add(b);
+    match r {
+        Ok(id) => {
+            tracing::info!("{n} links wait in Links from the browser");
+            Json(serde_json::json!({ "ok": true, "id": id, "count": n })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+/// The lists waiting, without their cookies.
+async fn list_offers(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let lists = app.offers.lock().unwrap_or_else(|p| p.into_inner()).list();
+    Json(serde_json::json!({ "offers": lists })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TakeBody {
+    /// The links to download, by their place in the list; all of them when missing.
+    #[serde(default)]
+    indices: Option<Vec<usize>>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+/// Download the chosen links of one list, each with the cookies and referrer it came with.
+/// The list is gone afterwards, whatever was chosen.
+async fn take_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<TakeBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let taken = app.offers.lock().unwrap_or_else(|p| p.into_inner()).take(id, b.indices.as_deref());
+    let Some((items, user_agent)) = taken else {
+        return (StatusCode::NOT_FOUND, format!("list {id} is no longer waiting")).into_response();
+    };
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    let reqs: Vec<Request> = items
+        .into_iter()
+        .map(|i| Request {
+            url: i.url.trim().to_string(),
+            filename: i.filename.filter(|f| !f.trim().is_empty()),
+            referer: i.referer.filter(|r| !r.is_empty()),
+            cookie: i.cookie.filter(|c| !c.is_empty()),
+            user_agent: user_agent.clone(),
+            dir: dir.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let (mgr, later) = (app.mgr.clone(), b.later);
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+        .await
+        .into_iter()
+        .map(|(url, r)| match r {
+            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+        })
+        .collect();
+    Json(serde_json::json!({ "results": results })).into_response()
+}
+
+async fn drop_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.offers.lock().unwrap_or_else(|p| p.into_inner()).take(id, Some(&[])) {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => (StatusCode::NOT_FOUND, format!("list {id} is no longer waiting")).into_response(),
+    }
+}
+
+/// How recently a window must have asked for the list to count as open: it asks every few
+/// seconds even when hidden in the tray.
+const WINDOW_GONE_AFTER: Duration = Duration::from_secs(15);
+
+/// Ask the window to come forward. Answers whether one is open; if none is, starting one is
+/// the caller's to do.
+async fn show_window(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    app.show.fetch_add(1, Ordering::SeqCst);
+    let open = app.window_seen.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| t.elapsed() < WINDOW_GONE_AFTER);
+    Json(serde_json::json!({ "ok": true, "window": open })).into_response()
 }
 
 /// Publish the API token so a *local, same-user* client (the desktop GUI) can authenticate without
@@ -1448,6 +1584,10 @@ pub fn router(app: App) -> Router {
         .route("/api/media/info", post(media_info))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
+        .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
+        .route("/api/offers/:id", axum::routing::delete(drop_offer))
+        .route("/api/offers/:id/take", post(take_offer))
+        .route("/api/window/show", post(show_window))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))
@@ -1925,6 +2065,81 @@ mod tests {
         }
         ext(&s, serde_json::json!({ "url": "ftp://x/y", "request_id": "newest" })).send().await.unwrap();
         assert!(s.app.ext_answers.lock().unwrap().len() <= MAX_REQUEST_IDS);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_that_outlasts_its_deadline_is_refused_and_adds_nothing() {
+        let s = server("within", 0).await;
+        let (port, _) = files(Duration::from_millis(1500));
+        let body = serde_json::json!({ "url": format!("http://127.0.0.1:{port}/a.bin"), "verify": true, "later": true, "within_ms": 500 });
+        let r = ext(&s, body).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert!(r.text().await.unwrap().contains("browser keeps the download"));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(s.mgr.list().is_empty(), "the caller stopped waiting, so nothing was taken");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn offered_links_wait_for_the_user_and_keep_their_cookies() {
+        let s = server("offers", 0).await;
+        let (port, _) = files(Duration::ZERO);
+        let items: Vec<serde_json::Value> = ["a.bin", "b.bin", "c.bin"]
+            .iter()
+            .map(|f| serde_json::json!({ "url": format!("http://127.0.0.1:{port}/{f}"), "cookie": "session=secret", "referer": "https://site/page", "kind": "link" }))
+            .collect();
+        let r: serde_json::Value = s.post("/api/offers", serde_json::json!({ "source": "Prism", "page": "https://site/page", "items": items })).send().await.unwrap().json().await.unwrap();
+        let id = r["id"].as_u64().unwrap();
+        assert_eq!(r["count"], 3);
+        assert!(s.mgr.list().is_empty(), "nothing is downloaded until the user picks");
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["offers"], 1);
+        let shown = s.get("/api/offers").send().await.unwrap().text().await.unwrap();
+        assert!(shown.contains("b.bin") && !shown.contains("session=secret"), "the window sees the links, never the cookies");
+        // Without the token, nothing.
+        let r = reqwest::Client::new().post(format!("{}/api/offers", s.base)).json(&serde_json::json!({ "source": "x", "items": [{ "url": "http://x/y" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+
+        let r: serde_json::Value = s.post(&format!("/api/offers/{id}/take"), serde_json::json!({ "indices": [0, 2], "later": true })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["results"].as_array().unwrap().len(), 2);
+        let list = s.mgr.list();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|i| i.request.cookie.as_deref() == Some("session=secret") && i.request.referer.as_deref() == Some("https://site/page")));
+        assert_eq!(s.post(&format!("/api/offers/{id}/take"), serde_json::json!({})).send().await.unwrap().status(), 404, "taken once");
+
+        // Dismissed, a list downloads nothing.
+        let r: serde_json::Value = s.post("/api/offers", serde_json::json!({ "source": "Prism", "items": [{ "url": format!("http://127.0.0.1:{port}/d.bin") }] })).send().await.unwrap().json().await.unwrap();
+        let del = reqwest::Client::new().delete(format!("{}/api/offers/{}", s.base, r["id"])).header("X-Reidm-Token", &s.token).send().await.unwrap();
+        assert_eq!(del.status(), 204);
+        assert_eq!(s.mgr.list().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn showing_the_window_says_whether_one_is_open() {
+        let s = server("show", 0).await;
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], false, "no window has asked for the list");
+        // The command line's list doesn't count as a window; the window's does.
+        s.get("/api/downloads/rows").send().await.unwrap();
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], false);
+        s.get("/api/downloads/rows").header("X-Reidm-Window", "1").send().await.unwrap();
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], true);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["show"], 3, "each request moves the counter the window watches");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_extensions_setting_is_shown_and_changed() {
+        let s = server("other-ext", 0).await;
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["other_extensions"], true, "on by default");
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "other_extensions": false })).send().await.unwrap().status(), 204);
+        assert!(!s.mgr.settings().other_extensions);
+        assert!(reidm_core::other_extensions_on(std::path::Path::new("/nonexistent")), "no saved settings: on");
+        let saved = std::fs::read_to_string(s.dir.join("settings.json")).unwrap();
+        assert!(saved.contains("\"other_extensions\": false") || saved.contains("\"other_extensions\":false"));
+        assert!(!reidm_core::other_extensions_on(&s.dir));
     }
 
     #[tokio::test(flavor = "multi_thread")]

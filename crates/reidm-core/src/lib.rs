@@ -506,6 +506,17 @@ pub fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".reidm"))
 }
 
+/// Whether the saved settings in `data_dir` let reIDM serve other download managers' browser
+/// extensions (`Settings::other_extensions`): for `reidm install-host`, which runs without the
+/// service. A missing or unreadable file is a first run's setting, on.
+pub fn other_extensions_on(data_dir: &Path) -> bool {
+    std::fs::read(data_dir.join("settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["other_extensions"].as_bool())
+        .unwrap_or(true)
+}
+
 pub fn default_download_dir() -> PathBuf {
     let dirs = directories::UserDirs::new();
     pick_download_dir(dirs.as_ref().and_then(|d| d.download_dir().map(Path::to_path_buf)), dirs.as_ref().map(|d| d.home_dir().to_path_buf()))

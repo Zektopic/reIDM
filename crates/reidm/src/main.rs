@@ -1,6 +1,7 @@
 mod install;
 mod launch;
 mod logfile;
+mod offers;
 mod rows;
 mod web;
 
@@ -192,8 +193,17 @@ enum Cmd {
     Ui,
     /// Check GitHub for a newer release.
     UpdateCheck,
-    /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers.
-    InstallHost,
+    /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers, and
+    /// the other download managers' hosts reIDM serves where those apps aren't installed.
+    InstallHost {
+        /// Write the manifests into this folder instead: a browser profile reIDM doesn't know
+        /// (its `NativeMessagingHosts` folder).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// With `--dir`: the folder is Firefox's.
+        #[arg(long, requires = "dir")]
+        firefox: bool,
+    },
     /// Remove the native-messaging host registrations.
     UninstallHost,
 }
@@ -452,7 +462,8 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     // and the native host the extension uses to start reIDM. Both are idempotent and only
     // write what changed, so doing it at every start is what keeps them right after an
     // update or a move.
-    std::thread::spawn(|| {
+    let other_extensions = mgr.settings().other_extensions;
+    std::thread::spawn(move || {
         match install::stage_extension() {
             Ok((dir, true)) => tracing::info!("browser extension updated in {}", dir.display()),
             Ok(_) => {}
@@ -466,6 +477,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
             }
             Err(e) => tracing::debug!("native host not registered: {e:#}"),
         }
+        install::log_changes(install::ensure_other_hosts(other_extensions));
     });
 
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
@@ -846,7 +858,8 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::InstallHost => install::install()?,
+        Cmd::InstallHost { dir: Some(d), firefox } => install::install_into(&d, firefox)?,
+        Cmd::InstallHost { dir: None, .. } => install::install()?,
         Cmd::UninstallHost => install::uninstall()?,
     }
     Ok(())

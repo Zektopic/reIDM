@@ -4623,8 +4623,13 @@ name = "reidm-host"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "directories 5.0.1",
+ "reidm-core",
+ "serde",
  "serde_json",
  "tokio",
+ "ureq",
+ "url",
 ]
 
 [[package]]

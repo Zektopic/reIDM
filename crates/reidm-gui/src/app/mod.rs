@@ -8,6 +8,7 @@
 mod about;
 mod add;
 mod banners;
+mod browser_links;
 mod commands;
 mod complete;
 mod confirm;
@@ -156,6 +157,8 @@ pub struct App {
     playlist: crate::playlist::PlaylistWindow,
     torrent: crate::torrent::TorrentWindow,
     grab: GrabState,
+    /// *Links from the browser*: lists of links waiting to be picked from.
+    links: browser_links::BrowserLinks,
 }
 
 /// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
@@ -234,6 +237,7 @@ impl App {
             playlist: Default::default(),
             torrent: Default::default(),
             grab: GrabState::default(),
+            links: Default::default(),
         }
     }
 
@@ -460,6 +464,7 @@ impl eframe::App for App {
         self.about_dialog(&ctx, &p);
         self.confirm_dialog(&ctx, &p);
         self.grabber_window(&ctx, &p);
+        self.browser_links_window(&ctx, &p);
         self.props_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);
