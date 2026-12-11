@@ -86,6 +86,8 @@ pub struct App {
     show: Arc<AtomicU64>,
     /// aria2 RPC and Click'n'Load, as the settings have them.
     listeners: Arc<crate::listeners::Listeners>,
+    /// Video look-ups a quality menu asks for, polls and picks from.
+    lookups: crate::lookups::Lookups,
 }
 
 impl App {
@@ -107,6 +109,7 @@ impl App {
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
             offers,
+            lookups: Default::default(),
             window_seen: Arc::default(),
             show: Arc::default(),
         }
@@ -1221,6 +1224,12 @@ struct SettingsBody {
     aria2_web_pages: Option<bool>,
     #[serde(default)]
     click_n_load: Option<bool>,
+    #[serde(default)]
+    video_subtitles: Option<String>,
+    #[serde(default)]
+    video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    video_sponsorblock: Option<bool>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1360,6 +1369,9 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "aria2_secret": s.aria2_secret,
         "aria2_web_pages": s.aria2_web_pages,
         "click_n_load": s.click_n_load,
+        "video_subtitles": s.video_subtitles,
+        "video_auto_subtitles": s.video_auto_subtitles,
+        "video_sponsorblock": s.video_sponsorblock,
     }))
     .into_response()
 }
@@ -1421,6 +1433,9 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         aria2_secret: b.aria2_secret,
         aria2_web_pages: b.aria2_web_pages,
         click_n_load: b.click_n_load,
+        video_subtitles: b.video_subtitles,
+        video_auto_subtitles: b.video_auto_subtitles,
+        video_sponsorblock: b.video_sponsorblock,
     };
     let other = b.other_extensions;
     let listening = [patch.aria2_rpc.is_some(), patch.aria2_port.is_some(), patch.aria2_secret.is_some(), patch.aria2_web_pages.is_some(), patch.click_n_load.is_some()].contains(&true);
@@ -1466,6 +1481,91 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+// ── look-ups for a quality menu ──────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct LookupBody {
+    url: String,
+    #[serde(default)]
+    referer: Option<String>,
+    #[serde(default)]
+    cookie: Option<String>,
+    #[serde(default)]
+    user_agent: Option<String>,
+}
+
+/// Start looking a video up; answers its token (or `busy`: two are running already).
+async fn start_lookup(State(app): State<App>, h: HeaderMap, Json(b): Json<LookupBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let url = b.url.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return (StatusCode::BAD_REQUEST, "a look-up needs an http(s) address").into_response();
+    }
+    let req = Request { url, referer: b.referer.filter(|r| !r.is_empty()), cookie: b.cookie.filter(|c| !c.is_empty()), user_agent: b.user_agent.filter(|u| !u.is_empty()), ..Default::default() };
+    match app.lookups.start(app.mgr.clone(), req) {
+        Some(token) => Json(serde_json::json!({ "state": "pending", "token": token })).into_response(),
+        None => Json(serde_json::json!({ "state": "busy" })).into_response(),
+    }
+}
+
+/// Where a look-up is.
+async fn lookup_state(State(app): State<App>, h: HeaderMap, Path(token): Path<String>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.lookups.get(&token) {
+        Some(v) => Json(v).into_response(),
+        None => Json(serde_json::json!({ "state": "gone" })).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PickBody {
+    index: usize,
+    #[serde(default)]
+    later: bool,
+}
+
+/// Download one of a look-up's choices.
+async fn pick_lookup(State(app): State<App>, h: HeaderMap, Path(token): Path<String>, Json(b): Json<PickBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let (lookups, mgr) = (app.lookups.clone(), app.mgr.clone());
+    match blocking(move || lookups.pick(&mgr, &token, b.index, b.later)).await {
+        Ok(o) => Json(serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+// ── what reIDM learnt about servers ─────────────────────────────────────
+
+/// How many connections each server allows, as learnt from its refusals.
+async fn host_limits(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let hosts: Vec<serde_json::Value> = app.mgr.host_limits().into_iter().map(|(host, l)| serde_json::json!({ "host": host, "connections": l.connections, "learnt": l.learnt })).collect();
+    Json(serde_json::json!({ "hosts": hosts })).into_response()
+}
+
+/// Forget one server's learnt limit, or every server's.
+async fn forget_hosts(State(app): State<App>, h: HeaderMap, Query(q): Query<ForgetHost>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let n = app.mgr.forget_host_limit(q.host.as_deref());
+    Json(serde_json::json!({ "forgotten": n })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ForgetHost {
+    #[serde(default)]
+    host: Option<String>,
 }
 
 // ── links to pick from, and the window ──────────────────────────────────
@@ -1625,12 +1725,16 @@ pub fn router(app: App) -> Router {
         .route("/api/when-done/cancel", post(cancel_when_done))
         .route("/api/media/playlist", post(media_playlist))
         .route("/api/media/info", post(media_info))
+        .route("/api/media/lookup", post(start_lookup))
+        .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
+        .route("/api/media/lookup/:token/pick", post(pick_lookup))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))
         .route("/api/window/show", post(show_window))
+        .route("/api/hosts", get(host_limits).delete(forget_hosts))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))

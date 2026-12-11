@@ -365,6 +365,8 @@ What this does and doesn't protect against:
 | `crates/reidm-host` | the native-messaging helper; `compat/` translates other download managers' extensions |
 | `crates/reidm/src/offers.rs` | links from the browser waiting to be picked |
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
+| `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
+| `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |

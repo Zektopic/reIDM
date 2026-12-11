@@ -506,7 +506,11 @@ impl App {
                         let r = ui.add_enabled(on, egui::Checkbox::without_text(&mut b));
                         r.changed().then_some(AdvValue::Flag(b))
                     }
-                    (AdvValue::Num(_), Kind::Flag { .. }) => None,
+                    (AdvValue::Text(mut t), Kind::Text { hint, .. }) => {
+                        let r = ui.add_enabled(on, egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(140.0));
+                        r.changed().then_some(AdvValue::Text(t))
+                    }
+                    _ => None,
                 };
                 if let Some(v) = changed {
                     a.set(f, v);
@@ -515,6 +519,8 @@ impl App {
                 let default = match a.default() {
                     AdvValue::Num(n) => n.to_string(),
                     AdvValue::Flag(b) => if b { "on" } else { "off" }.to_string(),
+                    AdvValue::Text(t) if t.is_empty() => "none".to_string(),
+                    AdvValue::Text(t) => t,
                 };
                 // Ids by setting rather than by position: rows come and go with the service.
                 let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new("Default").small()).on_hover_text(format!("Back to {default}")));

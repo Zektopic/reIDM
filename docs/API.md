@@ -438,6 +438,7 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
@@ -703,6 +704,23 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## Servers' connection limits
+
+From 0.12. `GET /api/hosts` → `{ "hosts": [ { "host": "dl.example.com", "connections": 2, "learnt": 1797000000 } ] }`:
+servers that refused extra connections (429/503), with how many worked; a download from one of
+them opens no more. Kept two weeks. `DELETE /api/hosts?host=<host>` forgets one,
+`DELETE /api/hosts` all: `{ "forgotten": 1 }`.
+
+## Video look-ups
+
+From 0.12, for a quality menu that asks, polls and picks (Mister Download Manager's extension,
+through `reidm-host`). `POST /api/media/lookup` `{ "url", "referer", "cookie", "user_agent" }` →
+`{ "state": "pending", "token" }` (or `{ "state": "busy" }`: two run at once at most).
+`GET` or `POST /api/media/lookup/{token}` → `pending`, `ready` with `title` and `choices`
+(`label`, `height`, `size`, `audio`, `ext`), `failed` with `message`, or `gone` (look-ups are
+kept ten minutes). `POST /api/media/lookup/{token}/pick` `{ "index", "later" }` adds that choice
+with the look-up's cookies and referrer: `{ "ok": true, "id", "outcome" }`.
 
 ## Links to pick from
 

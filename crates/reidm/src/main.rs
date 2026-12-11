@@ -5,6 +5,7 @@ mod listeners;
 mod mcp;
 mod launch;
 mod logfile;
+mod lookups;
 mod offers;
 mod rows;
 mod web;
@@ -133,6 +134,13 @@ enum Cmd {
         /// With `on`: the port (aria2's own, 6800, by default).
         #[arg(long)]
         port: Option<u16>,
+    },
+    /// What reIDM has learnt about servers' connection limits: list, `forget <host>`, `forget-all`.
+    Hosts {
+        /// `forget` or `forget-all`; nothing to list.
+        action: Option<String>,
+        /// With `forget`: the host name.
+        host: Option<String>,
     },
     /// Serve reIDM to an AI agent over the Model Context Protocol (stdin/stdout). Add it to the
     /// agent: `claude mcp add reidm -- reidm mcp`.
@@ -756,6 +764,28 @@ async fn main() -> Result<()> {
             println!("ok");
         }
         Cmd::Mcp => mcp::run().await?,
+        Cmd::Hosts { action, host } => match (action.as_deref(), host) {
+            (None, _) => {
+                let v: serde_json::Value = serde_json::from_str(&api_get("/api/hosts").await?)?;
+                let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+                if hosts.is_empty() {
+                    println!("no server has refused extra connections lately");
+                }
+                for h in hosts {
+                    let days = unix_now().saturating_sub(h["learnt"].as_u64().unwrap_or(0)) / 86_400;
+                    println!("{:40} {} connection(s), learnt {} day(s) ago", h["host"].as_str().unwrap_or(""), h["connections"], days);
+                }
+            }
+            (Some("forget"), Some(h)) => {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::DELETE, &format!("/api/hosts?host={}", url::form_urlencoded::byte_serialize(h.as_bytes()).collect::<String>()), None, Duration::from_secs(30)).await?)?;
+                println!("forgot {} limit(s)", v["forgotten"]);
+            }
+            (Some("forget-all"), _) => {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::DELETE, "/api/hosts", None, Duration::from_secs(30)).await?)?;
+                println!("forgot {} limit(s)", v["forgotten"]);
+            }
+            _ => bail!("use `reidm hosts`, `reidm hosts forget <host>` or `reidm hosts forget-all`"),
+        },
         Cmd::Aria2 { action, port } => {
             let body = match action.as_deref() {
                 None => serde_json::Value::Null,

@@ -15,7 +15,9 @@
 //   Mister Download Manager (--mister <extension folder>)
 //     4. a click on a file link is taken from the browser, with its cookie;
 //     5. a "file" link that is really a web page stays with the browser;
-//     6. the right-click menu's links (`links`) wait to be picked from.
+//     6. the right-click menu's links (`links`) wait to be picked from;
+//     6b. the video button's quality menu: look-up, poll and pick, through a stand-in yt-dlp in
+//        the service's tools folder (so it runs offline), and the chosen quality downloads.
 //   Awesome Downloader (--awesome <extension folder>; its unpacked ID is found in the profile)
 //     7. its "Download with Awesome Downloader" (the extension's own `enqueue`) reaches reIDM;
 //     8. an ordinary click stays with the browser, as that extension intends.
@@ -81,6 +83,24 @@ const DATA = path.join(WORK, 'data');
 const REIDM_DL = path.join(WORK, 'reidm-downloads');
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(REIDM_DL, { recursive: true });
+
+// A stand-in yt-dlp, marked as just checked so nothing is fetched: it lists two heights for a
+// look-up (`-J`), and for a download writes the file yt-dlp would and prints what reIDM reads.
+const TOOLS = path.join(DATA, 'tools');
+fs.mkdirSync(TOOLS, { recursive: true });
+fs.writeFileSync(path.join(TOOLS, 'yt-dlp'), `#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/runs.txt"
+case " $* " in *" -J "*) echo '{"title":"Stand-in video","formats":[{"format_id":"18","height":360,"vcodec":"avc1.42001E","filesize":1000},{"format_id":"22","height":720,"vcodec":"avc1.64001F","filesize":2000}]}'; exit 0 ;; esac
+out=""; home=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-P" ] && case "$a" in home:*) home="\${a#home:}" ;; esac; prev="$a"; done
+[ -n "$home" ] && out="$home/$out"
+file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Stand-in video/; s/%(id)s/sv1/; s/%(height&{}p|audio)s/720p/')
+mkdir -p "$(dirname "$file")"
+echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 5 5 NA NA 22"; printf 'video' > "$file"; echo "REIDM-FILE $file"
+`, { mode: 0o755 });
+fs.writeFileSync(path.join(TOOLS, 'yt-dlp.version'), 'test');
+fs.writeFileSync(path.join(TOOLS, 'deno'), '#!/bin/sh\n', { mode: 0o755 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -384,7 +404,7 @@ async function misterChecks() {
   });
   check("Mister: the extension's hello at start-up reaches reIDM, which names it", !!st, st ? `${st.extension.version} · ${st.extension.browser}` : '');
   const rules = await b.inWorker(`chrome.runtime.sendNativeMessage('com.misterdownloadmanager.host', { rules: true, v: 'test' })`);
-  check('Mister: its rules come from reIDM', rules && rules.ok && /ZIP/.test(rules.types) && rules.videoLookup === false, JSON.stringify(rules).slice(0, 120));
+  check('Mister: its rules come from reIDM', rules && rules.ok && /ZIP/.test(rules.types) && rules.videoLookup === true, JSON.stringify(rules).slice(0, 120));
   await b.open(`${SITE}/`);
   await takenOnClick(b, 'Mister', '#mister-zip', '/mister.zip');
   await b.click('#page-zip');
@@ -394,6 +414,21 @@ async function misterChecks() {
   const r = await b.inWorker(`chrome.runtime.sendNativeMessage('com.misterdownloadmanager.host', { links: ['${SITE}/links-a.zip', '${SITE}/about.html'], referrer: '${SITE}/', cookies: 'session=s3cret', v: 'test' })`);
   check("Mister: the menu's links are accepted", r && r.ok === true, JSON.stringify(r));
   await offeredThenPicked('Mister', ['/links-a.zip'], 'Mister Download Manager');
+  // The video button's quality menu, as the extension asks for it.
+  const MDM = 'com.misterdownloadmanager.host';
+  const look = await b.inWorker(`chrome.runtime.sendNativeMessage('${MDM}', { videoLookup: { page: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, v: 'test' })`);
+  const token = look && look.lookup && look.lookup.token;
+  check("Mister: the quality menu's look-up starts", look && look.ok && look.lookup.state === 'pending' && /^[0-9a-f]+$/.test(token || ''), JSON.stringify(look));
+  const ready = await waitFor('the look-up', async () => {
+    const p = await b.inWorker(`chrome.runtime.sendNativeMessage('${MDM}', { videoPoll: { token: '${token}' }, v: 'test' })`);
+    return p && p.lookup && p.lookup.state === 'ready' ? p.lookup : null;
+  }, 20000);
+  check("Mister: polled, it offers the video's heights and its sound", ready && ready.title === 'Stand-in video' && ready.choices[0].height === 720 && ready.choices.some((c) => c.audio), JSON.stringify(ready && ready.choices.map((c) => c.label)));
+  const picked = await b.inWorker(`chrome.runtime.sendNativeMessage('${MDM}', { videoPick: { token: '${token}', choice: 0 }, v: 'test' })`);
+  check('Mister: picking a quality starts its download', picked && picked.lookup && picked.lookup.state === 'started', JSON.stringify(picked));
+  const vid = await waitFor('the picked video', async () => (await items()).find((i) => i.request.url.includes('dQw4w9WgXcQ') && i.status.state === 'Done'), 20000);
+  const runs = fs.existsSync(path.join(TOOLS, 'runs.txt')) ? fs.readFileSync(path.join(TOOLS, 'runs.txt'), 'utf8') : '';
+  check('Mister: … in the chosen height', !!vid && /height<=720/.test(runs), vid ? vid.path : runs.split('\n').slice(-2).join(' | '));
   await b.close();
 }
 

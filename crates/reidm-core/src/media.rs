@@ -24,13 +24,13 @@ use tokio::io::AsyncBufReadExt;
 pub struct Media {
     /// A yt-dlp format selector, e.g. `137+bestaudio/bestvideo[height<=1080]+bestaudio`.
     pub format: String,
-    /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`); needs ffmpeg.
+    /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`, `flac`); needs ffmpeg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
 }
 
 /// The audio formats [`Media::audio`] may name.
-pub const AUDIO_FORMATS: [&str; 3] = ["mp3", "m4a", "opus"];
+pub const AUDIO_FORMATS: [&str; 4] = ["mp3", "m4a", "opus", "flac"];
 
 /// A video codec to prefer, for [`selector`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +103,7 @@ pub fn audio_selector(audio: &str) -> String {
     match audio {
         "m4a" => "bestaudio[ext=m4a]/bestaudio".into(),
         "opus" => "bestaudio[acodec=opus]/bestaudio".into(),
+        // FLAC is made from the best there is; nothing on the web serves it.
         _ => "bestaudio/best".into(),
     }
 }
@@ -250,6 +251,49 @@ impl Manager {
             .collect();
         Ok(VideoInfo { title: v["title"].as_str().unwrap_or("").to_string(), heights })
     }
+}
+
+/// What every video download gets besides its format, from the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VideoExtras {
+    /// Subtitle languages to save beside the video (`en`, `de`, `pt-BR`, `en.*`); none when empty.
+    pub subtitles: Vec<String>,
+    /// Also the site's automatic subtitles, when there are none in those languages.
+    pub auto_subtitles: bool,
+    /// Cut YouTube's sponsor segments out (SponsorBlock).
+    pub sponsorblock: bool,
+}
+
+impl VideoExtras {
+    pub fn from_settings(s: &Settings) -> VideoExtras {
+        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock }
+    }
+
+    /// yt-dlp's arguments for them. `cut`: SponsorBlock may cut (a YouTube video, with ffmpeg).
+    pub fn args(&self, cut: bool) -> Vec<String> {
+        let mut a = Vec::new();
+        if !self.subtitles.is_empty() {
+            a.extend(["--write-subs".to_string(), "--sub-langs".to_string(), self.subtitles.join(","), "--sub-format".to_string(), "srt/vtt/best".to_string()]);
+            if self.auto_subtitles {
+                a.push("--write-auto-subs".into());
+            }
+        }
+        if self.sponsorblock && cut {
+            a.extend(["--sponsorblock-remove".to_string(), "sponsor,selfpromo,interaction".to_string()]);
+        }
+        a
+    }
+}
+
+/// The languages in `s` ("en, de pt-BR"), each checked: letters, digits, `-`, `.`, `*`. Anything
+/// else is dropped, so nothing a user types can become another of yt-dlp's options.
+pub fn subtitle_languages(s: &str) -> Vec<String> {
+    s.split([',', ' ', ';'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.len() <= 20 && !l.starts_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || "-.*_".contains(c)))
+        .take(20)
+        .map(str::to_string)
+        .collect()
 }
 
 /// A selector reIDM will pass on: yt-dlp's selector syntax, nothing else. It is an argument of
@@ -996,7 +1040,11 @@ impl Manager {
             self.set_note(id, Some("getting Deno for yt-dlp (first time only)"));
         }
         let Some(js) = unless_stopped(&live.cancel, js_runtime(&self.http(), &data_dir)).await else { return Ok(false) };
-        let merging = media.format.contains('+') || media.audio.is_some();
+        // What applies to every video: subtitles beside it, and YouTube sponsor segments cut out
+        // (which ffmpeg does).
+        let extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
+        let merging = media.format.contains('+') || media.audio.is_some() || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1083,6 +1131,7 @@ impl Manager {
             if let Some(ua) = &item.request.user_agent {
                 cmd.args(["--user-agent", ua]);
             }
+            cmd.args(extras.args(youtube && ffmpeg.is_some()));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
             if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
                 cmd.args(["--referer", r]);

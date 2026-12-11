@@ -138,11 +138,21 @@ it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube))
 resume like any download; *Refresh download address* doesn't apply to them, because yt-dlp finds
 the address afresh each time. Properties shows the format that was asked for.
 
+**For every video**, Options › Advanced has three more: *Save videos' subtitles in these
+languages* (language codes such as `en, de, pt-BR`; the subtitle files go beside the video),
+*… and automatic subtitles where there are none* (YouTube's machine captions), and *Cut sponsor
+segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-promotion and
+"like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
+only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
+some players and editors want.
+
 ## While a download runs
 
 Every download is split into parts fetched in parallel — 8 connections by default, up to 32. When
 a connection finishes its part early, it takes over half of whatever part has the most left. A
-server that refuses extra connections just ends up with fewer; the download carries on.
+server that refuses extra connections just ends up with fewer; the download carries on — and
+reIDM remembers it: the next download from that server opens only as many connections as worked,
+for two weeks, rather than being refused again. `reidm hosts` lists what it has learnt.
 
 **Properties** (double-click a running download, or right-click › Properties) shows:
 

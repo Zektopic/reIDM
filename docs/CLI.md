@@ -297,6 +297,19 @@ $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
 
+## Servers
+
+### `hosts`
+
+```text
+reidm hosts                      # what reIDM learnt: each server's connection limit
+reidm hosts forget <host>
+reidm hosts forget-all
+```
+
+When a server refuses extra connections, reIDM remembers how many worked and uses no more for
+that server's next downloads, for two weeks. Forget one when a server has raised its limit.
+
 ## AI agents
 
 ### `mcp`

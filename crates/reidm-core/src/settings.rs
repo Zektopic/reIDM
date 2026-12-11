@@ -360,6 +360,15 @@ pub struct Settings {
     /// browser*, never downloaded before the user picks them.
     #[serde(default)]
     pub click_n_load: bool,
+    /// Subtitle languages to save beside each video ("en, de"); none when empty.
+    #[serde(default)]
+    pub video_subtitles: String,
+    /// With `video_subtitles`: the site's automatic subtitles too, where there are no others.
+    #[serde(default)]
+    pub video_auto_subtitles: bool,
+    /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
+    #[serde(default)]
+    pub video_sponsorblock: bool,
 }
 
 fn default_aria2_port() -> u16 {
@@ -399,6 +408,9 @@ impl Settings {
             aria2_secret: String::new(),
             aria2_web_pages: false,
             click_n_load: false,
+            video_subtitles: String::new(),
+            video_auto_subtitles: false,
+            video_sponsorblock: false,
         };
         s.normalize();
         s
@@ -582,6 +594,15 @@ impl Settings {
         if let Some(v) = patch.click_n_load {
             self.click_n_load = v;
         }
+        if let Some(v) = &patch.video_subtitles {
+            self.video_subtitles = crate::media::subtitle_languages(v).join(", ");
+        }
+        if let Some(v) = patch.video_auto_subtitles {
+            self.video_auto_subtitles = v;
+        }
+        if let Some(v) = patch.video_sponsorblock {
+            self.video_sponsorblock = v;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -662,6 +683,12 @@ pub struct SettingsPatch {
     pub aria2_web_pages: Option<bool>,
     #[serde(default)]
     pub click_n_load: Option<bool>,
+    #[serde(default)]
+    pub video_subtitles: Option<String>,
+    #[serde(default)]
+    pub video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    pub video_sponsorblock: Option<bool>,
 }
 
 #[cfg(test)]

@@ -9,6 +9,56 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — Servers' connection limits remembered; subtitles, SponsorBlock, FLAC; Mister's quality menu (0.12.0)
+
+**Context.** Items 4, 5 and 8 of the review: Prism and Mister both remember a server's connection
+limit; Prism saves subtitles and cuts sponsors; Mister's extension has a quality menu over videos
+that 0.9 answered with "use the window".
+
+**Decisions.**
+
+- **Connection limits** (`hosts.rs`). A connection refused with 429/503 while others work was
+  already handed back; now the number still working is learnt for that host, only ever lowered,
+  kept two weeks in `hosts.json` (then the server is asked for the full number again, in case it
+  allows more), and a run opens no more than that. Only refusals teach: a broken line says nothing
+  about a server's limit. The learning happens outside the plan's lock, since it writes a file.
+- **Subtitles and SponsorBlock** are settings for every video, not per-download fields: no stored
+  request changes shape, and they are what people set once. Languages are filtered to language
+  codes before they reach yt-dlp (`--exec` typed into the field is dropped, not passed). Subtitles
+  go beside the video rather than embedded, so no ffmpeg is needed for them; SponsorBlock cuts need
+  ffmpeg, so a YouTube video with it on fetches ffmpeg as merging does, and without one it is
+  skipped rather than failing the video. The Advanced grid gained a text kind for the languages.
+- **Mister's quality menu** is three messages — look up, poll, pick — each a separate start of the
+  host, so the look-up lives in the service (`lookups.rs`): yt-dlp runs in the background, the
+  choices are kept with the request's cookies and referrer, a pick adds the download. Two at a
+  time and ten minutes, as that extension expects; tokens are hex, checked by the host before they
+  become part of a path.
+
+**Evidence.** Engine test: a server allowing two connections refuses the first download's extra
+ones, the limit is learnt, and the second download from it is refused **zero** times. Media test
+with the stand-in yt-dlp: `--sub-langs en,pt-BR,x`, `--write-auto-subs`, no `--exec`, SponsorBlock
+exactly when ffmpeg is there, none of it once off. Real browser, Mister's extension: look-up, poll,
+pick, and the chosen 720p downloads through a stand-in yt-dlp in the service's tools folder —
+the three extensions now pass **29/29**.
+
+Imitated machines (`tools/profile-test.mjs`, potato and laptop only: the desktop profile is
+unlimited and this host runs other work), every file byte for byte and the SIGKILLed one intact:
+
+| | potato (half a core, 256 MB) | laptop (two cores, 1 GB) |
+|---|---|---|
+| big 1024 MiB: MiB/s | 332 | 955 |
+| big: CPU s per GiB | 0.9 | 0.7 |
+| big: peak memory (resident) MiB | 16.9 | 16.3 |
+| crash 512 MiB: transfer lost to SIGKILL, seconds | 2.4 | 4.2 |
+| small 300×2 MiB: files/s | 116 | 231 |
+| list 20000: seconds to add | 3.9 | 1.8 |
+| list: memory (resident) MiB | 73.5 | 89.0 |
+| list: one full rows fetch, ms | 60.0 | 51.0 |
+
+Adding the 20,000-item list took longer than the table above this one records (0.9 s and 0.4 s).
+`main` built and measured back to back on the same host under the same load took **4.1 s** on
+potato, this branch 4.0 s: the machine's load, not this change.
+
 ## 2026-12-11 — reIDM for AI agents: `reidm mcp` (0.11.0)
 
 **Context.** Prism and Mister Download Manager both serve AI agents over the Model Context
