@@ -245,6 +245,13 @@ queue: *Download Later*'s (`settings.schedule`), then each named queue's (`setti
 stop time before the start time means the next morning. Missing a start while asleep starts the
 queue on waking, unless the stop time also passed.
 
+**Debrid.** When a plain HTTP download starts and an account is on, `run()` asks which enabled
+account's service lists the link's host (lists fetched once per six hours per service) and, if one
+does, that service's API for a direct link; the run then probes and fetches the direct link with
+the host's cookies, Referer and authorization dropped, while the list keeps the host's link (also
+re-applied after the probe reloads the item). A refusal fails the download with the service's
+reason. The direct link's server name, or else the service's file name, names the file.
+
 **Feeds.** The scheduler's tick also checks each enabled feed whose `every_mins` has passed since
 its last check (`feeds_due`), one task per feed, never two at once for one feed. A check fetches
 the feed (8 MiB at most), reads it with `quick-xml` (RSS 2.0, RSS 1.0, Atom), and marks every entry
@@ -387,6 +394,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
 | `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |

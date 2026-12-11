@@ -20,6 +20,7 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
+| [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
 | [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
 | [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
@@ -266,6 +267,28 @@ already running. `RATE` is bytes per second, in binary units: `500K` = 500 KiB/s
 
 A limit for a single download is set in its Properties window, or with
 [`POST /api/downloads/{id}/limit`](API.md#per-download-speed-limit).
+
+### `debrid`
+
+```text
+reidm debrid                        # the services, and which accounts are set and on
+reidm debrid set SERVICE            # the token is read from standard input (or REIDM_DEBRID_TOKEN)
+reidm debrid on|off|remove SERVICE
+reidm debrid check [SERVICE]        # does the token work; premium until when
+reidm debrid test LINK              # the direct link an account gives for LINK
+```
+
+`SERVICE` is `real-debrid`, `alldebrid`, `premiumize` or `torbox`. The token is never an argument,
+since other users can read a command line. With an account on, a file host's link it supports
+downloads through it whenever it starts or resumes.
+
+```text
+$ reidm debrid set real-debrid
+Real-Debrid token (from https://real-debrid.com/apitoken): ••••••••
+Real-Debrid: signed in as you, premium
+$ reidm add https://1fichier.com/?abc123
+1 queued, 0 resumed, 0 already complete, 0 failed
+```
 
 ### `gallery`
 

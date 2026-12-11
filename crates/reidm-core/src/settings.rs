@@ -386,6 +386,9 @@ pub struct Settings {
     /// RSS and Atom feeds to watch.
     #[serde(default)]
     pub feeds: Vec<crate::feeds::FeedDef>,
+    /// Debrid accounts, for file hosts' links.
+    #[serde(default)]
+    pub debrid: Vec<crate::debrid::Account>,
 }
 
 /// A named queue besides *Download Later* (queue 1): its own schedule, a speed limit its running
@@ -458,6 +461,7 @@ impl Settings {
             remote_password_hash: String::new(),
             queues: Vec::new(),
             feeds: Vec::new(),
+            debrid: Vec::new(),
         };
         s.normalize();
         s
@@ -566,6 +570,9 @@ impl Settings {
                 }
                 q.schedule.validate().map_err(|e| anyhow::anyhow!("queue {name}: {e:#}"))?;
             }
+        }
+        if let Some(d) = &patch.debrid {
+            crate::debrid::validate(d)?;
         }
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
@@ -691,6 +698,9 @@ impl Settings {
         if let Some(f) = patch.feeds {
             self.feeds = f;
         }
+        if let Some(d) = patch.debrid {
+            self.debrid = d;
+        }
         // A feed whose queue was deleted fills Download Later instead.
         for f in &mut self.feeds {
             if f.queue.is_some_and(|q| q != DEFAULT_QUEUE && !self.queues.iter().any(|d| d.id == q)) {
@@ -799,6 +809,9 @@ pub struct SettingsPatch {
     /// Every feed, all at once; one left out is deleted.
     #[serde(default)]
     pub feeds: Option<Vec<crate::feeds::FeedDef>>,
+    /// Every debrid account, all at once; one left out is deleted.
+    #[serde(default)]
+    pub debrid: Option<Vec<crate::debrid::Account>>,
 }
 
 #[cfg(test)]

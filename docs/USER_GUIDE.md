@@ -12,6 +12,7 @@ Opening the window starts the service if it isn't running.
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
   - [Queues of your own](#queues-of-your-own)
+- [Debrid accounts](#debrid-accounts)
 - [Image galleries](#image-galleries)
 - [RSS feeds](#rss-feeds)
 - [The speed limiter](#the-speed-limiter)
@@ -405,6 +406,24 @@ ask for a model with the `add_model` tool.
 **Gated or private models** (Llama, Gemma…) need you to accept their terms on their page and your
 Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
 hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
+
+## Debrid accounts
+
+A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox) downloads from file hosts —
+1fichier, Rapidgator, Uploaded and hundreds more — through your paid account, at full speed and
+without the hosts' waiting pages. **Tasks › Debrid accounts…** (or Options › File hosts): paste the
+API token from the service's site (**Get token** opens the page), tick **On**, **Save**, then
+**Check** to see that it works and until when your subscription runs.
+
+Then add a file host's link as usual — Add URL, a pasted list, Click'n'Load, the command line.
+When a download whose host your account supports starts, reIDM asks the account for a direct link
+and downloads that, over many connections; the list keeps the host's link, and each resume asks
+for a fresh direct link (they expire within hours). With more than one account, the first one
+that supports the host is used. A link the account refuses fails with the service's reason.
+
+The token is saved in reIDM's settings file, readable by your user only, and is never shown again:
+the field stays empty, and an empty field keeps the saved token. From a terminal:
+[`reidm debrid`](CLI.md#debrid).
 
 ## Image galleries
 
