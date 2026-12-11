@@ -21,7 +21,7 @@ sha1 = "0.10"
 md-5 = "0.10"
 flate2 = "1"
 # Extracting downloaded archives: ZIP (deflate only, no C) and tar.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
 # FTP and FTPS downloads, on tokio, with rustls as the rest of reIDM.
 suppaftp = { version = "13", default-features = false, features = ["tokio-rustls-ring"] }
