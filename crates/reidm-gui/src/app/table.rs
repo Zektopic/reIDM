@@ -38,7 +38,7 @@ impl App {
                             } else if self.view == View::Queue {
                                 "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to queue."
                             } else if matches!(self.view, View::Named(_)) {
-                                "This queue is empty. Add downloads with Download later ▾, or right-click a download › Move to this queue."
+                                "This queue is empty. Add downloads with Download later…, or right-click a download › Move to this queue."
                             } else {
                                 "Nothing in this category."
                             })

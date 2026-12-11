@@ -309,7 +309,7 @@ started and stopped by its own schedule, with its own speed limit. Open **Queues
   *Downloads at the same time*, which always applies as well).
 - **Start now** / **Stop now** start or stop that queue alone.
 
-Put downloads in a queue with **Download later ▾** in Add URL (it lists your queues), or
+Put downloads in a queue with **Download later…** in Add URL (it lists your queues), or
 right-click › **Move to** *a queue* (and **Move to Download Later**). Each queue has its own entry
 under QUEUES in the sidebar, with how many unfinished downloads it holds. A download that finishes
 leaves its queue.

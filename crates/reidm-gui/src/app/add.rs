@@ -68,7 +68,7 @@ impl App {
                         submit = Some(true);
                     }
                 } else {
-                    ui.menu_button("Download later ▾", |ui| {
+                    ui.menu_button("Download later…", |ui| {
                         if ui.button("Download Later").clicked() {
                             submit = Some(true);
                             ui.close();
