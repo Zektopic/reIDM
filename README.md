@@ -41,6 +41,7 @@ reIDM is made by Zektopic, with its own browser extension.
 - **YouTube playlists**: every video listed with the resolutions and codecs it comes in; choose per video or for all.
 - **Torrents**: magnet links and `.torrent` files, from the browser or the window; pick the files, and seed until a share ratio.
 - The **Download file info** dialog before each download: name, folder, size; Start, Later or Cancel.
+- **aria2 RPC and Click'n'Load** (off by default): AriaNg, aria2 browser add-ons and scripts, and link sites' Click'n'Load buttons send their downloads to reIDM ([how](docs/USER_GUIDE.md#aria2-rpc-and-clicknload)).
 - **Already use Prism, Mister Download Manager or Awesome Downloader?** Keep its browser extension: where that app isn't installed, reIDM answers the extension in its place, and a page's links wait in reIDM's *Links from the browser* to be picked ([how](docs/BROWSER_INTEGRATION.md#other-download-managers-extensions)).
 
 **Download engine**

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.0
+
+### Added
+
+* **aria2 RPC.** Options › Advanced › *Answer aria2 RPC calls* (off by default), or `reidm aria2 on`:
+  reIDM answers aria2's JSON-RPC on `http://127.0.0.1:6800/jsonrpc`, over HTTP and WebSocket, so
+  AriaNg, browser add-ons made for aria2, NAS tools and scripts send their downloads to reIDM —
+  give them reIDM's address and secret instead of aria2's. The methods of aria2's manual are
+  answered (adding by address or `.torrent`, status, pause, resume, remove, the lists, global and
+  per-download speed limits, `system.multicall`) with the WebSocket notifications. Every call needs
+  the secret, made when it is first turned on; browser add-ons may call it, web pages only when
+  *Let web pages use aria2 RPC* is on (AriaNg in a tab).
+* **Click'n'Load.** Options › Advanced › *Answer Click'n'Load* (off by default), or
+  `reidm click-n-load on`: link sites' Click'n'Load buttons send their links to reIDM on port
+  9666, plain or encrypted. Since any web page can do this, the links only ever wait in *Links
+  from the browser* for you to pick.
+* `reidm aria2 [on|off|new-secret]`, `reidm click-n-load [on|off]`; Help › Browser integration
+  shows the aria2 address and secret with *Copy* buttons; `/api/status` reports both listeners,
+  and a port another program holds is said there instead of failing.
+
 ## 0.9.0
 
 ### Added

@@ -350,6 +350,34 @@ from the browser**, which comes up by itself:
 - Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
   an hour.
 
+## aria2 RPC and Click'n'Load
+
+Two ways for other programs to hand reIDM their downloads, both **off by default** and both
+listening on this computer only (`127.0.0.1`). Options › Advanced turns them on; so do
+`reidm aria2 on` and `reidm click-n-load on`.
+
+**aria2 RPC.** Many programs send downloads to *aria2* over its JSON-RPC: AriaNg and other web
+front-ends, browser add-ons made for aria2, NAS dashboards, scripts. With *Answer aria2 RPC
+calls* on, reIDM answers in aria2's place: give those programs reIDM's **address**
+(`http://127.0.0.1:6800/jsonrpc`, or `ws://…` for a WebSocket) and **secret** — Help › Browser
+integration shows both with *Copy* buttons, and `reidm aria2` prints them. What they add is an
+ordinary reIDM download: in its category, in the list, under the speed limit and the queue. They
+see reIDM's whole list, and can pause, resume and remove (the file is kept, as in aria2).
+
+- *aria2 RPC port* — 6800, aria2's own. If aria2 itself runs here, choose another (the window and
+  `reidm aria2` say when the port is taken).
+- *Let web pages use aria2 RPC (AriaNg in a tab)* — off: programs and browser add-ons can call
+  reIDM, a web page of another site can't. Turn it on to use AriaNg in a browser tab.
+- `reidm aria2 new-secret` makes a new secret; programs then need it.
+
+Not there: Metalink, changing a download's address (refresh it in reIDM instead), stopping reIDM
+from an aria2 program. Options reIDM has no counterpart for are accepted and ignored.
+
+**Click'n'Load.** Link-sharing sites offer a *Click'n'Load* button that sends a folder's links to
+a download manager on port 9666, often encrypted. With *Answer Click'n'Load* on, they come to
+reIDM. **Any web page can send links this way**, so they never download by themselves: they wait
+in [Links from the browser](#links-from-the-browser) until you pick. DLC containers aren't read.
+
 ## Import and export
 
 **Tasks › Import** reads a plain list of addresses (one per line, `#` comments allowed).

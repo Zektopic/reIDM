@@ -436,6 +436,8 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
+| `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
@@ -499,6 +501,7 @@ What the service is able to do right now.
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
 | `show` | goes up by one each time something asks for the window ([`POST /api/window/show`](#post-apiwindowshow)); a window that sees it go up comes forward (from 0.9) |
 | `offers` | how many lists of links wait in *Links from the browser* ([Links to pick from](#links-to-pick-from)) (from 0.9) |
+| `listeners` | `{ "aria2": { "on", "address", "error" }, "click_n_load": { "on", "error" } }`: whether each answers, and why not when it should (a port another program holds) (from 0.10) |
 
 ## When everything is done
 
@@ -738,6 +741,43 @@ longer waiting.
 #### `DELETE /api/offers/{id}`
 
 Dismiss a list: `204`, or `404`.
+
+## aria2 RPC
+
+From 0.10, with `aria2_rpc` on: aria2's JSON-RPC on `http://127.0.0.1:<aria2_port>/jsonrpc` (and
+`/rpc`), as aria2's manual describes it — `POST` with a request or a batch, `GET` with
+`method`, `id` and base64 `params` (no JSONP), and the WebSocket form on the same address with
+`aria2.onDownloadStart/Pause/Stop/Complete/Error` and `aria2.onBtDownloadComplete`. Every method
+but `system.listMethods` and `system.listNotifications` takes `"token:<aria2_secret>"` first.
+GIDs are reIDM's download numbers as 16 hex digits; numbers are strings, as in aria2.
+`getVersion` answers `"version": "1.37.0"` (what the answered methods match) and `"reidm"`.
+
+Callers with an extension `Origin` (`chrome-extension://…`, `moz-extension://…`) or none may read
+the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host` other than
+`127.0.0.1`, `localhost` or `[::1]` with the port is refused.
+
+| Answered | |
+|---|---|
+| `addUri` | the first http(s) or magnet address of the list; options `dir`, `out` (a name, never a path), `referer`, `user-agent`, `header` (`Cookie`, `User-Agent`, `Referer`), `pause`, `max-download-limit`, `checksum` (`sha-256=…`) |
+| `addTorrent` | the file, base64; `select-file`, `pause` |
+| `remove`, `forceRemove` | off the list; the file stays |
+| `pause`, `forcePause`, `pauseAll`, `forcePauseAll`, `unpause`, `unpauseAll` | |
+| `tellStatus`, `tellActive`, `tellWaiting`, `tellStopped`, `getFiles`, `getUris` | with `keys`; a negative offset counts from the end. Speeds are worked out from progress between calls |
+| `getPeers`, `getServers` | empty lists |
+| `changePosition` | `POS_SET` 0 = top, `POS_END` = bottom, `POS_CUR` ± = up/down one |
+| `getOption`, `changeOption` | `dir`, `out`, `max-download-limit` |
+| `getGlobalOption`, `changeGlobalOption` | `max-overall-download-limit`, `max-overall-upload-limit`, `max-concurrent-downloads`; others accepted and ignored |
+| `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished and failed downloads off the list (files kept) |
+| refused | `addMetalink`, `changeUri`, `shutdown`, `forceShutdown` |
+
+## Click'n'Load
+
+From 0.10, with `click_n_load` on, `127.0.0.1:9666` answers `GET /jdcheck.js`,
+`/crossdomain.xml` and `/flash/`, and takes `POST /flash/add` (`urls`, one per line) and
+`/flash/addcrypted2` (`crypted`, base64 AES-128-CBC; `jk`, a function returning the hex key —
+read as a literal, never run) with `source` and `package`. The links become a list in
+[Links to pick from](#links-to-pick-from) with `"source": "Click'n'Load"`; nothing is
+downloaded. The answer is `success` or `failed: <why>`. `/flash/addcrypted` (DLC) is refused.
 
 ## The window
 

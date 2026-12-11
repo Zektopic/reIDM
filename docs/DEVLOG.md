@@ -9,6 +9,52 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — aria2 RPC and Click'n'Load (0.10.0)
+
+**Context.** The two ways Mister Download Manager takes downloads from software that isn't its own
+extension, and the first two items of the review's list: every add-on made for aria2, AriaNg and
+NAS tools speak aria2's JSON-RPC; link sites speak Click'n'Load. MDM is GPL-3.0, so both were
+written from aria2's manual and the Click'n'Load form posts, not from its code.
+
+**Decision.** Both listen on `127.0.0.1`, off by default, started and stopped by `listeners.rs` as
+their settings change. aria2: the manual's methods mapped onto the `Manager`, over HTTP (POST,
+GET without JSONP) and WebSocket with the notifications; GIDs are download numbers in hex; every
+call needs a secret, made when the feature is first turned on, compared in constant time; extension
+origins may read answers, web pages only with *Let web pages use it* (AriaNg in a tab), and a
+rebound host name is refused. Click'n'Load: `/flash/add` and `/flash/addcrypted2`; the key
+"function" is parsed for its hex literal and never run; the links become a list in *Links from the
+browser*, because any page can post them — the picker 0.9 added is what makes Click'n'Load safe to
+offer at all.
+
+Points that needed a decision:
+
+- **Speeds.** The engine counts bytes, not rates; aria2 front-ends ask about once a second. The
+  speed is worked out from progress between two calls (≥ 0.5 s apart, nothing after 10 s unasked),
+  which costs nothing while nobody asks.
+- **Turning a listener off** must stop it for connections already open (a WebSocket, a keep-alive
+  connection holding the old secret): each listener has an `alive` flag its handlers check, and the
+  task is aborted and awaited so a restart can take the same port.
+- **A taken port** (aria2 itself on 6800, JDownloader on 9666) is not an error of the service: it
+  is reported in `/api/status`, `reidm aria2` and the integration window.
+- **Destructive calls.** `remove` keeps the file, as aria2 does; `purgeDownloadResult` takes
+  finished and failed downloads off the list (AriaNg's *Clear stopped*), files kept; `shutdown`
+  is refused.
+- **A download that starts and finishes between two looks** still sends `onDownloadStart` before
+  `onDownloadComplete`, as aria2 always does (the browser test caught its absence).
+
+**Alternatives rejected.** Bundling aria2 (another engine, another download list). Running the key
+function in a JavaScript engine (it is code from any web page; every site seen uses a literal).
+Click'n'Load starting its downloads, or putting them in *Download Later* (a page could fill the list).
+
+**Evidence.** 9 unit tests (secret, options and headers, multicall and batches, refusals, rates,
+every listed method answers; key parsing, AES, offers), 2 web tests over real HTTP (settings turn it
+on and off, origins, rebinding, the GET form, a short secret refused, a taken port reported).
+`tools/aria2-cnl-test.mjs`: **21/21** — the CLI, aria2 over WebSocket and HTTP with byte-for-byte
+files and the cookie, notifications, pause/unpause/remove/purge, multicall, the GET form; and
+Click'n'Load from a real page in Chromium, encrypted and plain, waiting until picked. The
+`--ariang` check (the real AriaNg in a tab) was not run here: running that downloaded web app was
+refused by this session's safety rules; it is left for a person to run.
+
 ## 2026-12-11 — Other download managers' extensions work with reIDM (0.9.0)
 
 **Context.** The owner asked for features from three open-source download managers — Prism (MIT),

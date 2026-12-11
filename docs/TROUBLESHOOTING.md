@@ -85,6 +85,17 @@ integration](BROWSER_INTEGRATION.md#other-download-managers-extensions)). Check,
 The status bar then says *Browser: Prism 1.3.1 · Chrome 141* (or *MDM …*) once the extension has
 said hello.
 
+### aria2 RPC or Click'n'Load doesn't answer
+
+- `reidm aria2` and `reidm click-n-load` say whether each answers, and why not. *Port 6800 is
+  taken* means aria2 itself (or another program) listens there: stop it, or move reIDM's with
+  `reidm aria2 on --port 6801` and give programs that address. Port 9666 is fixed by
+  Click'n'Load; JDownloader running holds it.
+- *Unauthorized*: the program has an old secret. `reidm aria2` prints the current one.
+- AriaNg in a browser tab gets nothing: turn on *Let web pages use aria2 RPC*.
+- Click'n'Load links don't appear: they wait in *Links from the browser*, which opens in reIDM's
+  window — is the window open?
+
 ## Downloads
 
 **"The file changed on the server since this download began".** The server now has a different

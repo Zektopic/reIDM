@@ -415,6 +415,17 @@ pub struct Settings {
     /// that can't.
     #[serde(default)]
     pub other_extensions: Option<bool>,
+    /// aria2 RPC and Click'n'Load; `None` from a service that can't.
+    #[serde(default)]
+    pub aria2_rpc: Option<bool>,
+    #[serde(default)]
+    pub aria2_port: Option<u16>,
+    #[serde(default)]
+    pub aria2_secret: Option<String>,
+    #[serde(default)]
+    pub aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    pub click_n_load: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
