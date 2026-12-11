@@ -346,6 +346,13 @@ extension goes to Prism. reIDM's own extension is the one to use with reIDM: it 
 before the browser saves them, asks with its *Download file info* dialog, and has the resource
 grabber.
 
+## Add-ons made for aria2, and Click'n'Load
+
+Browser add-ons that send downloads to **aria2** (and AriaNg in a tab) work with reIDM once
+*Answer aria2 RPC calls* is on: give them reIDM's address and secret. Link sites' **Click'n'Load**
+buttons work once *Answer Click'n'Load* is on; their links wait in *Links from the browser*. Both
+are off by default; see [aria2 RPC and Click'n'Load](USER_GUIDE.md#aria2-rpc-and-clicknload).
+
 ## Privacy and permissions
 
 The extension talks only to reIDM on your own machine (`127.0.0.1`). It reads cookies **only for

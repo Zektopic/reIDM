@@ -155,6 +155,18 @@ for an hour — until the window's *Links from the browser* takes or dismisses t
 marks its own `rows` polls with `X-Reidm-Window`, which is how `/api/window/show` knows whether
 to ask the open window forward or let the host start one.
 
+### aria2 RPC and Click'n'Load
+
+Two more listeners, each off by default and each on `127.0.0.1` only, started, stopped and
+restarted by `listeners.rs` as their settings change (a listener turned off stops answering on the
+connections it already has, too):
+
+- **aria2 RPC** (`aria2.rs`, port 6800): aria2's JSON-RPC over HTTP and WebSocket, written from
+  aria2's manual, mapped onto the `Manager`. Speeds are worked out from progress between calls;
+  the WebSocket sends aria2's notifications from a once-a-second look at the list.
+- **Click'n'Load** (`cnl.rs`, port 9666): the form posts link sites make. The links become a list
+  in *Links from the browser* (`offers.rs`), never downloads, because any web page can post them.
+
 ## The download engine
 
 `reidm-core` holds the engine; one `Manager` owns the list, the settings and every running
@@ -302,6 +314,8 @@ to `127.0.0.1`, so each entry point says how it tells the two apart.
 | `/` (the web view) | your browser, typing the address | served without the token check, with the token embedded in the page. `Host` and `Origin` checks as above; `frame-ancestors 'none'` so no page can frame it. |
 | `/ext/*` (port 61002) | reIDM's browser extension | the same `Host` rule as `/api/*`, and an `Origin` that is a browser extension, or no `Origin` at all. Browsers set `Origin` themselves; a page can't claim an extension's origin, and can't leave its own off. CORS preflights are answered only for extension origins, so a page can't even send the JSON request. A ping a browser marks `Sec-Fetch-Site: cross-site` (an `<img>` on a page) is answered but not counted as the extension checking in. |
 | `reidm-host` | reIDM's extension | the native-messaging manifest lists exactly one extension ID in `allowed_origins`; the browser refuses every other caller, and the host itself refuses to start the service for any caller but that one. It can start the service and answer a ping, nothing else. |
+| aria2 RPC (off by default) | programs, aria2 add-ons, AriaNg | a secret (32 hex digits, made when turned on; ≥ 16 characters) in every call, compared in constant time; `Host` must be the loopback name and port (DNS rebinding); an `Origin` other than an extension's is refused unless *Let web pages use it* is on. Off, the port is closed and open connections are refused. |
+| Click'n'Load (off by default) | any web page, by design | none: what it can do is put links in *Links from the browser*, which download nothing until the user picks them; lists are bounded (20 × 5,000, an hour). The encrypted form's key function is parsed for a literal, never run. |
 | `reidm-host` under another app's name | that app's extension | each manifest lists only that extension's IDs (for Awesome Downloader's unpacked build, the IDs found to be it in the browsers' profiles). The host decides the protocol from the caller the browser names and refuses anyone else; what it may ask of the service is what the extension endpoints allow anyway, plus listing qualities, offering links (which download nothing until the user picks them in the window) and bringing the window up — the last three with the token, which it reads as the window does. Links offered keep their cookies in the service, never in the window. |
 
 What this does and doesn't protect against:
@@ -350,6 +364,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/install.rs` | native-messaging registration, extension staging |
 | `crates/reidm-host` | the native-messaging helper; `compat/` translates other download managers' extensions |
 | `crates/reidm/src/offers.rs` | links from the browser waiting to be picked |
+| `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |
 | `tools/capture-test.mjs` | the real-browser test suite ([BUILDING.md](BUILDING.md#the-real-browser-tests)) |

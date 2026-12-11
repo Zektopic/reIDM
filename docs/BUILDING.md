@@ -112,6 +112,19 @@ xvfb-run -a node tools/other-extensions-test.mjs \
 
 An extension left out is skipped. Use the published Prism build rather than building it: its
 build runs that project's own npm scripts. Linux and macOS only.
+
+### aria2 RPC and Click'n'Load
+
+`tools/aria2-cnl-test.mjs` runs a throw-away service (API 61802, aria2 16800, Click'n'Load
+19666), drives aria2's JSON-RPC as AriaNg does (WebSocket and HTTP: add with a cookie, the
+notifications, pause/unpause/remove/purge, multicall, the GET form), and posts Click'n'Load from a
+real page in Chromium (encrypted and plain); 21 checks. `--ariang <folder>` also opens AriaNg's
+single-file build (its release's `AllInOne.zip`) against reIDM:
+
+```sh
+cargo build -p reidm
+xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <folder with AriaNg's index.html>]
+```
 ## Cross-compiling for Windows from Linux
 
 Useful for checking that Windows-only code compiles:

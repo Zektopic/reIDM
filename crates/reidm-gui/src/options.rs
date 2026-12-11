@@ -205,6 +205,10 @@ pub struct OptionsForm {
     pub keep_awake: Option<bool>,
     pub keep_awake_seeding: Option<bool>,
     pub other_extensions: Option<bool>,
+    pub aria2_rpc: Option<bool>,
+    pub aria2_port: Option<u16>,
+    pub aria2_web_pages: Option<bool>,
+    pub click_n_load: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -247,6 +251,10 @@ impl OptionsForm {
             keep_awake: s.keep_awake,
             keep_awake_seeding: s.keep_awake_seeding,
             other_extensions: s.other_extensions,
+            aria2_rpc: s.aria2_rpc,
+            aria2_port: s.aria2_port,
+            aria2_web_pages: s.aria2_web_pages,
+            click_n_load: s.click_n_load,
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -330,6 +338,10 @@ impl OptionsForm {
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
         put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
+        put("aria2_rpc", self.aria2_rpc.is_some() && self.aria2_rpc != base.aria2_rpc, self.aria2_rpc.into());
+        put("aria2_port", self.aria2_port.is_some() && self.aria2_port != base.aria2_port, self.aria2_port.into());
+        put("aria2_web_pages", self.aria2_web_pages.is_some() && self.aria2_web_pages != base.aria2_web_pages, self.aria2_web_pages.into());
+        put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -515,6 +527,46 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "aria2_rpc",
+        label: "Answer aria2 RPC calls",
+        unit: "",
+        hint: "AriaNg, browser add-ons made for aria2 and scripts send their downloads to reIDM. Help › Browser integration shows the address and secret to give them.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.aria2_rpc.map(AdvValue::Flag),
+        set: |f, v| f.aria2_rpc = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "aria2_port",
+        label: "aria2 RPC port",
+        unit: "",
+        hint: "aria2's own is 6800, the one its programs try first. Choose another if aria2 itself runs here.",
+        kind: Kind::Num { min: 1024, max: 65535, default: 6800 },
+        get: |f| f.aria2_port.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.aria2_port = Some(num(v) as u16),
+        applies: |f| f.aria2_rpc == Some(true),
+    },
+    Advanced {
+        key: "aria2_web_pages",
+        label: "Let web pages use aria2 RPC (AriaNg in a tab)",
+        unit: "",
+        hint: "Programs and browser add-ons can whether or not. Every call still needs the secret.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.aria2_web_pages.map(AdvValue::Flag),
+        set: |f, v| f.aria2_web_pages = Some(flag(v)),
+        applies: |f| f.aria2_rpc == Some(true),
+    },
+    Advanced {
+        key: "click_n_load",
+        label: "Answer Click'n'Load (port 9666)",
+        unit: "",
+        hint: "Link sites' Click'n'Load buttons send their links to reIDM. They wait in Links from the browser: nothing is downloaded before you pick.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.click_n_load.map(AdvValue::Flag),
+        set: |f, v| f.click_n_load = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "torrent_port",
         label: "Torrent listening port (requires restart)",
         unit: "0 = any free port",
@@ -592,8 +644,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The same settings from a current service: everything phase 2 adds, and 0.9's switch for
-    /// other download managers' extensions.
+    /// The same settings from a current service: everything phase 2 adds, 0.9's switch for
+    /// other download managers' extensions, and aria2 RPC and Click'n'Load.
     fn loaded_08() -> Settings {
         serde_json::from_value(json!({
             "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4,
@@ -603,6 +655,7 @@ mod tests {
             "performance": "balanced", "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3,
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "other_extensions": true,
+            "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

@@ -723,6 +723,11 @@ async fn websocket(a: Aria2, mut socket: WebSocket) {
                     if before == Some(*st) {
                         continue;
                     }
+                    // A download that started and ended between two looks still started: aria2
+                    // always says so first, and front-ends count on it.
+                    if matches!(*st, "complete" | "error") && before != Some("active") {
+                        events.push(("aria2.onDownloadStart", *id));
+                    }
                     let event = match *st {
                         "active" if before != Some("complete") => Some("aria2.onDownloadStart"),
                         "paused" => Some("aria2.onDownloadPause"),

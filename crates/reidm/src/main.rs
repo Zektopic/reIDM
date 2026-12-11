@@ -125,6 +125,19 @@ enum Cmd {
         /// A rate like `800K`, `2M` or `1.5MB` (per second), `on`, or `off`.
         rate: Option<String>,
     },
+    /// Show aria2 RPC's address and secret, or turn it `on`, `off`, or give it a `new-secret`.
+    Aria2 {
+        /// `on`, `off` or `new-secret`; nothing to show the address and secret.
+        action: Option<String>,
+        /// With `on`: the port (aria2's own, 6800, by default).
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Show Click'n'Load's state, or turn it `on` or `off` (port 9666).
+    ClickNLoad {
+        /// `on` or `off`.
+        action: Option<String>,
+    },
     /// Start or stop the scheduled queue now.
     Queue {
         /// `start` or `stop`.
@@ -736,6 +749,46 @@ async fn main() -> Result<()> {
             };
             api_post_empty("/api/settings", body).await?;
             println!("ok");
+        }
+        Cmd::Aria2 { action, port } => {
+            let body = match action.as_deref() {
+                None => serde_json::Value::Null,
+                Some("on") => serde_json::json!({ "aria2_rpc": true, "aria2_port": port }),
+                Some("off") => serde_json::json!({ "aria2_rpc": false }),
+                Some("new-secret") => serde_json::json!({ "aria2_secret": web::random_hex(32) }),
+                Some(other) => bail!("use `reidm aria2`, `reidm aria2 on [--port N]`, `reidm aria2 off` or `reidm aria2 new-secret`, not {other:?}"),
+            };
+            if !body.is_null() {
+                let body = serde_json::Value::Object(body.as_object().unwrap().iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect());
+                api_post_empty("/api/settings", body).await?;
+            }
+            let s: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let a = &st["listeners"]["aria2"];
+            if s["aria2_rpc"] != true {
+                println!("aria2 RPC: off (`reidm aria2 on` to turn it on)");
+            } else if let Some(e) = a["error"].as_str() {
+                println!("aria2 RPC: on, but not answering: {e}");
+            } else {
+                println!("aria2 RPC: {}", a["address"].as_str().unwrap_or_default());
+                println!("secret:    {}", s["aria2_secret"].as_str().unwrap_or_default());
+                println!("web pages: {}", if s["aria2_web_pages"] == true { "allowed" } else { "refused (programs and browser add-ons only)" });
+            }
+        }
+        Cmd::ClickNLoad { action } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "click_n_load": true })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "click_n_load": false })).await?,
+                Some(other) => bail!("use `reidm click-n-load on` or `reidm click-n-load off`, not {other:?}"),
+            }
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let c = &st["listeners"]["click_n_load"];
+            match (c["on"].as_bool(), c["error"].as_str()) {
+                (_, Some(e)) => println!("Click'n'Load: on, but not answering: {e}"),
+                (Some(true), _) => println!("Click'n'Load: on, port {}; links wait in the window's Links from the browser", cnl::port()),
+                _ => println!("Click'n'Load: off"),
+            }
         }
         Cmd::Queue { action } => {
             if action != "start" && action != "stop" {

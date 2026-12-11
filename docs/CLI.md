@@ -297,6 +297,28 @@ $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
 
+## aria2 RPC and Click'n'Load
+
+### `aria2`
+
+```text
+reidm aria2                       # is it on? its address and secret
+reidm aria2 on [--port 6800]
+reidm aria2 off
+reidm aria2 new-secret
+```
+
+reIDM answering aria2's JSON-RPC, for AriaNg, aria2 add-ons and scripts. See
+[aria2 RPC and Click'n'Load](USER_GUIDE.md#aria2-rpc-and-clicknload).
+
+### `click-n-load`
+
+```text
+reidm click-n-load [on|off]
+```
+
+reIDM answering Click'n'Load on port 9666; the links wait in the window's *Links from the browser*.
+
 ## Finding files on a page
 
 ### `grab`

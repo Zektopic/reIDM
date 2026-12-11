@@ -66,10 +66,45 @@ impl App {
                               • Checks reIDM can fetch the file (with your cookies) first; if not, the browser keeps it.\n\
                               • Starts reIDM if it is not running.\n\
                               • Finds video and audio, offers each quality, and grabs every resource on a page.");
+                ui.add_space(8.0);
+                ui.label(RichText::new("Other download managers' extensions").strong());
+                label(ui, p, "Prism's, Mister Download Manager's and Awesome Downloader's extensions send their downloads to reIDM where those apps aren't installed (Options › Advanced).");
+                ui.add_space(8.0);
+                ui.label(RichText::new("aria2 RPC").strong());
+                let s = svc.settings.clone().unwrap_or_default();
+                let l = &svc.listeners;
+                match (s.aria2_rpc, l["aria2"]["address"].as_str(), l["aria2"]["error"].as_str()) {
+                    (Some(true), Some(addr), _) => {
+                        label(ui, p, "Give AriaNg, an aria2 add-on or a script this address and secret:");
+                        let secret = s.aria2_secret.clone().unwrap_or_default();
+                        for (what, value) in [("Address", addr.to_string()), ("Secret", secret)] {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{what}:"));
+                                ui.add(egui::Label::new(RichText::new(&value).monospace().color(p.text)).truncate());
+                                if ui.small_button("Copy").clicked() {
+                                    copy = Some(value.clone());
+                                }
+                            });
+                        }
+                    }
+                    (Some(true), _, Some(e)) => {
+                        ui.label(RichText::new(e).color(p.warn));
+                    }
+                    _ => label(ui, p, "Off. Options › Advanced › Answer aria2 RPC calls."),
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Click'n'Load").strong());
+                match (s.click_n_load, l["click_n_load"]["error"].as_str()) {
+                    (Some(true), Some(e)) => {
+                        ui.label(RichText::new(e).color(p.warn));
+                    }
+                    (Some(true), None) => label(ui, p, "On, port 9666. The links a site sends wait in Links from the browser for you to pick."),
+                    _ => label(ui, p, "Off. Options › Advanced › Answer Click'n'Load."),
+                }
             });
         if let Some(c) = copy {
             self.copy_text(ctx, c);
-            self.toast("Path copied");
+            self.toast("Copied");
         }
         if !open {
             self.show_integration = false;
