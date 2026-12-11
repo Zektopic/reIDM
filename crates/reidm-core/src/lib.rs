@@ -9,6 +9,7 @@ pub mod category;
 pub mod checksum;
 mod disk;
 pub mod grabber;
+pub mod hosts;
 mod limiter;
 pub mod lists;
 pub mod media;
@@ -481,6 +482,8 @@ struct Inner {
     /// (the sentinel is a value no limit can take).
     torrent_down_bps: AtomicU64,
     torrent_up_bps: AtomicU64,
+    /// How many connections each server allows, as learnt from its refusals.
+    hosts: hosts::Hosts,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -934,6 +937,7 @@ impl Manager {
             refresh: Mutex::new(None),
             torrents: tokio::sync::OnceCell::new(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
+            hosts: hosts::Hosts::load(data_dir),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -961,6 +965,16 @@ impl Manager {
         let mut w = self.0.warnings.lock().unwrap().clone();
         w.extend(self.0.db.save_error());
         w
+    }
+
+    /// What has been learnt about servers' connection limits, host by host.
+    pub fn host_limits(&self) -> Vec<(String, hosts::Limit)> {
+        self.0.hosts.list()
+    }
+
+    /// Forget a server's learnt limit (every server's for `None`); how many were forgotten.
+    pub fn forget_host_limit(&self, host: Option<&str>) -> usize {
+        self.0.hosts.forget(host)
     }
 
     pub fn settings(&self) -> Settings {
@@ -2158,7 +2172,9 @@ impl Manager {
         let splittable = item.resumable && item.size.is_some_and(|s| s >= MIN_SPLIT);
         let incomplete = item.segments.iter().filter(|s| !s.complete()).count();
         let opts = self.settings();
-        let connections = opts.connections.max(1);
+        // No more than the server has been seen to allow: asking for more only gets refused.
+        let allowed = hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
+        let connections = allowed.map_or(opts.connections, |a| a.min(opts.connections)).max(1);
         let workers = match (incomplete, splittable) {
             (0, _) => 0,
             // More connections than ranges is fine: the extra ones split the largest range.
@@ -2405,7 +2421,16 @@ impl Manager {
                 // range back and bows out: many servers cap connections per client, and carrying
                 // on with fewer beats failing the whole download.
                 if p.workers > 0 && !is_fatal(&e) && !ctx.live.cancel.load(Ordering::SeqCst) {
-                    tracing::info!("download {}: dropping a connection ({e:#}); {} still working", ctx.id, p.workers);
+                    let working = p.workers;
+                    drop(p);
+                    tracing::info!("download {}: dropping a connection ({e:#}); {working} still working", ctx.id);
+                    // A refusal (not a broken line) says how many the server allows: the next
+                    // download from it starts with that many.
+                    if is_busy(&e) {
+                        if let Some(h) = hosts::host_of(&ctx.url) {
+                            self.0.hosts.learn(&h, working);
+                        }
+                    }
                     return Ok(());
                 }
                 return Err(e);
