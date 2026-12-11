@@ -392,10 +392,10 @@ impl App {
         caption(ui, p, "Shared by every download, and applied at once. One download can have a lower limit of its own in its Properties.");
 
         section(ui, "Schedule");
-        if ui.button("Scheduler…").clicked() {
+        if ui.button("Queues and schedules…").clicked() {
             asked.scheduler = true;
         }
-        caption(ui, p, "Starts and stops the scheduled queue (Download later) at set times, such as overnight.");
+        caption(ui, p, "Starts and stops Download later, and any queue you make, at set times such as overnight. A queue you make can have a speed limit of its own.");
 
         section(ui, "Asking before each download");
         label(ui, p, "Whether the browser asks before handing a download to reIDM (the extension's Download file info dialog) is set in the reIDM extension's options.");

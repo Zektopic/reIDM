@@ -133,15 +133,64 @@ pub(super) struct RefreshState {
     pub(super) old_url: String,
 }
 
-/// The scheduler dialog's edit state.
-#[derive(Default)]
-pub(super) struct SchedEdit {
-    pub(super) open: bool,
+/// One queue as the Queues window edits it.
+#[derive(Clone)]
+pub(super) struct QueueForm {
+    /// 1 is *Download Later*.
+    pub(super) id: u32,
+    pub(super) name: String,
     pub(super) enabled: bool,
     pub(super) start: String,
     pub(super) use_stop: bool,
     pub(super) stop: String,
     pub(super) days: [bool; 7],
+    pub(super) limit_on: bool,
+    pub(super) limit_kb: u32,
+    /// 0: only the overall "downloads at the same time".
+    pub(super) at_once: usize,
+}
+
+impl QueueForm {
+    pub(super) fn new(id: u32, name: &str, enabled: bool, start: Option<&str>, stop: Option<&str>, days: &[u8]) -> Self {
+        let mut on = [days.is_empty(); 7];
+        for d in days {
+            if let Some(slot) = on.get_mut(*d as usize) {
+                *slot = true;
+            }
+        }
+        QueueForm {
+            id,
+            name: name.to_string(),
+            enabled,
+            start: start.unwrap_or("02:00").to_string(),
+            use_stop: stop.is_some(),
+            stop: stop.unwrap_or("07:00").to_string(),
+            days: on,
+            limit_on: false,
+            limit_kb: 512,
+            at_once: 0,
+        }
+    }
+
+    /// The schedule as the service takes it.
+    pub(super) fn schedule(&self) -> serde_json::Value {
+        let days: Vec<u8> = if self.days.iter().all(|d| *d) { vec![] } else { (0..7u8).filter(|d| self.days[*d as usize]).collect() };
+        serde_json::json!({
+            "enabled": self.enabled,
+            "start": Some(self.start.trim()).filter(|t| !t.is_empty()),
+            "stop": if self.use_stop { Some(self.stop.trim()).filter(|t| !t.is_empty()) } else { None },
+            "days": days,
+        })
+    }
+}
+
+/// The Queues window's edit state: *Download Later* first, then each named queue.
+#[derive(Default)]
+pub(super) struct SchedEdit {
+    pub(super) open: bool,
+    pub(super) forms: Vec<QueueForm>,
+    /// Which of `forms` is shown.
+    pub(super) sel: usize,
     pub(super) error: Option<String>,
 }
 

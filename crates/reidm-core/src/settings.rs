@@ -380,7 +380,30 @@ pub struct Settings {
     /// The password's salted hash (`pbkdf2-sha256$…`); empty until one is set. Never the password.
     #[serde(default)]
     pub remote_password_hash: String,
+    /// Named queues besides *Download Later*.
+    #[serde(default)]
+    pub queues: Vec<QueueDef>,
 }
+
+/// A named queue besides *Download Later* (queue 1): its own schedule, a speed limit its running
+/// downloads share, and how many of them run at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueDef {
+    /// 2 and up; 1 is *Download Later*.
+    pub id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub schedule: schedule::Schedule,
+    /// Bytes per second shared by the queue's running downloads; 0 for none.
+    #[serde(default)]
+    pub speed_limit: u64,
+    /// How many of its downloads run at once; 0 for no limit of its own.
+    #[serde(default)]
+    pub max_concurrent: usize,
+}
+
+/// The default queue's id: *Download Later*, whose schedule is `Settings::schedule`.
+pub const DEFAULT_QUEUE: u32 = 1;
 
 fn default_remote_port() -> u16 {
     61080
@@ -430,6 +453,7 @@ impl Settings {
             remote_access: false,
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
+            queues: Vec::new(),
         };
         s.normalize();
         s
@@ -521,6 +545,23 @@ impl Settings {
         }
         if patch.remote_port.is_some_and(|p| p < 1024) {
             bail!("the remote control's port must be 1024 or above");
+        }
+        if let Some(qs) = &patch.queues {
+            let mut ids = std::collections::HashSet::new();
+            let mut names = std::collections::HashSet::new();
+            for q in qs {
+                if q.id <= DEFAULT_QUEUE {
+                    bail!("queue {} can't be changed here: queues besides Download Later are numbered from 2", q.id);
+                }
+                let name = q.name.trim();
+                if name.is_empty() || name.chars().count() > 60 {
+                    bail!("a queue's name is 1 to 60 characters");
+                }
+                if !ids.insert(q.id) || !names.insert(name.to_lowercase()) || name.eq_ignore_ascii_case("Download Later") {
+                    bail!("two queues can't share a number or a name ({name})");
+                }
+                q.schedule.validate().map_err(|e| anyhow::anyhow!("queue {name}: {e:#}"))?;
+            }
         }
         let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
         // The preset first: numbers given in the same change are the user's own and win.
@@ -637,6 +678,9 @@ impl Settings {
         if let Some(v) = patch.remote_password_hash {
             self.remote_password_hash = v;
         }
+        if let Some(q) = patch.queues {
+            self.queues = q;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -732,6 +776,10 @@ pub struct SettingsPatch {
     /// Already hashed (see the service's `remote::hash_password`).
     #[serde(default)]
     pub remote_password_hash: Option<String>,
+    /// Every named queue besides *Download Later*, all at once; one left out is deleted (its
+    /// downloads move to *Download Later*).
+    #[serde(default)]
+    pub queues: Option<Vec<QueueDef>>,
 }
 
 #[cfg(test)]

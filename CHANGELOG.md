@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.16.0
+
+### Added
+
+* **Queues of your own**, besides *Download Later*: each with its own schedule (start and stop
+  times, days), a speed limit its running downloads share, and how many of them run at once.
+  Make them in *Queues and schedules…* (the sidebar, Tasks or the toolbar's Scheduler), add into
+  one with *Download later…*, move downloads between them with a right-click; each has its own
+  entry in the sidebar. A deleted queue's downloads move to *Download Later*. From the command
+  line: `reidm queue new|set|delete|move|start|stop` and `reidm add --queue NAME`; for AI agents,
+  `add_download`'s `queue`; in the API, `GET /api/queues`, `POST /api/queues/{id}/start|stop`,
+  `POST /api/downloads/{id}/queue` and `queue` when adding.
+
+### Fixed
+
+* Two tests that failed now and then on CI: the test server held a connection slot for 50 ms after
+  a response was sent in full (the connection-limit test), and the torrent restart test read the
+  list before the finished path was saved.
+
 ## 0.15.0
 
 ### Added

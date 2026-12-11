@@ -11,6 +11,7 @@ Opening the window starts the service if it isn't running.
 - [Expired links: refreshing the address](#expired-links-refreshing-the-address)
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
+  - [Queues of your own](#queues-of-your-own)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
 - [Import and export](#import-and-export)
@@ -36,7 +37,9 @@ name or address.
 |---|---|
 | All Downloads › Video, Music, Documents, Compressed, Programs, Other | by file type |
 | Unfinished / Finished | by state |
-| Scheduled queue | downloads added with *Download Later* or moved into the queue |
+| Download Later | downloads added with *Download Later* or moved into the queue |
+| *each queue you make* | the unfinished downloads in it ([Queues of your own](#queues-of-your-own)) |
+| Queues and schedules… | opens the window that edits them |
 | Site grabber… | opens the site grabber |
 
 **The list** shows each download's name with a progress bar, size (or *x of y* while it runs),
@@ -290,6 +293,26 @@ queue* moves any unfinished download into it.
   - If the computer was asleep at the start time, the queue starts when it wakes — and if it slept
     through the stop time as well, it stays stopped.
 
+### Queues of your own
+
+Besides *Download Later* you can make queues of your own — *Night*, *Work*, *Big ISOs* — each
+started and stopped by its own schedule, with its own speed limit. Open **Queues and schedules…**
+(at the bottom of the sidebar's QUEUES, in Tasks, or the toolbar's *Scheduler*):
+
+- **New queue** adds one; give it a name. **Delete** removes it, and its downloads move to
+  *Download Later* — nothing is lost.
+- **Start and stop it on a schedule**: the same times and days as *Download Later*'s.
+- **Limit this queue's speed to**: shared by all of the queue's running downloads, and applied
+  together with the overall limit and each download's own — the lowest wins.
+- **Downloads at once**: how many of this queue's downloads run together (0: up to the overall
+  *Downloads at the same time*, which always applies as well).
+- **Start now** / **Stop now** start or stop that queue alone.
+
+Put downloads in a queue with **Download later…** in Add URL (it lists your queues), or
+right-click › **Move to** *a queue* (and **Move to Download Later**). Each queue has its own entry
+under QUEUES in the sidebar, with how many unfinished downloads it holds. A download that finishes
+leaves its queue.
+
 **Queue order.** Downloads waiting for a free slot start in the order of the queue, which you
 can change: right-click › **Move to the top**, **Move up**, **Move down**, **Move to the
 bottom**, or Ctrl+↑ / Ctrl+↓. Several selected downloads move together and keep their order.
@@ -487,7 +510,7 @@ or later.
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
-| Scheduler… | opens the [scheduler](#the-queue-and-the-scheduler) |
+| Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
 | **Torrents** tab: | |

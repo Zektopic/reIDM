@@ -369,6 +369,9 @@ struct AddBody {
     /// *Download Later*: list it in the scheduled queue without starting it.
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it (1 is *Download Later*).
+    #[serde(default)]
+    queue: Option<u32>,
     /// Fetch the video on the page `url` through yt-dlp, in this format.
     #[serde(default)]
     media: Option<Media>,
@@ -424,8 +427,13 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         checksum: b.checksum,
         authorization: None,
     };
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    match blocking(move || mgr.add_with(req, AddOptions { later, ..Default::default() })).await {
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
+    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    match blocking(move || mgr.add_with(req, AddOptions { later, queue, ..Default::default() })).await {
         Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -663,6 +671,72 @@ async fn set_limit(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Js
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct QueueBody {
+    /// 1 is *Download Later*; `null` takes it out of every queue.
+    queue: Option<u32>,
+}
+
+/// Move a download into a queue, or out of every queue.
+async fn set_queue(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<QueueBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.set_queue(id, b.queue)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+/// The queues: *Download Later* first (its schedule is the `schedule` setting), then each named
+/// one, with how many downloads each holds and how many of those are running.
+async fn queues(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    Json(blocking(move || queue_list(&mgr)).await).into_response()
+}
+
+pub(crate) fn queue_list(mgr: &Manager) -> serde_json::Value {
+    let s = mgr.settings();
+    let mut counts: std::collections::HashMap<u32, (usize, usize)> = std::collections::HashMap::new();
+    for it in mgr.list().iter().filter(|it| it.scheduled) {
+        let c = counts.entry(it.queue.unwrap_or(reidm_core::DEFAULT_QUEUE)).or_default();
+        c.0 += 1;
+        c.1 += usize::from(it.status == reidm_core::Status::Running);
+    }
+    let count = |id: u32| counts.get(&id).copied().unwrap_or_default();
+    let mut out = vec![serde_json::json!({ "id": reidm_core::DEFAULT_QUEUE, "name": "Download Later", "schedule": s.schedule, "speed_limit": 0, "max_concurrent": 0, "downloads": count(1).0, "running": count(1).1 })];
+    for q in &s.queues {
+        let (n, r) = count(q.id);
+        out.push(serde_json::json!({ "id": q.id, "name": q.name, "schedule": q.schedule, "speed_limit": q.speed_limit, "max_concurrent": q.max_concurrent, "downloads": n, "running": r }));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// Start or stop one queue by number.
+async fn queue_by_id(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u32, String)>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if id != reidm_core::DEFAULT_QUEUE && !app.mgr.settings().queues.iter().any(|q| q.id == id) {
+        return (StatusCode::NOT_FOUND, format!("there is no queue {id}")).into_response();
+    }
+    let start = match what.as_str() {
+        "start" => true,
+        "stop" => false,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mgr = app.mgr.clone();
+    let n = blocking(move || if start { mgr.start_queue_id(id) } else { mgr.stop_queue_id(id) }).await;
+    Json(serde_json::json!({ "count": n })).into_response()
 }
 
 /// *Start queue* / *Stop queue* for the scheduled downloads.
@@ -965,7 +1039,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html };
+    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, ..Default::default() };
     let r = if b.verify {
         match b.within_ms.map(|ms| Duration::from_millis(ms.clamp(500, 120_000))) {
             Some(limit) => match tokio::time::timeout(limit, app.mgr.add_checked(req, opts)).await {
@@ -1057,6 +1131,9 @@ struct BatchBody {
     /// *Download Later* for the whole batch.
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it (1 is *Download Later*).
+    #[serde(default)]
+    queue: Option<u32>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1082,8 +1159,13 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             ..Default::default()
         })
         .collect();
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
+    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
         .await
         .into_iter()
         .map(|(url, r)| match r {
@@ -1246,6 +1328,9 @@ struct SettingsBody {
     /// A new password for remote control: at least 8 characters. Stored only as a hash.
     #[serde(default)]
     remote_password: Option<String>,
+    /// Every named queue besides *Download Later*: one left out is deleted.
+    #[serde(default)]
+    queues: Option<Vec<reidm_core::QueueDef>>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1393,6 +1478,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "remote_port": s.remote_port,
         // Whether a password is set: never the password, nor its hash.
         "remote_password_set": !s.remote_password_hash.is_empty(),
+        "queues": s.queues,
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     }))
@@ -1471,6 +1557,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_access: b.remote_access,
         remote_port: b.remote_port,
         remote_password_hash,
+        queues: b.queues,
     };
     let other = b.other_extensions;
     let listening = [
@@ -1835,6 +1922,9 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/limit", post(set_limit))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
+        .route("/api/queues", get(queues))
+        .route("/api/queues/:id/:what", post(queue_by_id))
+        .route("/api/downloads/:id/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
         .route("/api/export", get(export))
         .route("/api/settings", get(settings).post(set_settings))
@@ -2506,6 +2596,53 @@ mod tests {
         let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
         assert_eq!(st["listeners"]["aria2"]["on"], false);
         assert!(st["listeners"]["aria2"]["error"].as_str().unwrap().contains("taken"), "{st}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn named_queues_are_made_listed_filled_and_deleted() {
+        let s = server("queues", 0).await;
+        let night = serde_json::json!({ "id": 2, "name": "Night", "schedule": { "enabled": true, "start": "01:00", "stop": "06:30", "days": [0, 1, 2, 3, 4] }, "speed_limit": 524288, "max_concurrent": 2 });
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [night] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [{ "id": 1, "name": "Mine" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "queue 1 is Download Later");
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["queues"][0]["name"], "Night");
+
+        // Added into Night: it waits for Night.
+        let r = s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/n.bin", "queue": 2 })).send().await.unwrap();
+        let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_u64().unwrap();
+        let r = s.post("/api/downloads/batch", serde_json::json!({ "urls": ["http://127.0.0.1:9/b1.bin", "http://127.0.0.1:9/b2.bin"], "queue": 2 })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let r = s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/x.bin", "queue": 9 })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "there is no queue 9");
+        let q: serde_json::Value = s.get("/api/queues").send().await.unwrap().json().await.unwrap();
+        assert_eq!(q[0]["name"], "Download Later");
+        assert_eq!((q[1]["id"].as_u64(), q[1]["downloads"].as_u64(), q[1]["speed_limit"].as_u64()), (Some(2), Some(3), Some(524288)), "{q}");
+        let rows: serde_json::Value = s.get("/api/downloads/rows").send().await.unwrap().json().await.unwrap();
+        let row = rows["rows"].as_array().unwrap().iter().find(|r| r["id"].as_u64() == Some(id)).unwrap().clone();
+        assert_eq!((row["scheduled"].as_bool(), row["queue"].as_u64(), row["status"]["state"].as_str()), (Some(true), Some(2), Some("Paused")), "{row}");
+
+        // Moved to Download Later, then out of every queue.
+        let r = s.post(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": 1 })).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        assert_eq!(s.mgr.get(id).unwrap().queue, None);
+        assert!(s.mgr.get(id).unwrap().scheduled);
+        let r = s.post(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": null })).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        assert!(!s.mgr.get(id).unwrap().scheduled);
+
+        // Starting and stopping Night by number; a queue that isn't there is a 404.
+        let r = s.post("/api/queues/2/stop", serde_json::json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(s.post("/api/queues/9/start", serde_json::json!({})).send().await.unwrap().status(), 404);
+
+        // Deleting Night hands its two downloads to Download Later.
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [] })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let q: serde_json::Value = s.get("/api/queues").send().await.unwrap().json().await.unwrap();
+        assert_eq!(q.as_array().unwrap().len(), 1);
+        assert_eq!(q[0]["downloads"].as_u64(), Some(2), "{q}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

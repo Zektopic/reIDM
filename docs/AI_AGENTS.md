@@ -38,7 +38,7 @@ done"*, or *"What is reIDM downloading right now?"*
 
 | Tool | What it does |
 |---|---|
-| `add_download` | Downloads links: files (over many connections), video pages (YouTube, Vimeo and the sites yt-dlp knows) and magnet or `.torrent` links. Optional `folder`, `filename` (one link), `later` (Download Later), `quality` (`best`, `audio` for MP3, or a height such as `720`; video sites get `best` by default), `referer`. Answers each link's download number |
+| `add_download` | Downloads links: files (over many connections), video pages (YouTube, Vimeo and the sites yt-dlp knows) and magnet or `.torrent` links. Optional `folder`, `filename` (one link), `later` (Download Later), `queue` (one of the user's queues, by name), `quality` (`best`, `audio` for MP3, or a height such as `720`; video sites get `best` by default), `referer`. Answers each link's download number |
 | `add_model` | Downloads an AI model from Hugging Face by name or link: one GGUF quantization or the weights in one format, every file checked against its SHA-256; `include` for other files, `lm_studio` for LM Studio's folder. Gated models use the `HF_TOKEN` in the agent's environment for `reidm mcp` |
 | `list_downloads` | The list, newest first: `status` (`all`, `active`, `unfinished`, `finished`, `failed`, `paused`, `queued`), `search`, `limit` (20) |
 | `get_download` | One download: state, progress, speed, time left, file path |

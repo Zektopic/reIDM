@@ -167,6 +167,9 @@ impl Manager {
                 break Ok(true);
             }
             live.limiter.take(n as u64, live.cancel.cancelled()).await;
+            if let Some(q) = &live.queue_limiter {
+                q.take(n as u64, live.cancel.cancelled()).await;
+            }
             self.0.limiter.take(n as u64, live.cancel.cancelled()).await;
             if let Err(e) = file.write_all(&buf[..n]).await {
                 break Err(write_error(e, &part));
