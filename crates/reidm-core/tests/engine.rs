@@ -269,13 +269,17 @@ fn handle(mut s: TcpStream, cfg: &Cfg) {
                 }
             }
             Some(bps) => {
-                // 20 writes a second at the requested rate.
+                // 20 writes a second at the requested rate, pausing between writes only: a
+                // response that has been sent in full no longer holds one of `max_conns`, as on
+                // a real server.
                 let chunk = (bps / 20).max(512);
-                for c in slice.chunks(chunk) {
+                for (i, c) in slice.chunks(chunk).enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     if s.write_all(c).is_err() || s.flush().is_err() {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(50));
                 }
             }
         }
