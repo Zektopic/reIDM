@@ -297,6 +297,18 @@ $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
 
+## AI agents
+
+### `mcp`
+
+```text
+reidm mcp
+```
+
+A Model Context Protocol server on standard input and output, for AI agents: add it to an agent
+with `claude mcp add reidm -- reidm mcp` or its MCP settings. It starts the service if needed.
+See [AI agents](AI_AGENTS.md) for its tools.
+
 ## aria2 RPC and Click'n'Load
 
 ### `aria2`

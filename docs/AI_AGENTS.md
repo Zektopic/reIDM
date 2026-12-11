@@ -1,0 +1,59 @@
+# reIDM for AI agents (MCP)
+
+AI agents — Claude, Cursor, VS Code, Windsurf and others that speak the **Model Context Protocol**
+(MCP) — can use reIDM: download a file, a video or a magnet link for you, follow it, wait until it
+is done and tell you where the file is. It goes through `reidm mcp`, a small server the agent
+starts itself and talks to over its standard input and output.
+
+`reidm mcp` uses reIDM's local API exactly as the `reidm` command line does, with the token any
+program you run can read. It starts reIDM's service if it isn't running. **Nothing an agent does
+deletes a file**: *remove* only takes downloads off the list.
+
+## Add reIDM to your agent
+
+The command is `reidm mcp`; give its full path where `reidm` isn't on the `PATH` (on Windows,
+`C:\Users\<you>\AppData\Local\Programs\reIDM\reidm.exe`; on macOS,
+`/Applications/reIDM.app/Contents/MacOS/reidm`; the `.deb` puts it in `/usr/bin`).
+
+Claude Code:
+
+```sh
+claude mcp add reidm -- reidm mcp
+```
+
+Claude Desktop, Cursor, VS Code and others, in their MCP settings file:
+
+```json
+{
+  "mcpServers": {
+    "reidm": { "command": "reidm", "args": ["mcp"] }
+  }
+}
+```
+
+Then ask, for example: *"Download the latest Debian netinst ISO with reIDM and tell me when it's
+done"*, or *"What is reIDM downloading right now?"*
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `add_download` | Downloads links: files (over many connections), video pages (YouTube, Vimeo and the sites yt-dlp knows) and magnet or `.torrent` links. Optional `folder`, `filename` (one link), `later` (Download Later), `quality` (`best`, `audio` for MP3, or a height such as `720`; video sites get `best` by default), `referer`. Answers each link's download number |
+| `list_downloads` | The list, newest first: `status` (`all`, `active`, `unfinished`, `finished`, `failed`, `paused`, `queued`), `search`, `limit` (20) |
+| `get_download` | One download: state, progress, speed, time left, file path |
+| `wait_for_download` | Waits until one finishes, fails or is paused — up to `timeout_seconds` (600, at most 1800) |
+| `pause_downloads`, `resume_downloads` | By `ids`, or `all` |
+| `remove_downloads` | Takes `ids` off the list; their files are kept |
+| `set_speed_limit` | `"2M"`, `"500K"` per second, or `"off"` |
+| `get_status` | Version, counts, total speed, the speed limit, free space |
+| `show_reidm` | Brings reIDM's window to the front, opening it if needed |
+
+Each answer is a short line an agent can repeat to you, with the same facts as structured data
+(`structuredContent`). A link reIDM can't download comes back as a tool error saying why.
+
+## Notes
+
+- The protocol versions answered are 2025-06-18, 2025-03-26 and 2024-11-05.
+- Speeds are worked out from progress between two looks, so the first look at a download has
+  none yet.
+- Logging goes to standard error; standard output carries only the protocol.

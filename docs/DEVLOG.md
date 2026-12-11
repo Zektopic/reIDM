@@ -9,6 +9,34 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — reIDM for AI agents: `reidm mcp` (0.11.0)
+
+**Context.** Prism and Mister Download Manager both serve AI agents over the Model Context
+Protocol; third on the review's list. reIDM's API already had every call needed.
+
+**Decision.** `reidm mcp`: an MCP server on stdio (newline-delimited JSON-RPC), protocol versions
+2025-06-18, 2025-03-26 and 2024-11-05, ten tools in `mcp.rs` mapped onto the same API calls the
+command line makes, with the token the command line reads. It starts the service when needed, as
+an agent can't be expected to. Answers are one plain line per download plus `structuredContent`;
+a link that can't be added is a tool error with the service's reason. Video sites' pages get yt-dlp
+by default, a `quality` of `best`, `audio` or a height picks the format.
+
+- **No deletion.** *remove* never purges: an agent that misunderstands must not cost a file.
+  Prism made the same choice.
+- **No extra switch.** Prism asks the user to allow agents in its settings. `reidm mcp` is a
+  program the user adds to their agent themselves, with the same rights as the `reidm` command
+  they could run; a second switch would add nothing but a step.
+- **Speeds** come from progress between two looks, kept for the session, as in aria2 RPC.
+- **stdout.** The command line's log lines went to stdout; under MCP that would corrupt the
+  protocol, so they go to stderr for every command (where logs belong anyway).
+
+**Evidence.** 4 unit tests (handshake and version choice, the tools' schemas, adding files and
+videos and refusals, listing/waiting/acting, rates). `tools/mcp-test.mjs`: **14/14** against a real
+service it has to start itself — files byte for byte, a paused and resumed slow download, the
+limit and status, remove keeping the file, nothing on stdout but protocol. Its `--sdk` check (the
+official MCP TypeScript client) was not run here: running that downloaded package was refused by
+this session's safety rules.
+
 ## 2026-12-11 — aria2 RPC and Click'n'Load (0.10.0)
 
 **Context.** The two ways Mister Download Manager takes downloads from software that isn't its own

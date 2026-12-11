@@ -29,6 +29,7 @@ REIDM_PROMPT=1 xvfb-run -a node tools/capture-test.mjs            # with "Ask wh
 REIDM_ONLY_GRABBER=1 xvfb-run -a node tools/capture-test.mjs      # the resource grabber
 xvfb-run -a node tools/other-extensions-test.mjs --prism <dir> --mister <dir> --awesome <dir>  # 25 checks
 xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <dir>]       # aria2 RPC and Click'n'Load, 21 checks
+node tools/mcp-test.mjs [--sdk <dir>]                             # reidm mcp, 14 checks
 ```
 
 The last one loads the other download managers' real extensions (see docs/BUILDING.md for where

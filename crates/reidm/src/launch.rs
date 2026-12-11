@@ -92,3 +92,21 @@ pub fn spawn_daemon() -> std::io::Result<()> {
     }
     c.spawn().map(|_| ())
 }
+
+/// Open reIDM's window (`reidm-gui`, installed next to this program), on its own.
+pub fn spawn_window() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) { "reidm-gui.exe" } else { "reidm-gui" });
+    let mut c = Command::new(exe);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0000_0008); // DETACHED_PROCESS
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn().map(|_| ())
+}

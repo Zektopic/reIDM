@@ -109,7 +109,7 @@ Details worth knowing, met while making reIDM answer them:
 |---|---|---|---|---|
 | 1 | ✔ 0.10 — **aria2 JSON-RPC server** (off by default, loopback, secret token) | MDM | Every aria2 browser add-on, AriaNg and NAS tools then work with reIDM: the widest "compatible with other software's extensions" there is | medium: a JSON-RPC method subset over the existing API |
 | 2 | ✔ 0.10 — **Click'n'Load** (port 9666, `addcrypted2`) | MDM | Link-protector sites and JDownloader-minded extensions; links must go to *Links from the browser*, never start by themselves, since any web page can call it | small–medium, needs AES-128-CBC |
-| 3 | **MCP server** (`reidm mcp`) | Prism, MDM | AI agents add, follow and wait for downloads; reIDM's API already has every call it needs | small |
+| 3 | ✔ 0.11 — **MCP server** (`reidm mcp`) | Prism, MDM | AI agents add, follow and wait for downloads; reIDM's API already has every call it needs | small |
 | 4 | **Per-host connection memory** | Prism, MDM | A server that refuses extra connections is remembered instead of rediscovered | small |
 | 5 | **Subtitles, SponsorBlock, FLAC** for videos | Prism | yt-dlp flags behind the existing video window | small |
 | 6 | **Archive extraction after download** | MDM | Common request; 7-Zip on the system for 7z/rar | medium |

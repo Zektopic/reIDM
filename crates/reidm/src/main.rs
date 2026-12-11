@@ -2,6 +2,7 @@ mod aria2;
 mod cnl;
 mod install;
 mod listeners;
+mod mcp;
 mod launch;
 mod logfile;
 mod offers;
@@ -133,6 +134,9 @@ enum Cmd {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Serve reIDM to an AI agent over the Model Context Protocol (stdin/stdout). Add it to the
+    /// agent: `claude mcp add reidm -- reidm mcp`.
+    Mcp,
     /// Show Click'n'Load's state, or turn it `on` or `off` (port 9666).
     ClickNLoad {
         /// `on` or `off`.
@@ -539,7 +543,8 @@ fn init_logging(daemon: bool) {
     use tracing_subscriber::util::SubscriberInitExt;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "reidm=info,reidm_core=info,librqbit=warn,librqbit_dht=warn,librqbit_tracker_comms=warn".into());
     if !daemon {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+        // Never stdout: it is the command's own output, and for `reidm mcp` the protocol itself.
+        tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
         return;
     }
     let path = default_data_dir().join("reidm.log");
@@ -750,6 +755,7 @@ async fn main() -> Result<()> {
             api_post_empty("/api/settings", body).await?;
             println!("ok");
         }
+        Cmd::Mcp => mcp::run().await?,
         Cmd::Aria2 { action, port } => {
             let body = match action.as_deref() {
                 None => serde_json::Value::Null,

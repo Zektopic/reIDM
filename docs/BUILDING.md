@@ -125,6 +125,19 @@ single-file build (its release's `AllInOne.zip`) against reIDM:
 cargo build -p reidm
 xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <folder with AriaNg's index.html>]
 ```
+
+### AI agents (MCP)
+
+`tools/mcp-test.mjs` runs `reidm mcp` as an agent does (14 checks): the handshake and the ten
+tools, the service started by the first call, files added and waited for (byte for byte), lists,
+pause and resume of a slow download, the speed limit, the status, remove keeping the file, and
+nothing but protocol on stdout. `--sdk <dir>` also connects with the official MCP client from a
+folder where `@modelcontextprotocol/sdk` is installed:
+
+```sh
+cargo build -p reidm
+node tools/mcp-test.mjs [--sdk <dir>]
+```
 ## Cross-compiling for Windows from Linux
 
 Useful for checking that Windows-only code compiles:

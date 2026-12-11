@@ -41,6 +41,7 @@ reIDM is made by Zektopic, with its own browser extension.
 - **YouTube playlists**: every video listed with the resolutions and codecs it comes in; choose per video or for all.
 - **Torrents**: magnet links and `.torrent` files, from the browser or the window; pick the files, and seed until a share ratio.
 - The **Download file info** dialog before each download: name, folder, size; Start, Later or Cancel.
+- **For AI agents:** `reidm mcp` lets Claude, Cursor, VS Code and other MCP agents download with reIDM, follow and wait for downloads ([how](docs/AI_AGENTS.md)).
 - **aria2 RPC and Click'n'Load** (off by default): AriaNg, aria2 browser add-ons and scripts, and link sites' Click'n'Load buttons send their downloads to reIDM ([how](docs/USER_GUIDE.md#aria2-rpc-and-clicknload)).
 - **Already use Prism, Mister Download Manager or Awesome Downloader?** Keep its browser extension: where that app isn't installed, reIDM answers the extension in its place, and a page's links wait in reIDM's *Links from the browser* to be picked ([how](docs/BROWSER_INTEGRATION.md#other-download-managers-extensions)).
 
@@ -108,6 +109,7 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [User guide](docs/USER_GUIDE.md) | Every window, dialog and setting, the queue and scheduler, refreshing links, shortcuts |
 | [Browser integration](docs/BROWSER_INTEGRATION.md) | Installing the extension, how takeover works, capture rules, media and the resource grabber |
 | [Command line](docs/CLI.md) | Every `reidm` command and option |
+| [AI agents (MCP)](docs/AI_AGENTS.md) | `reidm mcp` for Claude, Cursor, VS Code and other agents |
 | [HTTP API](docs/API.md) | The local JSON API, for scripts and other front-ends |
 | [Architecture](docs/ARCHITECTURE.md) | How the engine, service, window and extension fit together, and the security model |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | When a download or the browser connection doesn't behave |
