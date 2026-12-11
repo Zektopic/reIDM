@@ -48,7 +48,8 @@ reIDM is made by Zektopic, with its own browser extension.
 **Download engine**
 - Up to 32 connections per download with **dynamic segmentation**: a connection that finishes early takes over half of the slowest one's remaining part.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
-- Global and per-download **speed limiter**, a **queue** and a **scheduler** (start and stop times, weekdays).
+- Global and per-download **speed limiter**, **queues of your own**, each with a **schedule** (start and stop times, weekdays) and a speed limit.
+- **RSS and Atom feeds**: new episodes and releases whose titles match are downloaded as they appear (Tasks › RSS feeds…, `reidm feed`).
 - **AI models from Hugging Face** by name: one GGUF quantization or the weights in one format, every file checked against its SHA-256 (Tasks › Add AI model…, `reidm model`).
 - **Remote control from a phone** on the home network (password, local network only), and **reIDM on a server or in Docker** ([how](docs/SERVER.md)).
 - **Portable**: a `portable` file beside the programs keeps everything in their folder, for a USB stick.

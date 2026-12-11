@@ -20,6 +20,7 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
+| [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
@@ -264,6 +265,33 @@ already running. `RATE` is bytes per second, in binary units: `500K` = 500 KiB/s
 
 A limit for a single download is set in its Properties window, or with
 [`POST /api/downloads/{id}/limit`](API.md#per-download-speed-limit).
+
+### `feed`
+
+```text
+reidm feed                                      # list the feeds, what each last did
+reidm feed add URL [--name NAME] [--include WORDS] [--exclude WORDS] [--every MINUTES]
+               [--queue QUEUE|now] [--dir FOLDER] [--take-existing]
+reidm feed set FEED [the same options] [--off | --on]
+reidm feed remove FEED                          # what it added stays in the list
+reidm feed check [FEED]                         # every feed when none is named
+reidm feed preview URL [--include WORDS] [--exclude WORDS]
+```
+
+Watches RSS and Atom feeds and downloads each new entry whose title matches: every word of
+`--include` (commas between words; `a|b` for either) and none of `--exclude`, any case. New
+entries go into *Download Later* by default, into another queue with `--queue NAME`, or start at
+once with `--queue now`. `FEED` is a feed's name or number. `add` names the feed after its own
+title unless `--name` is given, and checks it once: that first check only remembers what is there,
+unless `--take-existing`. `preview` shows what a filter would take, ✔ or ·, without saving anything.
+
+```text
+$ reidm feed add https://example.com/podcast.xml --include episode --queue now
+added Example Podcast (feed 1); new entries start at once
+12 entries there now; new ones are taken from the next check on
+$ reidm feed check
+feed 1: 1 new, 1 added
+```
 
 ### `queue`
 

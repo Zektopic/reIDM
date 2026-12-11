@@ -12,6 +12,7 @@ Opening the window starts the service if it isn't running.
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
   - [Queues of your own](#queues-of-your-own)
+- [RSS feeds](#rss-feeds)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
 - [Import and export](#import-and-export)
@@ -403,6 +404,29 @@ ask for a model with the `add_model` tool.
 **Gated or private models** (Llama, Gemma…) need you to accept their terms on their page and your
 Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
 hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
+
+## RSS feeds
+
+**Tasks › RSS feeds…** watches feeds — a podcast, a project's releases, a torrent site's feed — and
+downloads each new entry whose title matches. **New feed**, then:
+
+- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`).
+- **Titles with**: words the title must all contain, separated by commas, any case; `1080p|720p`
+  means either. Empty takes every entry.
+- **But not**: words none of which the title may contain (`trailer, cam`).
+- **New entries**: *Download Later*, one of [your queues](#queues-of-your-own), or *Start at once*.
+- **Check every**: 5 minutes or more (30 by default). *Checking* turns a feed off without deleting it.
+- **Folder**: where its downloads go; by category when empty.
+
+**Preview** fetches the feed and ticks the entries the filter takes, before anything is saved, so
+the filter can be tried. **Save**, then **Check now** to check at once.
+
+The **first check** only remembers what the feed lists, so adding a podcast doesn't download every
+past episode — tick *On the first check, also take what is already there* to take those too. From
+then on each entry is taken once, even across restarts. The window shows when each feed was last
+checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
+podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
+`.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
 
 ## Remote control from a phone
 
