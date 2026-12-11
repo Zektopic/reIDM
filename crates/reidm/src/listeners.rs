@@ -36,6 +36,8 @@ impl Running {
 struct State {
     aria2: Option<(Aria2Key, Running)>,
     cnl: Option<Running>,
+    /// Remote control, by its port and password hash.
+    remote: Option<((u16, String), Running)>,
     errors: BTreeMap<&'static str, String>,
 }
 
@@ -53,6 +55,44 @@ async fn bind(port: u16) -> Result<tokio::net::TcpListener, String> {
             format!("port {port} is taken by another program (aria2 itself, or JDownloader?): close it or choose another port")
         } else {
             format!("cannot listen on 127.0.0.1:{port}: {e}")
+        }
+    })
+}
+
+/// Bind every IPv4 address: remote control answers the local network, and checks each peer.
+async fn bind_all(port: u16) -> Result<tokio::net::TcpListener, String> {
+    tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            format!("port {port} is taken by another program: close it or choose another port")
+        } else {
+            format!("cannot listen on port {port}: {e}")
+        }
+    })
+}
+
+/// The addresses this computer has on the local network, for "open http://…" on a phone: found
+/// by asking the system which address it would send from (nothing is sent).
+pub fn lan_addresses() -> Vec<std::net::IpAddr> {
+    let mut out = Vec::new();
+    for probe in ["192.168.0.1:9", "10.0.0.1:9", "172.16.0.1:9"] {
+        if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if s.connect(probe).is_ok() {
+                if let Ok(a) = s.local_addr() {
+                    let ip = a.ip();
+                    if crate::remote::local(ip) && !ip.is_loopback() && !ip.is_unspecified() && !out.contains(&ip) {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn serve_with_peers(l: tokio::net::TcpListener, router: axum::Router) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+            tracing::warn!("listener stopped: {e}");
         }
     })
 }
@@ -129,6 +169,33 @@ impl Listeners {
             }
         }
 
+        let want = s.remote_access.then(|| (s.remote_port, s.remote_password_hash.clone()));
+        if st.remote.as_ref().map(|(k, _)| k) != want.as_ref() {
+            if let Some((_, r)) = st.remote.take() {
+                r.stop().await;
+                tracing::info!("remote control stopped");
+            }
+            st.errors.remove("remote");
+            if let Some((port, hash)) = want {
+                if hash.is_empty() {
+                    st.errors.insert("remote", "no password is set: set one first".into());
+                } else {
+                    match bind_all(port).await {
+                        Ok(l) => {
+                            let alive = Arc::new(AtomicBool::new(true));
+                            let r = crate::remote::Remote::new(self.mgr.clone(), hash.clone(), alive.clone());
+                            st.remote = Some(((port, hash), Running { task: serve_with_peers(l, crate::remote::router(r)), alive }));
+                            tracing::info!("remote control answers the local network on port {port}");
+                        }
+                        Err(e) => {
+                            tracing::warn!("remote control: {e}");
+                            st.errors.insert("remote", e);
+                        }
+                    }
+                }
+            }
+        }
+
         let shown = serde_json::json!({
             "aria2": {
                 "on": st.aria2.is_some(),
@@ -138,6 +205,11 @@ impl Listeners {
             "click_n_load": {
                 "on": st.cnl.is_some(),
                 "error": st.errors.get("click_n_load"),
+            },
+            "remote": {
+                "on": st.remote.is_some(),
+                "addresses": st.remote.as_ref().map(|((port, _), _)| lan_addresses().into_iter().map(|ip| format!("http://{ip}:{port}/")).collect::<Vec<_>>()),
+                "error": st.errors.get("remote"),
             },
         });
         *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = shown;

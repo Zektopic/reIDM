@@ -372,6 +372,18 @@ pub struct Settings {
     /// Extract a downloaded archive into a folder beside it when it is done.
     #[serde(default)]
     pub extract_archives: bool,
+    /// Answer devices on the local network (a phone) on `remote_port`, after a password.
+    #[serde(default)]
+    pub remote_access: bool,
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    /// The password's salted hash (`pbkdf2-sha256$…`); empty until one is set. Never the password.
+    #[serde(default)]
+    pub remote_password_hash: String,
+}
+
+fn default_remote_port() -> u16 {
+    61080
 }
 
 fn default_aria2_port() -> u16 {
@@ -415,6 +427,9 @@ impl Settings {
             video_auto_subtitles: false,
             video_sponsorblock: false,
             extract_archives: false,
+            remote_access: false,
+            remote_port: default_remote_port(),
+            remote_password_hash: String::new(),
         };
         s.normalize();
         s
@@ -503,6 +518,9 @@ impl Settings {
         }
         if patch.aria2_port.is_some_and(|p| p < 1024) {
             bail!("the aria2 port must be 1024 or above");
+        }
+        if patch.remote_port.is_some_and(|p| p < 1024) {
+            bail!("the remote control's port must be 1024 or above");
         }
         let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
         // The preset first: numbers given in the same change are the user's own and win.
@@ -610,6 +628,15 @@ impl Settings {
         if let Some(v) = patch.extract_archives {
             self.extract_archives = v;
         }
+        if let Some(v) = patch.remote_access {
+            self.remote_access = v;
+        }
+        if let Some(v) = patch.remote_port {
+            self.remote_port = v;
+        }
+        if let Some(v) = patch.remote_password_hash {
+            self.remote_password_hash = v;
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -698,6 +725,13 @@ pub struct SettingsPatch {
     pub video_sponsorblock: Option<bool>,
     #[serde(default)]
     pub extract_archives: Option<bool>,
+    #[serde(default)]
+    pub remote_access: Option<bool>,
+    #[serde(default)]
+    pub remote_port: Option<u16>,
+    /// Already hashed (see the service's `remote::hash_password`).
+    #[serde(default)]
+    pub remote_password_hash: Option<String>,
 }
 
 #[cfg(test)]

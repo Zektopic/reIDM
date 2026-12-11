@@ -317,6 +317,19 @@ reidm model TheBloke/Llama-2-7B-GGUF --list
 reidm model TheBloke/Llama-2-7B-GGUF --include '*Q5_K_M*' --lm-studio
 ```
 
+## Remote control
+
+### `remote`
+
+```text
+reidm remote                     # on or off, and the addresses to open on a phone
+reidm remote password            # set it: asked for, or REIDM_REMOTE_PASSWORD
+reidm remote on [--port 61080]
+reidm remote off
+```
+
+See [Server and remote control](SERVER.md).
+
 ## Archives
 
 ### `extract`

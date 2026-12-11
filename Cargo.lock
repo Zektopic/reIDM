@@ -4708,7 +4708,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "reidm"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4721,6 +4721,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4729,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "reidm-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4758,7 +4759,7 @@ dependencies = [
 
 [[package]]
 name = "reidm-gui"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4783,7 +4784,7 @@ dependencies = [
 
 [[package]]
 name = "reidm-host"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "directories 5.0.1",

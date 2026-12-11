@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.0
+
+### Added
+
+* **Remote control from a phone** or another computer on the local network: sign in with a
+  password at `http://<this computer>:61080/` and add links (web, FTP, magnet), watch the list,
+  pause, resume and remove downloads. Off by default: Options › Advanced and Help › Browser
+  integration, or `reidm remote password` and `reidm remote on`. It answers local-network
+  addresses only (private, link-local, Tailscale), keeps the password only as a salted PBKDF2
+  hash, makes a guesser wait, and can't open or delete files, change settings or stop reIDM.
+* **reIDM on a server, and in Docker**: `packaging/docker/Dockerfile` builds the service alone,
+  with ffmpeg, as an unprivileged user, downloading into `/downloads`; `REIDM_REMOTE`,
+  `REIDM_REMOTE_PORT` and `REIDM_REMOTE_PASSWORD` set remote control at start-up. See
+  [docs/SERVER.md](docs/SERVER.md).
+
 ## 0.14.0
 
 ### Added

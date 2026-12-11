@@ -213,6 +213,8 @@ pub struct OptionsForm {
     pub video_auto_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
     pub extract_archives: Option<bool>,
+    pub remote_access: Option<bool>,
+    pub remote_port: Option<u16>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -263,6 +265,8 @@ impl OptionsForm {
             video_auto_subtitles: s.video_auto_subtitles,
             video_sponsorblock: s.video_sponsorblock,
             extract_archives: s.extract_archives,
+            remote_access: s.remote_access,
+            remote_port: s.remote_port,
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -354,6 +358,8 @@ impl OptionsForm {
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
+        put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
+        put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -553,6 +559,26 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "remote_access",
+        label: "Remote control from the local network",
+        unit: "",
+        hint: "A phone or another computer at home signs in with a password and adds, pauses or removes downloads. Help › Browser integration sets the password and shows the address to open.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.remote_access.map(AdvValue::Flag),
+        set: |f, v| f.remote_access = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "remote_port",
+        label: "Remote control's port",
+        unit: "",
+        hint: "Where devices on the local network reach reIDM.",
+        kind: Kind::Num { min: 1024, max: 65535, default: 61080 },
+        get: |f| f.remote_port.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.remote_port = Some(num(v) as u16),
+        applies: |f| f.remote_access == Some(true),
+    },
+    Advanced {
         key: "extract_archives",
         label: "Extract archives when they finish",
         unit: "",
@@ -723,6 +749,7 @@ mod tests {
             "min_free_space_mib": 200, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "extract_archives": false,
+            "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

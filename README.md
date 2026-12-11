@@ -50,6 +50,7 @@ reIDM is made by Zektopic, with its own browser extension.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
 - Global and per-download **speed limiter**, a **queue** and a **scheduler** (start and stop times, weekdays).
 - **AI models from Hugging Face** by name: one GGUF quantization or the weights in one format, every file checked against its SHA-256 (Tasks › Add AI model…, `reidm model`).
+- **Remote control from a phone** on the home network (password, local network only), and **reIDM on a server or in Docker** ([how](docs/SERVER.md)).
 - **Portable**: a `portable` file beside the programs keeps everything in their folder, for a USB stick.
 - **FTP and FTPS** addresses, resumed where they stopped and checked against the server's size and date.
 - **Archives extracted** when they finish (Options › Advanced) or from Properties: ZIP and tar.gz built in, 7z and RAR with 7-Zip.
@@ -114,6 +115,7 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [User guide](docs/USER_GUIDE.md) | Every window, dialog and setting, the queue and scheduler, refreshing links, shortcuts |
 | [Browser integration](docs/BROWSER_INTEGRATION.md) | Installing the extension, how takeover works, capture rules, media and the resource grabber |
 | [Command line](docs/CLI.md) | Every `reidm` command and option |
+| [Server and remote control](docs/SERVER.md) | reIDM without a window, in Docker, and from a phone |
 | [AI agents (MCP)](docs/AI_AGENTS.md) | `reidm mcp` for Claude, Cursor, VS Code and other agents |
 | [HTTP API](docs/API.md) | The local JSON API, for scripts and other front-ends |
 | [Architecture](docs/ARCHITECTURE.md) | How the engine, service, window and extension fit together, and the security model |

@@ -116,6 +116,7 @@ Details worth knowing, met while making reIDM answer them:
 | 7 | ✔ 0.13 — **FTP/FTPS** (one connection; resume) | Prism, MDM | Stated as missing in reIDM's README | medium |
 | 8 | ✔ 0.12 — **Mister's quality menu** (`videoLookup`) | MDM | Its extension's button would offer qualities instead of downloading the best | small, needs a look-up cache in the service |
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
+| — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
 
 Not recommended now: debrid accounts and RSS (niche, account handling), Windows 7 builds, an
