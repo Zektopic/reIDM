@@ -11,6 +11,7 @@ mod disk;
 pub mod extract;
 pub mod ftp;
 pub mod grabber;
+pub mod hf;
 pub mod hosts;
 mod limiter;
 pub mod lists;
@@ -103,6 +104,10 @@ pub struct Request {
     /// differs is kept, and the download fails saying so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<Checksum>,
+    /// An `Authorization` header (a Hugging Face token for a gated model). Kept like the
+    /// cookies, and like them never shown back by the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
 }
 
 /// How to add a download, beyond what to fetch.
@@ -503,11 +508,29 @@ impl Drop for Inner {
 #[derive(Clone)]
 pub struct Manager(Arc<Inner>);
 
+/// The folder of a **portable** copy: the one its programs are in, when a file named `portable`
+/// (or `portable.txt`) is there. Such a copy keeps its list, settings and downloads in that
+/// folder and registers nothing with the computer, so it can live on a USB stick.
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    portable_at(dir).then(|| dir.to_path_buf())
+}
+
+/// Is the folder `dir` a portable copy's?
+pub fn portable_at(dir: &Path) -> bool {
+    ["portable", "portable.txt"].iter().any(|n| dir.join(n).is_file())
+}
+
 /// Where the list, settings and token live. `REIDM_DATA_DIR` moves it — the only way to on
 /// Windows and macOS, whose folders don't follow the environment the way `XDG_DATA_HOME` does.
+/// A portable copy keeps them in `data` beside itself.
 pub fn default_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("REIDM_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
+    }
+    if let Some(p) = portable_dir() {
+        return p.join("data");
     }
     directories::ProjectDirs::from("com", "Zektopic", "reIDM")
         .map(|d| d.data_dir().to_path_buf())
@@ -526,6 +549,9 @@ pub fn other_extensions_on(data_dir: &Path) -> bool {
 }
 
 pub fn default_download_dir() -> PathBuf {
+    if let Some(p) = portable_dir() {
+        return p.join("Downloads");
+    }
     let dirs = directories::UserDirs::new();
     pick_download_dir(dirs.as_ref().and_then(|d| d.download_dir().map(Path::to_path_buf)), dirs.as_ref().map(|d| d.home_dir().to_path_buf()))
 }
@@ -2097,6 +2123,7 @@ impl Manager {
         put(header::REFERER, &req.referer);
         put(header::COOKIE, &req.cookie);
         put(header::USER_AGENT, &req.user_agent);
+        put(header::AUTHORIZATION, &req.authorization);
         h
     }
 
@@ -2770,6 +2797,20 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_portable_copy_is_known_by_its_marker_file() {
+        let d = std::env::temp_dir().join(format!("reidm-portable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!portable_at(&d));
+        std::fs::write(d.join("portable.txt"), b"").unwrap();
+        assert!(portable_at(&d));
+        std::fs::remove_file(d.join("portable.txt")).unwrap();
+        std::fs::create_dir(d.join("portable")).unwrap();
+        assert!(!portable_at(&d), "a folder named so is not the marker");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 

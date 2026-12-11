@@ -17,6 +17,7 @@ mod intake;
 mod integration;
 mod lifecycle;
 mod menu;
+mod models;
 mod options_dialog;
 mod props;
 mod refresh;
@@ -159,6 +160,8 @@ pub struct App {
     grab: GrabState,
     /// *Links from the browser*: lists of links waiting to be picked from.
     links: browser_links::BrowserLinks,
+    /// *Add AI model…*.
+    models: models::ModelsWindow,
 }
 
 /// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
@@ -238,6 +241,7 @@ impl App {
             torrent: Default::default(),
             grab: GrabState::default(),
             links: Default::default(),
+            models: Default::default(),
         }
     }
 
@@ -465,6 +469,7 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx, &p);
         self.grabber_window(&ctx, &p);
         self.browser_links_window(&ctx, &p);
+        self.models_window(&ctx, &p);
         self.props_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);

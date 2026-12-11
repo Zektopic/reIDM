@@ -20,13 +20,20 @@ fn program() -> Result<PathBuf, String> {
     })
 }
 
-/// Whether reIDM starts at sign-in; `None` when that can't be told here.
+/// Whether reIDM starts at sign-in; `None` when that can't be told here — and for a portable
+/// copy, which registers nothing with the computer it runs on.
 pub fn enabled() -> Option<bool> {
+    if reidm_core::portable_dir().is_some() {
+        return None;
+    }
     imp::enabled()
 }
 
 /// Turn starting at sign-in on or off.
 pub fn set(on: bool) -> Result<(), String> {
+    if reidm_core::portable_dir().is_some() {
+        return Err("a portable copy of reIDM doesn't start with the computer".into());
+    }
     imp::set(&program()?, on)
 }
 

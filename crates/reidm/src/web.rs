@@ -289,6 +289,7 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Response {
         let mut items = mgr.list();
         for i in &mut items {
             i.request.cookie = None; // never expose session cookies to the page
+            i.request.authorization = None;
         }
         serde_json::to_vec(&items).unwrap_or_default()
     })
@@ -345,6 +346,7 @@ async fn get_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> R
     match blocking(move || mgr.get(id)).await {
         Some(mut it) => {
             it.request.cookie = None;
+            it.request.authorization = None;
             Json(it).into_response()
         }
         None => not_found(id),
@@ -420,6 +422,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         media: b.media,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), ..Default::default() }),
         checksum: b.checksum,
+        authorization: None,
     };
     let (mgr, later) = (app.mgr.clone(), b.later);
     match blocking(move || mgr.add_with(req, AddOptions { later, ..Default::default() })).await {
@@ -926,6 +929,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         media: b.media,
         torrent: None,
         checksum: b.checksum,
+        authorization: None,
     };
     let refreshed = |id: u64| (StatusCode::OK, serde_json::json!({ "ok": true, "id": id, "outcome": "refreshed" }));
 
@@ -1021,6 +1025,7 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             media: None,
             torrent: None,
             checksum: None,
+            authorization: None,
         })
         .collect();
     let (mgr, later) = (app.mgr.clone(), b.later);
@@ -1491,6 +1496,80 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
     }
 }
 
+// ── AI models from Hugging Face ─────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct ModelBody {
+    /// `org/name`, or the model's (or one file's) address.
+    model: String,
+    /// Shell-style patterns for the files to take; none for reIDM's pick.
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    folder: Option<String>,
+    /// Into LM Studio's model folder.
+    #[serde(default)]
+    lm_studio: bool,
+    /// A mirror instead of huggingface.co.
+    #[serde(default)]
+    endpoint: Option<String>,
+    /// For a gated or private model.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    later: bool,
+    /// Only say what would be downloaded.
+    #[serde(default)]
+    list: bool,
+}
+
+/// Download a model's files from the Hub (or a mirror), or list what would be.
+async fn add_model(State(app): State<App>, h: HeaderMap, Json(b): Json<ModelBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let endpoint = b.endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    if endpoint.is_some_and(|e| !(e.starts_with("https://") || e.starts_with("http://"))) {
+        return (StatusCode::BAD_REQUEST, "the endpoint is an http(s) address").into_response();
+    }
+    let token = b.token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if b.list {
+        let r = async {
+            let m = reidm_core::hf::parse(&b.model)?;
+            let files = app.mgr.hf_files(endpoint.unwrap_or(reidm_core::hf::HUB), &m, token).await?;
+            let include = if b.include.is_empty() { m.file.clone().into_iter().collect() } else { b.include.clone() };
+            let picked: std::collections::HashSet<String> = reidm_core::hf::pick(&files, &include).into_iter().map(|f| f.path.clone()).collect();
+            anyhow::Ok(serde_json::json!({ "model": m.repo, "revision": m.revision, "files": files.iter().map(|f| serde_json::json!({ "path": f.path, "size": f.size, "sha256": f.sha256, "picked": picked.contains(&f.path) })).collect::<Vec<_>>() }))
+        }
+        .await;
+        return match r {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+        };
+    }
+    let folder = if b.lm_studio {
+        match reidm_core::hf::lm_studio_dir() {
+            Some(d) => Some(d),
+            None => return (StatusCode::BAD_REQUEST, "LM Studio's folder can't be found here").into_response(),
+        }
+    } else {
+        b.folder.filter(|f| !f.trim().is_empty()).map(std::path::PathBuf::from)
+    };
+    match app.mgr.add_hf_model(&b.model, &b.include, folder, endpoint, token, b.later).await {
+        Ok(results) => {
+            let results: Vec<serde_json::Value> = results
+                .into_iter()
+                .map(|(url, r)| match r {
+                    Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+                    Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+                })
+                .collect();
+            Json(serde_json::json!({ "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
 // ── look-ups for a quality menu ──────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1743,6 +1822,7 @@ pub fn router(app: App) -> Router {
         .route("/api/offers/:id/take", post(take_offer))
         .route("/api/window/show", post(show_window))
         .route("/api/hosts", get(host_limits).delete(forget_hosts))
+        .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))

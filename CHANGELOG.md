@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.0
+
+### Added
+
+* **AI models from Hugging Face.** Tasks › *Add AI model…*, `reidm model <org/name>`, the MCP tool
+  `add_model` or `POST /api/models/huggingface`: a model by name or link, with reIDM's pick — one
+  GGUF quantization (Q4_K_M first), or the weights in one format (safetensors first) with the
+  configuration and tokenizer — or the files you tick or name with patterns. Each file is an
+  ordinary download over many connections, into `Models/<org>/<name>/` (or LM Studio's model
+  folder), checked against the SHA-256 the Hub publishes. Gated models use `HF_TOKEN`; mirrors
+  (hf-mirror.com) via `--endpoint` or `HF_ENDPOINT`.
+* **Portable mode.** A file named `portable` beside reIDM's programs makes that copy keep its list,
+  settings and downloads in its own folder (`data/`, `Downloads/`) and register nothing with the
+  computer (no start at login, no browser helpers), for a USB stick. Releases include
+  `reIDM-<version>-windows-x64-portable.zip`.
+
 ## 0.13.0
 
 ### Added

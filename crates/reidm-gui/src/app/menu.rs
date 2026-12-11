@@ -23,6 +23,10 @@ impl App {
                             self.open_playlist();
                             ui.close();
                         }
+                        if ui.button("Add AI model…").on_hover_text("A model from Hugging Face, checked against its SHA-256").clicked() {
+                            self.models.open = true;
+                            ui.close();
+                        }
                         if ui.button("Add batch download…").clicked() {
                             self.batch.open = true;
                             ui.close();

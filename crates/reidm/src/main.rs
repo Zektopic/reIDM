@@ -135,6 +135,30 @@ enum Cmd {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Download an AI model from Hugging Face by name or link: one GGUF quantization, or the
+    /// weights in one format, each file checked against its SHA-256.
+    Model {
+        /// `org/name`, or the model's (or one file's) address.
+        model: String,
+        /// Take the files matching these patterns instead (`*Q5_K_M*`, `*.onnx`); repeatable.
+        #[arg(long)]
+        include: Vec<String>,
+        /// The folder to put `org/name/` in (reIDM's download folder's `Models` by default).
+        #[arg(long)]
+        folder: Option<std::path::PathBuf>,
+        /// Into LM Studio's model folder.
+        #[arg(long, conflicts_with = "folder")]
+        lm_studio: bool,
+        /// A mirror such as https://hf-mirror.com (or HF_ENDPOINT).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Only list the files, marking those reIDM would take.
+        #[arg(long)]
+        list: bool,
+        /// Add to Download Later instead of starting.
+        #[arg(long)]
+        later: bool,
+    },
     /// Extract a finished archive into a folder beside it (ZIP, tar.gz; 7z and RAR with 7-Zip).
     Extract {
         /// The download's number, as `reidm list` shows it.
@@ -496,11 +520,18 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     // write what changed, so doing it at every start is what keeps them right after an
     // update or a move.
     let other_extensions = mgr.settings().other_extensions;
+    // A portable copy leaves nothing behind on the computer it runs on: no browser helpers
+    // registered (`reidm install-host` still does it when asked).
+    let portable = reidm_core::portable_dir().is_some();
     std::thread::spawn(move || {
         match install::stage_extension() {
             Ok((dir, true)) => tracing::info!("browser extension updated in {}", dir.display()),
             Ok(_) => {}
             Err(e) => tracing::debug!("browser extension not staged: {e:#}"),
+        }
+        if portable {
+            tracing::info!("portable copy: browser helpers are not registered");
+            return;
         }
         match install::ensure_reidm_host() {
             Ok(changes) => {
@@ -769,6 +800,23 @@ async fn main() -> Result<()> {
             println!("ok");
         }
         Cmd::Mcp => mcp::run().await?,
+        Cmd::Model { model, include, folder, lm_studio, endpoint, list, later } => {
+            // A gated model's token comes from the environment, never the command line, where
+            // other users can read it.
+            let token = std::env::var("HF_TOKEN").ok().or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok());
+            let endpoint = endpoint.or_else(|| std::env::var("HF_ENDPOINT").ok());
+            let body = serde_json::json!({ "model": model, "include": include, "folder": folder, "lm_studio": lm_studio, "endpoint": endpoint, "token": token, "later": later, "list": list });
+            let v = api_post("/api/models/huggingface", body).await?;
+            if list {
+                println!("{} ({})", v["model"].as_str().unwrap_or(""), v["revision"].as_str().unwrap_or(""));
+                for f in v["files"].as_array().into_iter().flatten() {
+                    println!("  {} {:>10}  {}", if f["picked"] == true { "*" } else { " " }, human(f["size"].as_u64().unwrap_or(0)), f["path"].as_str().unwrap_or(""));
+                }
+                println!("(* = what `reidm model {model}` downloads; --include picks others)");
+            } else {
+                report_batch(&v);
+            }
+        }
         Cmd::Extract { id } => {
             api_post_empty(&format!("/api/downloads/{id}/extract"), serde_json::json!({})).await?;
             // It runs in the service; wait for it here, as a command is expected to.
