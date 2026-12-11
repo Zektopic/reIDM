@@ -204,6 +204,7 @@ pub struct OptionsForm {
     pub min_free_mib: Option<u64>,
     pub keep_awake: Option<bool>,
     pub keep_awake_seeding: Option<bool>,
+    pub other_extensions: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -245,6 +246,7 @@ impl OptionsForm {
             min_free_mib: s.min_free_space_mib,
             keep_awake: s.keep_awake,
             keep_awake_seeding: s.keep_awake_seeding,
+            other_extensions: s.other_extensions,
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -327,6 +329,7 @@ impl OptionsForm {
         put("min_free_space_mib", opt(self.min_free_mib, base.min_free_mib), self.min_free_mib.into());
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
+        put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -502,6 +505,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.keep_awake != Some(false),
     },
     Advanced {
+        key: "other_extensions",
+        label: "Take downloads from other managers' extensions",
+        unit: "",
+        hint: "Prism's, Mister Download Manager's and Awesome Downloader's extensions send their downloads to reIDM when that app isn't installed. An installed one keeps its extension.",
+        kind: Kind::Flag { default: true },
+        get: |f| f.other_extensions.map(AdvValue::Flag),
+        set: |f, v| f.other_extensions = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "torrent_port",
         label: "Torrent listening port (requires restart)",
         unit: "0 = any free port",
@@ -579,7 +592,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The same settings from a 0.8 service, with everything phase 2 adds.
+    /// The same settings from a current service: everything phase 2 adds, and 0.9's switch for
+    /// other download managers' extensions.
     fn loaded_08() -> Settings {
         serde_json::from_value(json!({
             "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4,
@@ -588,7 +602,7 @@ mod tests {
             "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true,
             "performance": "balanced", "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3,
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
-            "min_free_space_mib": 200,
+            "min_free_space_mib": 200, "other_extensions": true,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
@@ -763,7 +777,7 @@ mod tests {
     fn advanced_rows_reset_to_the_services_defaults() {
         let mut f = OptionsForm::from_settings(&loaded_08());
         for a in ADVANCED {
-            assert!(a.get(&f).is_some(), "{} is reported by a 0.8 service", a.key);
+            assert!(a.get(&f).is_some(), "{} is reported by a current service", a.key);
             if let Kind::Num { min, max, default } = a.kind {
                 assert!(min <= default && default <= max, "{}", a.key);
             }

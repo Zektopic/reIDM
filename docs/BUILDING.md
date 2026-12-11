@@ -93,6 +93,25 @@ running reIDM first.
 
 `tools/browser-extension-test.py` is an earlier Playwright smoke test of reIDM's extension.
 
+
+### Other download managers' extensions
+
+`tools/other-extensions-test.mjs` loads Prism's, Mister Download Manager's and Awesome
+Downloader's real extensions, one browser profile each, registers reIDM's hosts into the profile
+with `reidm install-host --dir`, and checks that their downloads reach a throw-away reIDM service
+(on port 61702) with their cookies, that a page's links wait to be picked from, and that the
+service is started on demand (25 checks):
+
+```sh
+cargo build -p reidm -p reidm-host
+xvfb-run -a node tools/other-extensions-test.mjs \
+  --prism <folder of prism-chromium.zip from a Prism release> \
+  --mister <misterdownloadmanager checkout>/extension \
+  --awesome <awesome-downloader checkout>/extension
+```
+
+An extension left out is skipped. Use the published Prism build rather than building it: its
+build runs that project's own npm scripts. Linux and macOS only.
 ## Cross-compiling for Windows from Linux
 
 Useful for checking that Windows-only code compiles:

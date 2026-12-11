@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.0
+
+### Added
+
+* **Other download managers' browser extensions work with reIDM.** Prism's, Mister Download
+  Manager's and Awesome Downloader's extensions hand their downloads to reIDM where their own app
+  isn't installed — nothing to change in the browser. reIDM registers its helper under each app's
+  native-messaging host name at every start, and leaves alone any working registration of the
+  app itself (for the user or for every user, and in the Windows registry's HKCU and HKLM, both
+  views). Downloads taken from the browser are tried with its cookies first and stay with the
+  browser if reIDM can't take them within the few seconds the extension waits. Prism's video
+  button lists the video's qualities from reIDM's yt-dlp; Awesome Downloader's YouTube choices are
+  downloaded through yt-dlp by the same format numbers; Mister's popup settings are kept. Options ›
+  Advanced › *Take downloads from other managers' extensions* (on by default) turns it off and
+  removes reIDM's registrations. Tested in Chromium with the three real extensions (25 checks).
+* **Links from the browser**: a page's links that another extension sends (*Download all links*,
+  a selection's) wait in this new window, files ticked, until you choose Download, Download later
+  or Dismiss. Nothing is downloaded before; their cookies stay in the service.
+* `reidm install-host --dir <folder>` registers every host into one folder, for a browser profile
+  reIDM doesn't know.
+* API: `/api/offers` (list, add, take, dismiss), `/api/window/show`, `show` and `offers` in
+  `/api/status`, `other_extensions` in the settings, `within_ms` on `/ext/add`.
+* A review of Prism, Mister Download Manager and Awesome Downloader next to reIDM, with what to port
+  next: [docs/reviews/2026-12/other-download-managers.md](docs/reviews/2026-12/other-download-managers.md).
+
+### Fixed
+
+* **Videos from a page's stream** are fetched with the page as Referer: yt-dlp was sent none, and
+  many sites refuse a stream's pieces without it.
+
 ## 0.8.0
 
 ### Changed

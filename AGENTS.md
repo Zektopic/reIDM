@@ -12,7 +12,7 @@ they are** — add an entry there for every change that involves a decision.
 |---|---|
 | `crates/reidm-core` | the engine: segmented HTTP downloads (`lib.rs`), videos through yt-dlp (`media.rs`), torrents through librqbit (`torrent.rs`), categories (`category.rs`), the limiter, scheduler, lists, site grabber, update check |
 | `crates/reidm` | the `reidm` binary: CLI, daemon, HTTP API (`web.rs`), native-host registration (`install.rs`) |
-| `crates/reidm-host` | the native-messaging host the browser starts |
+| `crates/reidm-host` | the native-messaging host the browser starts; `compat/` answers Prism's, Mister Download Manager's and Awesome Downloader's extensions in their apps' place |
 | `crates/reidm-gui` | the desktop window (`app.rs`), its API client (`api.rs`), playlist and torrent windows |
 | `extension/` | reIDM's own MV3 extension |
 | `docs/` | user and developer documentation — keep it true when behaviour changes |
@@ -27,7 +27,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings    # also with --
 xvfb-run -a node tools/capture-test.mjs                           # the real-browser suite (50 checks)
 REIDM_PROMPT=1 xvfb-run -a node tools/capture-test.mjs            # with "Ask where to save" on
 REIDM_ONLY_GRABBER=1 xvfb-run -a node tools/capture-test.mjs      # the resource grabber
+xvfb-run -a node tools/other-extensions-test.mjs --prism <dir> --mister <dir> --awesome <dir>  # 25 checks
 ```
+
+The last one loads the other download managers' real extensions (see docs/BUILDING.md for where
+to get each). Don't build Prism's extension: use the `prism-chromium.zip` its release publishes,
+since its build runs that project's npm scripts. Mister Download Manager is GPL-3.0: talk to its
+extension, never copy its code into reIDM (MIT); see `docs/reviews/2026-12/other-download-managers.md`.
 
 For changes to the engine's transfer path, its saving or its memory use, also measure on imitated
 machines (Linux; cgroup limits via `systemd-run --user`; a throw-away service on its own ports):

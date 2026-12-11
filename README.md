@@ -41,6 +41,7 @@ reIDM is made by Zektopic, with its own browser extension.
 - **YouTube playlists**: every video listed with the resolutions and codecs it comes in; choose per video or for all.
 - **Torrents**: magnet links and `.torrent` files, from the browser or the window; pick the files, and seed until a share ratio.
 - The **Download file info** dialog before each download: name, folder, size; Start, Later or Cancel.
+- **Already use Prism, Mister Download Manager or Awesome Downloader?** Keep its browser extension: where that app isn't installed, reIDM answers the extension in its place, and a page's links wait in reIDM's *Links from the browser* to be picked ([how](docs/BROWSER_INTEGRATION.md#other-download-managers-extensions)).
 
 **Download engine**
 - Up to 32 connections per download with **dynamic segmentation**: a connection that finishes early takes over half of the slowest one's remaining part.
@@ -110,6 +111,7 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [Architecture](docs/ARCHITECTURE.md) | How the engine, service, window and extension fit together, and the security model |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | When a download or the browser connection doesn't behave |
 | [Building](docs/BUILDING.md) | Building from source, running the test suites, packaging |
+| [Other download managers](docs/reviews/2026-12/other-download-managers.md) | Prism, Mister Download Manager and Awesome Downloader next to reIDM: features, their extensions' protocols, what reIDM takes from them |
 
 ## Building from source
 

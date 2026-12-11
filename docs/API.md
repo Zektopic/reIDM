@@ -398,7 +398,8 @@ still start only as slots free up (*downloads at the same time*).
   "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3, "idle_timeout_secs": 60, "connect_timeout_secs": 30,
   "proxy": { "mode": "manual", "kind": "socks5", "host": "proxy.lan", "port": 1080, "username": "me",
              "bypass": ["*.lan", "10.0.0.0/8"], "remote_dns": true, "torrents": false, "videos": true, "password_set": true },
-  "keep_awake": true, "keep_awake_seeding": false, "min_free_space_mib": 200
+  "keep_awake": true, "keep_awake_seeding": false, "min_free_space_mib": 200,
+  "other_extensions": true
 }
 ```
 
@@ -435,6 +436,7 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
 
@@ -480,7 +482,9 @@ What the service is able to do right now.
   "warnings": [],
   "free_space": [ { "path": "/home/me/Downloads", "free": 41234567168 }, { "path": "/home/me/.local/share/reidm/parts", "free": 41234567168 } ],
   "when_done": { "action": "shutdown", "fires_at": 1792020123 },
-  "exiting": false
+  "exiting": false,
+  "show": 0,
+  "offers": 0
 }
 ```
 
@@ -493,6 +497,8 @@ What the service is able to do right now.
 | `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and the temporary folder's, for the status bar |
 | `when_done` | as [`GET /api/when-done`](#get-apiwhen-done) |
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
+| `show` | goes up by one each time something asks for the window ([`POST /api/window/show`](#post-apiwindowshow)); a window that sees it go up comes forward (from 0.9) |
+| `offers` | how many lists of links wait in *Links from the browser* ([Links to pick from](#links-to-pick-from)) (from 0.9) |
 
 ## When everything is done
 
@@ -680,6 +686,7 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `request_id` | a string of 1–64 characters that makes the request safe to send again. A repeat with the same id within ten minutes gets the first request's answer — refusals included — and one that arrives while the first is still being checked waits for its answer instead of checking again. At most 4,096 answers are kept |
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
+| `within_ms` | with `verify`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
 #### `POST /ext/add-batch`
 
@@ -693,6 +700,53 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## Links to pick from
+
+From 0.9. Lists of links that another download manager's extension sent (*Download all links*,
+a selection's links) wait here, in memory, until the window takes or dismisses them: nothing is
+downloaded before the user picks. `reidm-host` posts them; the window shows them in *Links from
+the browser*. All need the token. At most 20 lists of 5,000 links wait; the oldest goes first,
+and a list is dropped an hour after it arrived.
+
+#### `POST /api/offers`
+
+```json
+{
+  "source": "Prism",
+  "page": "https://example.com/files",
+  "title": "Files",
+  "user_agent": "Mozilla/5.0 …",
+  "items": [ { "url": "https://example.com/a.zip", "referer": "https://example.com/files", "cookie": "k=v", "kind": "link", "filename": null, "text": "A" } ]
+}
+```
+
+→ `{ "ok": true, "id": 3, "count": 1 }`.
+
+#### `GET /api/offers`
+
+The lists waiting, oldest first, **without** their cookies and referrers:
+`{ "offers": [ { "id": 3, "source": "Prism", "page": …, "title": …, "items": [ { "url", "filename", "kind", "text" } ] } ] }`.
+
+#### `POST /api/offers/{id}/take`
+
+`{ "indices": [0, 2], "later": false, "dir": null }` downloads those links (all of them without
+`indices`), each with the cookie and referrer it came with; the answer is per link, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch). The list is gone afterwards. `404` if it is no
+longer waiting.
+
+#### `DELETE /api/offers/{id}`
+
+Dismiss a list: `204`, or `404`.
+
+## The window
+
+#### `POST /api/window/show`
+
+Ask the window to come forward (from 0.9): `{ "ok": true, "window": true }`. `window` says whether
+a window has asked for the list in the last 15 seconds; when it is `false`, starting one is the
+caller's to do (`reidm-host` starts `reidm-gui`). The window says it is one by sending
+`X-Reidm-Window: 1` with `GET /api/downloads/rows`.
 
 ## Errors
 
