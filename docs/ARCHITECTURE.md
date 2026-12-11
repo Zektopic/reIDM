@@ -387,6 +387,7 @@ What this does and doesn't protect against:
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
 | `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
 | `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: one connection, `REST`, size and date checked on resume |

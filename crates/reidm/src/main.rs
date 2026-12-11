@@ -216,6 +216,27 @@ enum Cmd {
         #[arg(long)]
         at_once: Option<usize>,
     },
+    /// An image gallery, album or profile, through gallery-dl: list its files, or download them
+    /// into `Images/<site>/<gallery>/`.
+    Gallery {
+        /// The gallery's address.
+        url: String,
+        /// List its files without downloading anything.
+        #[arg(long)]
+        list: bool,
+        /// Only these files, by their numbers in `--list`: `1,3,5-9`.
+        #[arg(long)]
+        only: Option<String>,
+        /// Add to the scheduled queue without starting.
+        #[arg(long)]
+        later: bool,
+        /// Add to this queue (name or number) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
+        /// Save into this folder instead.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
     /// RSS and Atom feeds: list them, add, change or remove one, check them now, or try a filter.
     Feed {
         /// `list` (the default), `add`, `set`, `remove`, `check` or `preview`.
@@ -407,7 +428,20 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
     serde_json::from_str(&text).context("decoding the daemon's reply")
 }
 
-/// GET from the daemon and return the body.
+/// `1,3,5-9` (counted from 1) → the places `[0, 2, 4, 5, 6, 7, 8]`.
+fn parse_numbers(s: &str) -> Result<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (usize, usize) = (a.trim().parse().map_err(|_| anyhow::anyhow!("{part:?} is not a number or a range"))?, b.trim().parse().map_err(|_| anyhow::anyhow!("{part:?} is not a number or a range"))?);
+        if a == 0 || b < a || b - a > 100_000 {
+            bail!("{part:?} is not a range of file numbers (they start at 1)");
+        }
+        out.extend((a..=b).map(|n| n - 1));
+    }
+    Ok(out)
+}
+
 /// `reidm feed add|set` options.
 struct FeedEdit {
     name: Option<String>,
@@ -723,6 +757,7 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
     Ok(())
 }
 
+/// GET from the daemon and return the body.
 async fn api_get(path: &str) -> Result<String> {
     api_call(reqwest::Method::GET, path, None, Duration::from_secs(30)).await
 }
@@ -778,18 +813,18 @@ fn report_batch(v: &serde_json::Value) {
     for r in v["results"].as_array().into_iter().flatten() {
         if let Some(err) = r["error"].as_str() {
             failed += 1;
-            eprintln!("  failed:  {}  ({err})", r["url"].as_str().unwrap_or(""));
+            eprintln!("  failed:  {}  ({err})", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             continue;
         }
         match r["outcome"].as_str().unwrap_or("") {
             "new" => added += 1,
             "already_complete" => {
                 complete += 1;
-                println!("  already have: {}", r["url"].as_str().unwrap_or(""));
+                println!("  already have: {}", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             }
             _ => {
                 existing += 1;
-                println!("  resuming:     {}", r["url"].as_str().unwrap_or(""));
+                println!("  resuming:     {}", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             }
         }
     }
@@ -1349,6 +1384,27 @@ async fn main() -> Result<()> {
                 (_, Some(e)) => println!("Click'n'Load: on, but not answering: {e}"),
                 (Some(true), _) => println!("Click'n'Load: on, port {}; links wait in the window's Links from the browser", cnl::port()),
                 _ => println!("Click'n'Load: off"),
+            }
+        }
+        Cmd::Gallery { url, list, only, later, queue, dir } => {
+            let queue = queue_number(queue.as_deref()).await?;
+            let indices = only.as_deref().map(parse_numbers).transpose()?;
+            let dir = dir.map(|d| if d.is_absolute() { Ok(d) } else { std::env::current_dir().map(|c| c.join(d)) }).transpose()?;
+            if list {
+                eprintln!("asking gallery-dl (the first time, reIDM fetches it)…");
+                let text = api_call(reqwest::Method::POST, "/api/galleries", Some(serde_json::json!({ "url": url, "list": true })), Duration::from_secs(900)).await?;
+                let g: serde_json::Value = serde_json::from_str(&text)?;
+                println!("{} — {} file(s), into Images/{}", g["title"].as_str().unwrap_or(""), g["files"].as_array().map_or(0, Vec::len), g["folder"].as_str().unwrap_or(""));
+                for (i, f) in g["files"].as_array().into_iter().flatten().enumerate() {
+                    println!("{:>5}  {}{}", i + 1, f["name"].as_str().unwrap_or(""), if f["video"].as_bool() == Some(true) { "  (video)" } else { "" });
+                }
+            } else {
+                eprintln!("asking gallery-dl for the gallery's files…");
+                let body = serde_json::json!({ "url": url, "indices": indices, "later": later, "queue": queue, "dir": dir.map(|d| d.to_string_lossy().into_owned()) });
+                let text = api_call(reqwest::Method::POST, "/api/galleries", Some(body), Duration::from_secs(900)).await?;
+                let v: serde_json::Value = serde_json::from_str(&text)?;
+                println!("{} → Images/{}", v["title"].as_str().unwrap_or(""), v["folder"].as_str().unwrap_or(""));
+                report_batch(&v);
             }
         }
         Cmd::Feed { action, args, name, include, exclude, every, queue, dir, take_existing, off, on } => {

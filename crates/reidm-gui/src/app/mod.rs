@@ -13,6 +13,7 @@ mod commands;
 mod complete;
 mod confirm;
 mod feeds;
+mod galleries;
 mod grabber;
 mod intake;
 mod integration;
@@ -164,6 +165,7 @@ pub struct App {
     /// *Add AI model…*.
     models: models::ModelsWindow,
     feeds: feeds::FeedsWindow,
+    gallery: galleries::GalleryWindow,
     /// The remote control password being typed in Help › Browser integration.
     remote_password: String,
 }
@@ -247,6 +249,7 @@ impl App {
             links: Default::default(),
             models: Default::default(),
             feeds: Default::default(),
+            gallery: Default::default(),
             remote_password: String::new(),
         }
     }
@@ -477,6 +480,7 @@ impl eframe::App for App {
         self.browser_links_window(&ctx, &p);
         self.models_window(&ctx, &p);
         self.feeds_window(&ctx, &p);
+        self.gallery_window(&ctx, &p);
         self.props_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);

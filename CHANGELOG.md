@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.18.0
+
+### Added
+
+* **Image galleries.** A gallery's, album's or profile's page on Imgur, Reddit, Pixiv, DeviantArt,
+  Flickr, Tumblr and the many other sites [gallery-dl](https://github.com/mikf/gallery-dl) knows
+  becomes a list of its files — all ticked, untick what you don't want — each then an ordinary
+  download (many connections, resumable, in the list) into `Images/<site>/<gallery>/`. Videos in a
+  gallery go through yt-dlp. Tasks › *Add image gallery…*, `reidm gallery URL [--list] [--only
+  1,3-9]`, the MCP tool `add_gallery`, and `POST /api/galleries`. reIDM fetches gallery-dl's own
+  standalone build on first use (Windows, Linux x64, macOS), checks it against the SHA-256 GitHub
+  records for the file, and looks for a newer one once a day; elsewhere it uses the gallery-dl on
+  the `PATH`.
+
 ## 0.17.0
 
 ### Added

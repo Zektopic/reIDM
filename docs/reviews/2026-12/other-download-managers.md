@@ -39,7 +39,7 @@ Nothing was run on the host from these repositories: no `npm install`, no build,
 | HLS from any site, joined | ✔ (yt-dlp) | ✔ | ✔ | ✔ (FFmpeg) |
 | Subtitles, SponsorBlock, chapters | — | ✔ | ◐ (subtitles) | — |
 | Audio-only MP3/M4A/Opus | ✔ | ✔ (+FLAC) | ✔ | ◐ (MP3) |
-| Image galleries (gallery-dl) | — | — | ✔ | — |
+| Image galleries (gallery-dl) | — (✔ 0.18) | — | ✔ | — |
 | Torrents and magnets | ✔ | ✔ | ✔ | — |
 | Queues, scheduler, speed limiter, *when done* | ✔ | ✔ | ✔ | ◐ |
 | Several named queues, each with a schedule and a speed limit | — (✔ 0.16) | ✔ | ✔ | — |
@@ -119,6 +119,7 @@ Details worth knowing, met while making reIDM answer them:
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
 | — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
+| — | ✔ 0.18 — **Image galleries** through gallery-dl, each file an ordinary download | MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.17 — **RSS and Atom feeds**, with a filter, into a queue | MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.16 — **Named queues**, each with its own schedule, speed limit and downloads at once | Prism, MDM | Asked for: "all the features" | medium |
 
