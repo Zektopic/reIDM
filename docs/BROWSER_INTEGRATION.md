@@ -309,7 +309,7 @@ own extension isn't needed alongside.
 | Extension | What reIDM takes from it | Differences from its own app |
 |---|---|---|
 | **Prism** (Chrome Web Store; Firefox) | downloads it takes from the browser; *Download with Prism*; the video button's qualities (listed by reIDM's yt-dlp) and the streams it found on a page; *Download all links / images / videos / selection links* | *Open Prism* opens reIDM. Its FTP downloads, and a form's download, stay with the browser |
-| **Mister Download Manager** (Chrome Web Store; Firefox) | downloads it takes from the browser; *Download with …*; the button over a video (the best quality: its quality menu isn't offered); the right-click menu's links | The popup's *don't download from this site* and *hide the button here* are kept by reIDM. Its popup's list of downloads stays empty |
+| **Mister Download Manager** (Chrome Web Store; Firefox) | downloads it takes from the browser; *Download with …*; the button over a video, with its quality menu (the heights reIDM's yt-dlp finds, and MP3, M4A, Opus, FLAC; from 0.12); the right-click menu's links | The popup's *don't download from this site* and *hide the button here* are kept by reIDM. Its popup's list of downloads stays empty |
 | **Awesome Downloader** (store or unpacked) | *Download with Awesome Downloader*; its menu over a video | Its YouTube qualities are downloaded through yt-dlp, by the same format numbers. An HLS stream whose sound is a separate playlist is refused with an explanation. Ordinary downloads stay with the browser, as that extension intends |
 
 **How.** Each of these extensions talks to its app through a native-messaging host of the app's

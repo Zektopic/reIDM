@@ -81,6 +81,8 @@ struct Cfg {
     throttle: Option<usize>,
     /// Refuse (`503`) a request while this many bodies are already being sent.
     max_conns: Option<usize>,
+    /// How many requests `max_conns` refused.
+    refused: AtomicUsize,
     active: AtomicUsize,
     /// Paths that answer `404` now.
     gone: Mutex<HashSet<String>>,
@@ -197,6 +199,7 @@ fn handle(mut s: TcpStream, cfg: &Cfg) {
         let range = range.filter(|_| !cfg.no_ranges);
         if let Some(max) = cfg.max_conns {
             if cfg.active.load(Ordering::SeqCst) >= max {
+                cfg.refused.fetch_add(1, Ordering::SeqCst);
                 reply(&mut s, "503 Service Unavailable");
                 continue;
             }
@@ -342,6 +345,32 @@ async fn more_connections_than_the_server_allows_still_finishes() {
     wait_until("download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
     assert_eq!(state(&m, id), Status::Done);
     assert_eq!(std::fs::read(dl.join("capped.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_connection_limit_is_learnt_and_the_next_download_keeps_to_it() {
+    let srv = serve(Cfg { max_conns: Some(2), throttle: Some(2 << 20), ..Default::default() });
+    let (a, b) = (body(3 << 20, 5), body(3 << 20, 6));
+    srv.cfg.files.lock().unwrap().insert("/first.bin".into(), a.clone());
+    srv.cfg.files.lock().unwrap().insert("/second.bin".into(), b.clone());
+    let (m, dl, _dir) = manager("learn-cap", 8);
+
+    let id = m.add(Request { url: srv.url("/first.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("first download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
+    assert_eq!(state(&m, id), Status::Done);
+    let refused = srv.cfg.refused.load(Ordering::SeqCst);
+    assert!(refused > 0, "eight connections asked of a server that allows two");
+    let learnt = m.host_limits();
+    assert_eq!(learnt.len(), 1);
+    assert!(learnt[0].1.connections <= 2, "{learnt:?}");
+
+    let id = m.add(Request { url: srv.url("/second.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("second download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
+    assert_eq!(state(&m, id), Status::Done);
+    assert_eq!(std::fs::read(dl.join("second.bin")).unwrap(), b, "bytes must be exactly the file");
+    assert_eq!(srv.cfg.refused.load(Ordering::SeqCst), refused, "the second download asked for no more than the server allows");
+    assert_eq!(m.forget_host_limit(None), 1);
+    assert!(m.host_limits().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

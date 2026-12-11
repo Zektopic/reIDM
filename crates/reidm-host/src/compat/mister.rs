@@ -116,8 +116,8 @@ fn answer_with(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
             "minKb": 0,
             "torrents": true,
             "magnets": true,
-            // reIDM has no quality menu for this extension's button: a click downloads the best.
-            "videoLookup": false,
+            // The button's quality menu: reIDM looks the video up with yt-dlp.
+            "videoLookup": true,
         });
     }
     // What the extension only tells, and what reIDM has no counterpart for: the popup's list of
@@ -128,8 +128,14 @@ fn answer_with(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
     if m.get("recent").is_some_and(|d| !d.is_null()) || m.get("downloadAct").is_some_and(|d| !d.is_null()) {
         return json!({ "ok": true, "appState": "old" });
     }
-    if ["videoLookup", "videoPoll", "videoPick"].iter().any(|k| m.get(*k).is_some_and(|d| !d.is_null())) {
-        return json!({ "ok": true, "lookup": { "state": "use-window" } });
+    if m.get("videoLookup").is_some_and(|d| d.is_object()) {
+        return json!({ "ok": true, "lookup": look_up(svc, m) });
+    }
+    if let Some(t) = m["videoPoll"]["token"].as_str() {
+        return json!({ "ok": true, "lookup": poll(svc, t) });
+    }
+    if let Some(p) = m.get("videoPick").filter(|p| p.is_object()) {
+        return json!({ "ok": true, "lookup": pick(svc, p) });
     }
     if flag(m, "panel") {
         let page = m["url"].as_str().and_then(host_of);
@@ -163,6 +169,67 @@ fn answer_with(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
         return video(svc, m);
     }
     download(svc, m, file)
+}
+
+/// The quality menu's look-up: what yt-dlp offers for the video (its own file or stream when the
+/// page plays one, else the page). Never starts reIDM: without it, the button's click does.
+fn look_up(svc: &dyn Service, m: &Value) -> Value {
+    let l = &m["videoLookup"];
+    let Some(page) = web_url(l["page"].as_str()) else { return json!({ "state": "use-window" }) };
+    if !svc.running() {
+        return json!({ "state": "use-window" });
+    }
+    let src = web_url(l["src"].as_str()).filter(|s| is_stream(s, None));
+    let referer = src.as_ref().map(|_| web_url(m["fetchedWith"]["referer"].as_str()).unwrap_or_else(|| page.clone())).or_else(|| web_url(l["referrer"].as_str()));
+    let body = json!({
+        "url": src.unwrap_or(page),
+        "referer": referer,
+        "cookie": header_value(m["cookies"].as_str()),
+        "user_agent": header_value(m["userAgent"].as_str()),
+    });
+    match svc.api("/api/media/lookup", &body, Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => json!({ "state": "use-window" }),
+    }
+}
+
+/// How a look-up goes, waiting up to 1.5 s for it to finish, as the extension expects.
+fn poll(svc: &dyn Service, token: &str) -> Value {
+    if token.is_empty() || token.len() > 128 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return json!({ "state": "gone" });
+    }
+    let path = format!("/api/media/lookup/{token}");
+    for i in 0..4 {
+        let v = match svc.api(&path, &json!({}), Duration::from_secs(5)) {
+            Ok(v) => v,
+            Err(_) => return json!({ "state": "use-window" }),
+        };
+        match v["state"].as_str() {
+            Some("pending") if i < 3 => std::thread::sleep(Duration::from_millis(500)),
+            Some("ready") => {
+                let choices: Vec<Value> = v["choices"].as_array().into_iter().flatten().map(|c| json!({
+                    "label": c["label"], "ext": c["ext"], "size": c["size"], "audio": c["audio"], "height": c["height"],
+                })).collect();
+                return json!({ "state": "ready", "token": token, "title": v["title"], "choices": choices });
+            }
+            Some("failed") => return json!({ "state": "failed", "reason": "error", "message": v["message"] }),
+            _ => return v,
+        }
+    }
+    json!({ "state": "pending", "token": token })
+}
+
+/// Download the choice made in the menu.
+fn pick(svc: &dyn Service, p: &Value) -> Value {
+    let token = p["token"].as_str().unwrap_or_default();
+    let Some(index) = p["choice"].as_u64() else { return json!({ "state": "use-window" }) };
+    if token.is_empty() || token.len() > 128 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return json!({ "state": "use-window" });
+    }
+    match svc.api(&format!("/api/media/lookup/{token}/pick"), &json!({ "index": index }), Duration::from_secs(10)) {
+        Ok(_) => json!({ "state": "started" }),
+        Err(e) => json!({ "state": "failed", "reason": "error", "message": e }),
+    }
 }
 
 fn links(svc: &dyn Service, m: &Value) -> Value {
@@ -283,7 +350,7 @@ mod tests {
         let r = answer_with(&svc, &json!({ "hello": true, "v": "0.6.0", "userAgent": "Chrome/141" }), &file("rules"));
         assert_eq!(r["ok"], true);
         assert_eq!(r["capture"], true);
-        assert_eq!(r["videoLookup"], false);
+        assert_eq!(r["videoLookup"], true);
         assert!(r["types"].as_str().unwrap().contains("ZIP"));
         assert!(svc.calls("ensure").is_empty() && svc.calls("ping").is_empty());
         // Running, it checks in.
@@ -384,11 +451,34 @@ mod tests {
     }
 
     #[test]
+    fn the_quality_menu_looks_up_polls_and_picks_through_the_service() {
+        let svc = Fake { lookup: Some(json!({ "state": "ready", "title": "T", "choices": [
+            { "label": "1080p", "ext": "mp4", "size": 5, "audio": false, "height": 1080 },
+            { "label": "Audio · MP3", "ext": "mp3", "size": null, "audio": true, "height": null }
+        ] })), ..Fake::running() };
+        let f = file("menu");
+        let r = answer_with(&svc, &json!({ "videoLookup": { "page": "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }, "cookies": "SID=1" }), &f);
+        assert_eq!(r["lookup"]["state"], "pending");
+        let asked = &svc.calls("/api/media/lookup")[0];
+        assert_eq!(asked["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(asked["cookie"], "SID=1");
+        let r = answer_with(&svc, &json!({ "videoPoll": { "token": "ab12" } }), &f);
+        assert_eq!(r["lookup"]["state"], "ready");
+        assert_eq!(r["lookup"]["choices"][0]["height"], 1080);
+        assert_eq!(r["lookup"]["token"], "ab12");
+        let r = answer_with(&svc, &json!({ "videoPick": { "token": "ab12", "choice": 1 } }), &f);
+        assert_eq!(r["lookup"]["state"], "started");
+        assert_eq!(svc.calls("/api/media/lookup/ab12/pick")[0]["index"], 1);
+        // A token that isn't one never reaches the service as a path.
+        assert_eq!(answer_with(&svc, &json!({ "videoPoll": { "token": "../x" } }), &f)["lookup"]["state"], "gone");
+    }
+
+    #[test]
     fn what_reidm_has_no_counterpart_for_is_answered_harmlessly() {
         let svc = Fake::running();
         let f = file("other");
         assert_eq!(answer_with(&svc, &json!({ "recent": { "limit": 5 } }), &f)["appState"], "old");
-        assert_eq!(answer_with(&svc, &json!({ "videoLookup": { "page": "https://x" } }), &f)["lookup"]["state"], "use-window");
+        assert_eq!(answer_with(&Fake::default(), &json!({ "videoLookup": { "page": "https://x/v" } }), &f)["lookup"]["state"], "use-window", "not running: the click does it");
         assert_eq!(answer_with(&svc, &json!({ "declined": { "why": "small", "site": "x", "name": "y" } }), &f), json!({ "ok": true }));
         assert_eq!(answer_with(&svc, &json!({ "open": true }), &f), json!({ "ok": true }));
         assert_eq!(svc.calls("show").len(), 1);

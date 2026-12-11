@@ -100,7 +100,7 @@ running reIDM first.
 Downloader's real extensions, one browser profile each, registers reIDM's hosts into the profile
 with `reidm install-host --dir`, and checks that their downloads reach a throw-away reIDM service
 (on port 61702) with their cookies, that a page's links wait to be picked from, and that the
-service is started on demand (25 checks):
+service is started on demand, and Mister's quality menu through a stand-in yt-dlp (29 checks):
 
 ```sh
 cargo build -p reidm -p reidm-host

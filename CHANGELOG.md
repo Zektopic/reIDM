@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+### Added
+
+* **reIDM remembers how many connections each server allows.** When a server refuses extra
+  connections (429 or 503), the next download from it opens only as many as worked, instead of
+  being refused all over again. Kept two weeks; `reidm hosts` lists what was learnt and
+  `reidm hosts forget <host>` forgets it.
+* **Subtitles and SponsorBlock for videos** (Options › Advanced): subtitles in the languages you
+  list (`en, de`) saved beside each video, optionally the site's automatic ones too; sponsor
+  segments cut out of YouTube videos (needs ffmpeg). Both off by default.
+* **FLAC** as a sound-only format, in the playlist window and for other extensions' menus.
+* **Mister Download Manager's quality menu**: its extension's button over a video now lists the
+  qualities reIDM's yt-dlp finds, and downloads the one picked. Look-ups run in the service
+  (`/api/media/lookup`), two at a time, kept ten minutes.
+
 ## 0.11.0
 
 ### Added

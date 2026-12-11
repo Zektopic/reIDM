@@ -232,6 +232,8 @@ pub mod tests {
         pub refuse: Option<String>,
         /// What `/api/media/info` answers.
         pub info: Option<Value>,
+        /// What a look-up's state answers.
+        pub lookup: Option<Value>,
     }
 
     impl Fake {
@@ -279,6 +281,9 @@ pub mod tests {
             self.note(path, body.clone());
             match path {
                 "/api/media/info" => self.info.clone().ok_or_else(|| "yt-dlp: no video here".to_string()),
+                "/api/media/lookup" => Ok(json!({ "state": "pending", "token": "ab12" })),
+                p if p.starts_with("/api/media/lookup/") && p.ends_with("/pick") => Ok(json!({ "ok": true, "id": 9 })),
+                p if p.starts_with("/api/media/lookup/") => Ok(self.lookup.clone().unwrap_or(json!({ "state": "gone" }))),
                 _ => Ok(json!({ "ok": true, "id": 1 })),
             }
         }

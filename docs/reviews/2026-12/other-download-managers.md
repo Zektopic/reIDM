@@ -110,11 +110,11 @@ Details worth knowing, met while making reIDM answer them:
 | 1 | ✔ 0.10 — **aria2 JSON-RPC server** (off by default, loopback, secret token) | MDM | Every aria2 browser add-on, AriaNg and NAS tools then work with reIDM: the widest "compatible with other software's extensions" there is | medium: a JSON-RPC method subset over the existing API |
 | 2 | ✔ 0.10 — **Click'n'Load** (port 9666, `addcrypted2`) | MDM | Link-protector sites and JDownloader-minded extensions; links must go to *Links from the browser*, never start by themselves, since any web page can call it | small–medium, needs AES-128-CBC |
 | 3 | ✔ 0.11 — **MCP server** (`reidm mcp`) | Prism, MDM | AI agents add, follow and wait for downloads; reIDM's API already has every call it needs | small |
-| 4 | **Per-host connection memory** | Prism, MDM | A server that refuses extra connections is remembered instead of rediscovered | small |
-| 5 | **Subtitles, SponsorBlock, FLAC** for videos | Prism | yt-dlp flags behind the existing video window | small |
+| 4 | ✔ 0.12 — **Per-host connection memory** | Prism, MDM | A server that refuses extra connections is remembered instead of rediscovered | small |
+| 5 | ✔ 0.12 — **Subtitles, SponsorBlock, FLAC** for videos | Prism | yt-dlp flags behind the existing video window | small |
 | 6 | **Archive extraction after download** | MDM | Common request; 7-Zip on the system for 7z/rar | medium |
 | 7 | **FTP/FTPS** | Prism, MDM | Stated as missing in reIDM's README | medium |
-| 8 | **Mister's quality menu** (`videoLookup`) | MDM | Its extension's button would offer qualities instead of downloading the best | small, needs a look-up cache in the service |
+| 8 | ✔ 0.12 — **Mister's quality menu** (`videoLookup`) | MDM | Its extension's button would offer qualities instead of downloading the best | small, needs a look-up cache in the service |
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
 
 Not recommended now: debrid accounts and RSS (niche, account handling), Hugging Face by name

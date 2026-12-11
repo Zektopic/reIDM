@@ -3,7 +3,7 @@
 //! Unix only, since the stand-in is a shell script.
 #![cfg(unix)]
 
-use reidm_core::{Manager, Media, Outcome, Request, Status};
+use reidm_core::{Manager, Media, Outcome, Request, SettingsPatch, Status};
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -288,6 +288,31 @@ async fn output_in_another_encoding_does_not_stop_the_reading() {
     let id = m.add(video(&dl, "18")).unwrap();
     let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_eq!(it.status, Status::Done, "{:?}", it.status);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subtitles_and_sponsorblock_reach_ytdlp_and_nothing_typed_becomes_an_option() {
+    let (m, dl, tools, _dir) = setup("extras", "");
+    m.update_settings(SettingsPatch { video_subtitles: Some("en, pt-BR; --exec x".into()), video_auto_subtitles: Some(true), video_sponsorblock: Some(true), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().video_subtitles, "en, pt-BR, x", "kept as checked");
+    let id = m.add(video(&dl, "18")).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    let args: Vec<String> = std::fs::read_to_string(tools.join("args.txt")).unwrap().lines().map(String::from).collect();
+    let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    assert_eq!(after("--sub-langs").as_deref(), Some("en,pt-BR,x"));
+    assert!(args.iter().any(|a| a == "--write-subs") && args.iter().any(|a| a == "--write-auto-subs"));
+    assert!(!args.iter().any(|a| a == "--exec"), "what was typed never becomes an option");
+    // SponsorBlock cuts need ffmpeg: asked for exactly when there is one.
+    let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
+    assert_eq!(after("--sponsorblock-remove").is_some(), ffmpeg, "{args:?}");
+
+    // Off again: none of it.
+    m.update_settings(SettingsPatch { video_subtitles: Some(String::new()), video_sponsorblock: Some(false), ..Default::default() }).unwrap();
+    let id = m.add(video(&dl, "22")).unwrap();
+    wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    let args = std::fs::read_to_string(tools.join("args.txt")).unwrap();
+    assert!(!args.contains("--write-subs") && !args.contains("--sponsorblock"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

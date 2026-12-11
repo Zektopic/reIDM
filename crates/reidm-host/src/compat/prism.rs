@@ -214,7 +214,7 @@ fn probe(svc: &dyn Service, m: &Value) -> Value {
         }
         formats.push(f);
     }
-    for (a, note) in [("mp3", "converted"), ("m4a", "as served"), ("opus", "as served")] {
+    for (a, note) in [("mp3", "converted"), ("m4a", "as served"), ("opus", "as served"), ("flac", "converted")] {
         formats.push(json!({ "id": format!("audio:{a}"), "label": format!("Audio · {}", a.to_ascii_uppercase()), "kind": "audio", "ext": a, "note": note }));
     }
     json!({ "ok": true, "title": info["title"].as_str().unwrap_or(""), "formats": formats })
@@ -247,7 +247,7 @@ fn chosen(id: &str) -> Option<Value> {
         return Some(media(BEST, None));
     }
     if let Some(a) = id.strip_prefix("audio:") {
-        return ["mp3", "m4a", "opus"].contains(&a).then(|| media("bestaudio/best", Some(a)));
+        return ["mp3", "m4a", "opus", "flac"].contains(&a).then(|| media("bestaudio/best", Some(a)));
     }
     let h: u64 = id.strip_prefix('h')?.parse().ok().filter(|h| (1..=10_000).contains(h))?;
     Some(media(&at_most(h), None))

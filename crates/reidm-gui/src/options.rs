@@ -209,6 +209,9 @@ pub struct OptionsForm {
     pub aria2_port: Option<u16>,
     pub aria2_web_pages: Option<bool>,
     pub click_n_load: Option<bool>,
+    pub video_subtitles: Option<String>,
+    pub video_auto_subtitles: Option<bool>,
+    pub video_sponsorblock: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -255,6 +258,9 @@ impl OptionsForm {
             aria2_port: s.aria2_port,
             aria2_web_pages: s.aria2_web_pages,
             click_n_load: s.click_n_load,
+            video_subtitles: s.video_subtitles.clone(),
+            video_auto_subtitles: s.video_auto_subtitles,
+            video_sponsorblock: s.video_sponsorblock,
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -342,6 +348,9 @@ impl OptionsForm {
         put("aria2_port", self.aria2_port.is_some() && self.aria2_port != base.aria2_port, self.aria2_port.into());
         put("aria2_web_pages", self.aria2_web_pages.is_some() && self.aria2_web_pages != base.aria2_web_pages, self.aria2_web_pages.into());
         put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
+        put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
+        put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
+        put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -350,16 +359,19 @@ impl OptionsForm {
 }
 
 /// What one row of the *Advanced* grid holds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AdvValue {
     Num(u64),
     Flag(bool),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     Num { min: u64, max: u64, default: u64 },
     Flag { default: bool },
+    /// A short line of text; `hint` shows while it is empty.
+    Text { default: &'static str, hint: &'static str },
 }
 
 /// One row of the *Advanced* grid: a name, its value, a unit and a reset to the default. A row
@@ -397,6 +409,7 @@ impl Advanced {
         match self.kind {
             Kind::Num { default, .. } => AdvValue::Num(default),
             Kind::Flag { default } => AdvValue::Flag(default),
+            Kind::Text { default, .. } => AdvValue::Text(default.to_string()),
         }
     }
 
@@ -409,6 +422,15 @@ fn num(v: AdvValue) -> u64 {
     match v {
         AdvValue::Num(n) => n,
         AdvValue::Flag(b) => b as u64,
+        AdvValue::Text(t) => t.trim().parse().unwrap_or(0),
+    }
+}
+
+fn text(v: AdvValue) -> String {
+    match v {
+        AdvValue::Text(t) => t,
+        AdvValue::Num(n) => n.to_string(),
+        AdvValue::Flag(b) => b.to_string(),
     }
 }
 
@@ -416,6 +438,7 @@ fn flag(v: AdvValue) -> bool {
     match v {
         AdvValue::Flag(b) => b,
         AdvValue::Num(n) => n != 0,
+        AdvValue::Text(t) => !t.trim().is_empty(),
     }
 }
 
@@ -524,6 +547,36 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Flag { default: true },
         get: |f| f.other_extensions.map(AdvValue::Flag),
         set: |f, v| f.other_extensions = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "video_subtitles",
+        label: "Save videos' subtitles in these languages",
+        unit: "",
+        hint: "Language codes, separated by commas: en, de, pt-BR. Saved beside the video. Empty for none.",
+        kind: Kind::Text { default: "", hint: "en, de" },
+        get: |f| f.video_subtitles.clone().map(AdvValue::Text),
+        set: |f, v| f.video_subtitles = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "video_auto_subtitles",
+        label: "… and automatic subtitles where there are none",
+        unit: "",
+        hint: "The site's own machine-made captions (YouTube's automatic subtitles), when a video has none in those languages.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_auto_subtitles.map(AdvValue::Flag),
+        set: |f, v| f.video_auto_subtitles = Some(flag(v)),
+        applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
+        key: "video_sponsorblock",
+        label: "Cut sponsor segments out of YouTube videos",
+        unit: "",
+        hint: "SponsorBlock's community-marked sponsor, self-promotion and interaction reminders are removed. Needs ffmpeg.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_sponsorblock.map(AdvValue::Flag),
+        set: |f, v| f.video_sponsorblock = Some(flag(v)),
         applies: always,
     },
     Advanced {
@@ -656,6 +709,7 @@ mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

@@ -43,15 +43,17 @@ enum Audio {
     M4a,
     Mp3,
     Opus,
+    Flac,
 }
 
 impl Audio {
-    const ALL: [Audio; 3] = [Audio::M4a, Audio::Mp3, Audio::Opus];
+    const ALL: [Audio; 4] = [Audio::M4a, Audio::Mp3, Audio::Opus, Audio::Flac];
     fn label(self) -> &'static str {
         match self {
             Audio::M4a => "M4A (AAC)",
             Audio::Mp3 => "MP3",
             Audio::Opus => "Opus",
+            Audio::Flac => "FLAC (lossless container)",
         }
     }
     fn code(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Audio {
             Audio::M4a => "m4a",
             Audio::Mp3 => "mp3",
             Audio::Opus => "opus",
+            Audio::Flac => "flac",
         }
     }
 }
