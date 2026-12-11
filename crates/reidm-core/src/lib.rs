@@ -31,14 +31,14 @@ pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
-pub use settings::{Performance, Profile, Proxy, ProxyKind, ProxyMode, Settings, SettingsPatch};
+pub use settings::{Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, Settings, SettingsPatch, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -122,6 +122,9 @@ pub struct AddOptions {
     /// is something for the browser to open, not for reIDM to save.
     #[serde(default)]
     pub refuse_html: bool,
+    /// Into this named queue (implies `later`); `None` or 1 is *Download Later*.
+    #[serde(default)]
+    pub queue: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,6 +261,9 @@ pub struct Item {
     /// Part of the scheduled queue (*Download Later*).
     #[serde(default)]
     pub scheduled: bool,
+    /// With `scheduled`: which named queue, when not *Download Later* (queue 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u32>,
     /// What a running download is busy with when its progress can't say it: a video download
     /// fetching yt-dlp, looking up the video, joining video and audio. Cleared when it stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +424,8 @@ struct Live {
     /// Stopped because the disk is too full to carry on, and why: it then waits for room
     /// instead of for the user.
     no_space: Arc<Mutex<Option<String>>>,
+    /// The limit its named queue's running downloads share, when it is in one.
+    queue_limiter: Option<Arc<Limiter>>,
 }
 
 impl Live {
@@ -430,6 +438,7 @@ impl Live {
             requeue: Arc::default(),
             removed: Arc::default(),
             no_space: Arc::default(),
+            queue_limiter: None,
         }
     }
 
@@ -494,6 +503,8 @@ struct Inner {
     torrent_up_bps: AtomicU64,
     /// How many connections each server allows, as learnt from its refusals.
     hosts: hosts::Hosts,
+    /// Each named queue's shared speed limit, by queue.
+    queue_limiters: Mutex<HashMap<u32, Arc<Limiter>>>,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -969,6 +980,7 @@ impl Manager {
             torrents: tokio::sync::OnceCell::new(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
+            queue_limiters: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -1097,6 +1109,7 @@ impl Manager {
         };
         self.0.limiter.set_rate(limit);
         self.torrent_limits();
+        self.queues_changed();
         // Raising the limit should let waiting downloads start now, not at the next completion.
         self.pump();
         self.save_settings().context("the new options apply now, but could not be saved for next time")
@@ -1379,6 +1392,9 @@ impl Manager {
     /// Put one prepared request into the list, or recognise it as one already there. The caller
     /// holds the list and the live set; `claimed` is every path the list's downloads use.
     fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> AddOutcome {
+        // Into a named queue means waiting for that queue, as *Download Later* does.
+        let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
+        let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
         let Prepared { mut req, key, dir, hint, probe, candidates } = p;
         let existing = db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id);
         if let Some(id) = existing {
@@ -1414,6 +1430,7 @@ impl Manager {
                 if opts.later {
                     it.status = Status::Paused;
                     it.scheduled = true;
+                    it.queue = queue;
                 }
                 return AddOutcome { id, outcome: Outcome::Existing };
             }
@@ -1454,6 +1471,7 @@ impl Manager {
             last_modified: None,
             speed_limit: None,
             scheduled: opts.later,
+            queue,
             note: None,
             torrent: None,
             extracted: None,
@@ -1573,10 +1591,35 @@ impl Manager {
             // first in the queue's order goes first.
             let mut waiting: Vec<(u64, &Item)> = db.items.values().filter(|it| it.status == Status::Queued && !live.contains_key(&it.id)).map(|it| (it.order, &**it)).collect();
             waiting.sort_unstable_by_key(|(order, it)| (*order, it.id));
-            for (_, it) in waiting.into_iter().take(free) {
-                let l = Live::new(it.downloaded, it.speed_limit, &self.0.rev);
+            // A named queue runs no more of its downloads at once than it allows.
+            let queues = self.0.settings.lock().unwrap().queues.clone();
+            let queue_of = |it: &Item| it.scheduled.then(|| it.queue.unwrap_or(DEFAULT_QUEUE));
+            let mut running: HashMap<u32, usize> = HashMap::new();
+            for id in live.keys() {
+                if let Some(q) = db.items.get(id).and_then(|it| queue_of(it)) {
+                    *running.entry(q).or_default() += 1;
+                }
+            }
+            let mut started = 0;
+            for (_, it) in waiting {
+                if started >= free {
+                    break;
+                }
+                let q = queue_of(it);
+                let def = q.and_then(|q| queues.iter().find(|d| d.id == q));
+                if let Some(d) = def.filter(|d| d.max_concurrent > 0) {
+                    if running.get(&d.id).copied().unwrap_or(0) >= d.max_concurrent {
+                        continue;
+                    }
+                }
+                let mut l = Live::new(it.downloaded, it.speed_limit, &self.0.rev);
+                if let Some(d) = def {
+                    *running.entry(d.id).or_default() += 1;
+                    l.queue_limiter = Some(self.queue_limiter(d.id, d.speed_limit));
+                }
                 live.insert(it.id, l.clone());
                 to_start.push((it.id, l));
+                started += 1;
             }
         }
         for (id, live) in to_start {
@@ -1792,9 +1835,108 @@ impl Manager {
                 bail!("that download is already complete");
             }
             it.scheduled = scheduled;
+            // In or out of *Download Later*: either way, no named queue.
+            it.queue = None;
         }
         self.save();
         Ok(())
+    }
+
+    /// After the named queues changed: a new speed limit applies to what is running now, and a
+    /// deleted queue's downloads go to *Download Later* rather than into no queue at all.
+    fn queues_changed(&self) {
+        let queues = self.settings().queues;
+        {
+            let mut m = self.0.queue_limiters.lock().unwrap();
+            m.retain(|id, _| queues.iter().any(|q| q.id == *id));
+            for q in &queues {
+                if let Some(l) = m.get(&q.id) {
+                    l.set_rate(q.speed_limit);
+                }
+            }
+        }
+        let moved = {
+            let mut db = self.0.db.lock().unwrap();
+            let gone: Vec<u64> = db.items.values().filter(|it| it.queue.is_some_and(|q| !queues.iter().any(|d| d.id == q))).map(|it| it.id).collect();
+            for id in &gone {
+                if let Some(it) = db.items.get_mut(id) {
+                    it.queue = None;
+                }
+            }
+            gone.len()
+        };
+        if moved > 0 {
+            tracing::info!("{moved} download(s) moved to Download Later: their queue was deleted");
+            self.save();
+        }
+    }
+
+    /// The shared limiter of named queue `id`, at `rate` (bytes per second; 0 for none).
+    fn queue_limiter(&self, id: u32, rate: u64) -> Arc<Limiter> {
+        let mut m = self.0.queue_limiters.lock().unwrap();
+        let l = m.entry(id).or_insert_with(|| Arc::new(Limiter::new(rate))).clone();
+        if l.rate() != rate {
+            l.set_rate(rate);
+        }
+        l
+    }
+
+    /// Move a download into queue `queue` (1 is *Download Later*), or out of every queue.
+    pub fn set_queue(&self, id: u64, queue: Option<u32>) -> Result<()> {
+        if let Some(q) = queue.filter(|q| *q != DEFAULT_QUEUE) {
+            if !self.settings().queues.iter().any(|d| d.id == q) {
+                bail!("there is no queue {q}");
+            }
+        }
+        self.set_scheduled(id, queue.is_some())?;
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.queue = queue.filter(|q| *q != DEFAULT_QUEUE);
+        }
+        self.save();
+        Ok(())
+    }
+
+    fn in_queue(it: &Item, queue: u32) -> bool {
+        it.scheduled && it.queue.unwrap_or(DEFAULT_QUEUE) == queue
+    }
+
+    /// Start every stopped download in queue `queue`. Returns how many were started.
+    pub fn start_queue_id(&self, queue: u32) -> usize {
+        let n = {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let ids: Vec<u64> = db.items.values().filter(|it| Self::in_queue(it, queue) && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
+            for id in &ids {
+                if let Some(it) = db.items.get_mut(id) {
+                    it.status = Status::Queued;
+                    it.waiting_for_space = false;
+                }
+            }
+            ids.len()
+        };
+        self.save();
+        self.pump();
+        n
+    }
+
+    /// Stop every download in queue `queue`. Returns how many were running.
+    pub fn stop_queue_id(&self, queue: u32) -> usize {
+        let running: Vec<u64> = {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, queue) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
+            for id in queued {
+                if let Some(it) = db.items.get_mut(&id) {
+                    it.status = Status::Paused;
+                }
+            }
+            running
+        };
+        for id in &running {
+            self.pause(*id);
+        }
+        self.save();
+        running.len()
     }
 
     /// Start every stopped download in the scheduled queue (*Start queue*). They still go
@@ -1805,7 +1947,7 @@ impl Manager {
             let live = self.0.live.lock().unwrap();
             // Found first, then taken for changing one by one: taking every item would count
             // all of them as changed.
-            let ids: Vec<u64> = db.items.values().filter(|it| it.scheduled && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
+            let ids: Vec<u64> = db.items.values().filter(|it| Self::in_queue(it, DEFAULT_QUEUE) && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
             for id in &ids {
                 if let Some(it) = db.items.get_mut(id) {
                     it.status = Status::Queued;
@@ -1824,7 +1966,7 @@ impl Manager {
         let running: Vec<u64> = {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
-            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| i.scheduled && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
+            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, DEFAULT_QUEUE) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
             for id in queued {
                 if let Some(it) = db.items.get_mut(&id) {
                     it.status = Status::Paused;
@@ -1849,17 +1991,21 @@ impl Manager {
             loop {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let now = chrono::Local::now().naive_local();
-                let sched = me.settings().schedule;
-                match sched.due(prev, now) {
-                    Some(schedule::Action::Start) => {
-                        let n = me.start_queue();
-                        tracing::info!("scheduler: started the queue ({n} download(s))");
+                let s = me.settings();
+                // *Download Later*'s schedule, then each named queue's.
+                let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
+                for (id, name, sched) in schedules {
+                    match sched.due(prev, now) {
+                        Some(schedule::Action::Start) => {
+                            let n = me.start_queue_id(id);
+                            tracing::info!("scheduler: started {name} ({n} download(s))");
+                        }
+                        Some(schedule::Action::Stop) => {
+                            let n = me.stop_queue_id(id);
+                            tracing::info!("scheduler: stopped {name} ({n} running)");
+                        }
+                        None => {}
                     }
-                    Some(schedule::Action::Stop) => {
-                        let n = me.stop_queue();
-                        tracing::info!("scheduler: stopped the queue ({n} running)");
-                    }
-                    None => {}
                 }
                 prev = scheduler_mark(prev, now);
             }
@@ -2043,6 +2189,7 @@ impl Manager {
                         it.finished_at = Some(now_secs());
                         // A finished download leaves the scheduled queue.
                         it.scheduled = false;
+                        it.queue = None;
                         it.replace = false;
                     }
                     let no_space = live.no_space.lock().unwrap().take();
@@ -2706,6 +2853,9 @@ impl Manager {
             let want = chunk.len() as u64;
             // Pace first, then claim: the claim should cover a write, not a wait.
             ctx.live.limiter.take(want, cancel.cancelled()).await;
+            if let Some(q) = &ctx.live.queue_limiter {
+                q.take(want, cancel.cancelled()).await;
+            }
             self.0.limiter.take(want, cancel.cancelled()).await;
             // How much of this chunk is still ours: another connection may have taken the far
             // end of the range since the request went out. What is taken is claimed until it

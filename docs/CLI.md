@@ -20,7 +20,7 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
-| [`queue`](#queue) | yes | start or stop the scheduled queue |
+| [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
 | [`extension`](#extension) | no | print the browser extension's folder |
@@ -98,7 +98,7 @@ reidm add URL... [--referer URL] [-o NAME] [--later] [--video [FORMAT]] [--check
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them.
+them, and `--queue NAME` puts them in one of [your queues](#queue).
 
 `--video` says the addresses are pages with a video — YouTube, and the
 [many other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
@@ -268,14 +268,33 @@ A limit for a single download is set in its Properties window, or with
 ### `queue`
 
 ```text
-reidm queue start
-reidm queue stop
+reidm queue                                    # list the queues
+reidm queue start [QUEUE]                      # Download Later when no queue is named
+reidm queue stop [QUEUE]
+reidm queue new NAME [--start HH:MM] [--stop HH:MM] [--days DAYS] [--limit KIB_S] [--at-once N]
+reidm queue set QUEUE [the same options]
+reidm queue delete QUEUE                       # its downloads move to Download Later
+reidm queue move DOWNLOAD QUEUE                # QUEUE `none` takes it out of every queue
 ```
 
-Starts or stops every download in the scheduled queue (those added with `--later` or moved there
-in the window), and prints how many — `1 download(s) started`. No more than *downloads at the same time* run at once; the
-rest wait their turn. The times and days the queue starts by itself are set in the window's
-*Scheduler*, or through [`/api/settings`](API.md#settings).
+`QUEUE` is a queue's name (any case) or its number, as `reidm queue` lists them; *Download Later*
+is number 1 and is always there.
+
+```text
+$ reidm queue new Night --start 01:00 --stop 07:00 --days weekdays --limit 2048 --at-once 2
+made Night (queue 2)
+$ reidm add --queue night https://example.com/big.iso
+1 queued, 0 resumed, 0 already complete, 0 failed
+$ reidm queue
+  1  Download Later  (0 download(s), 0 running) — no schedule
+  2  Night  (1 download(s), 0 running) — starts 01:00, stops 07:00, Mon,Tue,Wed,Thu,Fri; 2048 KiB/s, 2 at once
+```
+
+`start` and `stop` act on every download in that queue and print how many — `1 download(s)
+started`. No more than *downloads at the same time* run at once, nor more than a queue's
+`--at-once`; the rest wait their turn. `--days` takes `mon,tue,…`, `weekdays`, `weekend` or `all`;
+`--start off` / `--stop off` remove a time. *Download Later*'s own schedule is set in the window's
+*Queues and schedules…*, or through [`/api/settings`](API.md#settings).
 
 ### `when-done`
 

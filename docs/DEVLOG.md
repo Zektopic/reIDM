@@ -9,6 +9,45 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-11 — Named queues, each with a schedule and a speed limit (0.16.0)
+
+**Context.** Prism and Mister both have several queues, each started and stopped by its own
+schedule, with its own speed limit; reIDM had one, *Download Later*.
+
+**Decision.** *Download Later* stays as it was — `Item.scheduled`, `settings.schedule`, the old
+`/api/queue/start|stop` — and is queue 1. A named queue adds `Item.queue: Some(n)` and a
+`QueueDef` in `settings.queues` (schedule, `speed_limit`, `max_concurrent`). Keeping queue 1 as
+the old fields means old lists, settings, extensions and scripts mean the same thing, with nothing
+to migrate. The queues are edited as one list in the settings, so the window saves them in one
+call and a queue left out is deleted. A deleted queue's downloads go to *Download Later* rather
+than out of every queue: "nothing is lost" here means they still wait to be started, not that
+they start. The speed limit is one token bucket per queue, shared by its running downloads and
+taken after the download's own and before the global one, so the lowest wins. `max_concurrent`
+is enforced in `pump()`, under the lock that reserves slots. The window's *Scheduler* became
+*Queues and schedules…*, one form per queue; menus and the Add dialog show queue choices only
+once a queue exists, so the window is unchanged for people who never make one.
+
+**Alternatives.** A queue per download as an id with no "scheduled" flag (cleaner, but every
+list, extension and script that reads `scheduled` would change meaning). Limits per queue as
+an even share of the global limit (Mister's model): simpler, but people asked for a queue's own
+limit. A separate `queues.json` (it would need its own saving and validation; settings already
+have both).
+
+**Evidence.** Engine: a queue with a 256 KiB/s limit and one at a time ran its two downloads
+one after the other in ≥ 2.3 s, left *Download Later* alone, and on being deleted handed its
+download to *Download Later*; bad queues (number 1, names that differ only in case, *Download
+later*, a 25:00 start) are refused. Service: made, listed, added into (one and a batch), moved,
+started and stopped by number (404 for a missing one), deleted. MCP: `queue` by name, and a
+missing queue answers with the queue names. GUI view: each named queue's view and count, and
+*Download Later* leaving named ones out. Also fixed two tests that failed now and then on CI: the
+test server held a connection slot for 50 ms after a response was sent in full, so the probe
+counted against `max_conns` (8 of 12 runs failed on one CPU, 0 of 20 after); and the torrent
+restart test read the list before the finished path was saved (flush, as PR #12 does).
+
+**Follow-ups.** Dragging downloads between queues in the sidebar; a queue's own folder.
+
+---
+
 ## 2026-12-11 — Remote control from the local network; reIDM in Docker (0.15.0)
 
 **Context.** Mister Download Manager can be run on a server and controlled from a phone. reIDM's

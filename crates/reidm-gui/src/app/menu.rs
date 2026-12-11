@@ -118,7 +118,7 @@ impl App {
                             self.queue_now(false);
                             ui.close();
                         }
-                        if ui.button("Scheduler…").clicked() {
+                        if ui.button("Queues and schedules…").clicked() {
                             self.open_scheduler();
                             ui.close();
                         }

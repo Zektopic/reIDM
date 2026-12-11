@@ -511,27 +511,70 @@ impl App {
     }
 
     pub(super) fn open_scheduler(&mut self) {
-        let Some(s) = self.known_settings().map(|s| s.schedule) else {
+        let Some(s) = self.known_settings() else {
             return self.toast("The scheduler's settings haven't loaded yet: is the download service running?");
         };
-        let mut days = [false; 7];
-        for d in &s.days {
-            if let Some(slot) = days.get_mut(*d as usize) {
-                *slot = true;
+        let d = &s.schedule;
+        let mut forms = vec![QueueForm::new(1, "Download Later", d.enabled, d.start.as_deref(), d.stop.as_deref(), &d.days)];
+        for q in &s.queues {
+            let mut f = QueueForm::new(q.id, &q.name, q.schedule.enabled, q.schedule.start.as_deref(), q.schedule.stop.as_deref(), &q.schedule.days);
+            f.limit_on = q.speed_limit > 0;
+            if q.speed_limit > 0 {
+                f.limit_kb = (q.speed_limit / 1024).max(1) as u32;
             }
+            f.at_once = q.max_concurrent;
+            forms.push(f);
         }
-        if s.days.is_empty() {
-            days = [true; 7];
-        }
-        self.sched = SchedEdit {
-            open: true,
-            enabled: s.enabled,
-            start: s.start.clone().unwrap_or_else(|| "02:00".into()),
-            use_stop: s.stop.is_some(),
-            stop: s.stop.clone().unwrap_or_else(|| "07:00".into()),
-            days,
-            error: None,
+        // The queue on show in the list, if it is a named one.
+        let sel = match self.view {
+            View::Named(q) => forms.iter().position(|f| f.id == q).unwrap_or(0),
+            _ => 0,
         };
+        self.sched = SchedEdit { open: true, forms, sel, error: None };
+    }
+
+    /// The named queues, by number and name, for menus and the sidebar.
+    pub(super) fn named_queues(&self) -> Vec<(u32, String)> {
+        self.snap.service.settings.as_ref().map(|s| s.queues.iter().map(|q| (q.id, q.name.clone())).collect()).unwrap_or_default()
+    }
+
+    /// Move the selected unfinished downloads into queue `queue` (1 is Download Later).
+    pub(super) fn move_to_queue(&mut self, queue: u32, name: String) {
+        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.status != Status::Done).map(|i| i.id).collect();
+        if ids.is_empty() {
+            return self.toast("Select a download that hasn't finished");
+        }
+        self.cmd.run(move |c| {
+            let mut moved = 0;
+            let mut err = None;
+            for id in &ids {
+                match c.post(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": queue })) {
+                    Ok(_) => moved += 1,
+                    Err(e) => err = Some(e),
+                }
+            }
+            reply(move |app: &mut App| match err {
+                Some(e) if moved == 0 => app.toast(format!("Could not move to {name}: {e}")),
+                _ => app.toast(format!("{moved} moved to {name}")),
+            })
+        });
+    }
+
+    /// Start or stop one queue now.
+    pub(super) fn queue_id_now(&mut self, queue: u32, name: String, start: bool) {
+        if queue == 1 {
+            return self.queue_now(start);
+        }
+        self.cmd.run(move |c| {
+            let r = c.post(&format!("/api/queues/{queue}/{}", if start { "start" } else { "stop" }), serde_json::json!({}));
+            let r = r.map(|t| serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["count"].as_u64()).unwrap_or(0));
+            reply(move |app: &mut App| match r {
+                Ok(0) if start => app.toast(format!("Nothing in {name} is waiting to start")),
+                Ok(0) => app.toast(format!("Nothing in {name} is running")),
+                Ok(n) => app.toast(format!("{} {name}: {n} download(s)", if start { "Started" } else { "Stopped" })),
+                Err(e) => app.toast(format!("Could not {} {name}: {e} (save a new queue first)", if start { "start" } else { "stop" })),
+            })
+        });
     }
 
     pub(super) fn open_limiter(&mut self) {

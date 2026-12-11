@@ -184,7 +184,8 @@ files. `404` if there is no such download.
 ```
 
 Only `url` is required. `filename` overrides the server's name; `dir` the download folder;
-`later: true` puts it in the scheduled queue without starting it.
+`later: true` puts it in the scheduled queue without starting it, and `"queue": 2` in
+[queue 2](#get-apiqueues) (`400` when there is no such queue).
 
 `"checksum": { "algo": "sha256", "value": "9f86d0…" }` (`md5`, `sha1`, `sha256` or `sha512`; hex,
 any case) is checked once the file is in place. A file that differs is **kept** and the download
@@ -224,7 +225,8 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 }
 ```
 
-`filename` is honoured only when the batch holds a single address.
+`filename` is honoured only when the batch holds a single address; `queue` works as for one
+address.
 
 ```json
 {
@@ -362,12 +364,39 @@ top of the global limit — the lower one wins. `204`.
 
 #### `POST /api/queue/start` · `POST /api/queue/stop`
 
-Start every stopped download in the scheduled queue, or stop every one that runs. Downloads
-still start only as slots free up (*downloads at the same time*).
+Start every stopped download in the scheduled queue (*Download Later*), or stop every one that
+runs. Downloads still start only as slots free up (*downloads at the same time*).
 
 ```json
 { "count": 3 }
 ```
+
+#### `GET /api/queues`
+
+Every queue: *Download Later* first (number 1; its schedule is the `schedule` setting), then each
+named queue, with how many unfinished downloads it holds and how many of those run.
+
+```json
+[
+  { "id": 1, "name": "Download Later", "schedule": { "enabled": false, "start": null, "stop": null, "days": [] }, "speed_limit": 0, "max_concurrent": 0, "downloads": 0, "running": 0 },
+  { "id": 2, "name": "Night", "schedule": { "enabled": true, "start": "01:00", "stop": "07:00", "days": [0, 1, 2, 3, 4] }, "speed_limit": 2097152, "max_concurrent": 2, "downloads": 4, "running": 0 }
+]
+```
+
+Named queues are made, changed and deleted with the `queues` [setting](#settings), all at once.
+
+#### `POST /api/queues/{id}/start` · `POST /api/queues/{id}/stop`
+
+As above, for one queue. `404` for a queue that isn't there.
+
+#### `POST /api/downloads/{id}/queue`
+
+```json
+{ "queue": 2 }
+```
+
+Move a download into queue 2 (`1`: *Download Later*; `null`: out of every queue). `400` for a
+finished download or a queue that isn't there; `204` when done.
 
 ## Settings
 
@@ -439,6 +468,7 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |

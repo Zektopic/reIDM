@@ -9,6 +9,9 @@ impl App {
         }
         let mut open = true;
         let mut submit: Option<bool> = None; // Some(later)
+        // With named queues, Download later offers each of them.
+        let named = self.named_queues();
+        let mut into: Option<u32> = None;
         window("Add a download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(540.0);
             label(ui, p, "Addresses — one per line, so you can paste a whole batch");
@@ -60,8 +63,24 @@ impl App {
                 if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { "Start all" } else { "Start download" }).strong())).clicked() {
                     submit = Some(false);
                 }
-                if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new("Download later")).on_hover_text("Add to the scheduled queue without starting").clicked() {
-                    submit = Some(true);
+                if named.is_empty() {
+                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new("Download later")).on_hover_text("Add to the scheduled queue without starting").clicked() {
+                        submit = Some(true);
+                    }
+                } else {
+                    ui.menu_button("Download later ▾", |ui| {
+                        if ui.button("Download Later").clicked() {
+                            submit = Some(true);
+                            ui.close();
+                        }
+                        for (q, name) in &named {
+                            if ui.button(name).clicked() {
+                                submit = Some(true);
+                                into = Some(*q);
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 if ui.add_sized(Vec2::new(80.0, 28.0), egui::Button::new("Cancel")).clicked() {
                     self.add.open = false;
@@ -79,7 +98,7 @@ impl App {
                     Ok(c) => c.map(|c| c.json()),
                     Err(e) => return self.toast(format!("The expected checksum: {e}")),
                 };
-                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later });
+                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into });
                 if let Some(c) = checksum {
                     body["checksum"] = c;
                 }
@@ -92,7 +111,7 @@ impl App {
                     })
                 });
             } else {
-                self.queue_urls(urls, later);
+                self.queue_batch(serde_json::json!({ "urls": urls, "later": later, "queue": into }), later);
                 self.add = AddState::default();
             }
         }
