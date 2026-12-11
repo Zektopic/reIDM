@@ -363,6 +363,11 @@ async fn a_servers_connection_limit_is_learnt_and_the_next_download_keeps_to_it(
     let learnt = m.host_limits();
     assert_eq!(learnt.len(), 1);
     assert!(learnt[0].1.connections <= 2, "{learnt:?}");
+    // A range split away from a connection leaves the server still sending what that request
+    // asked for, for a moment after the download is done: the second download starts once the
+    // server has nothing in flight, so only its own connections count against the limit.
+    wait_until("the server is idle", || srv.cfg.active.load(Ordering::SeqCst) == 0);
+    let refused = srv.cfg.refused.load(Ordering::SeqCst);
 
     let id = m.add(Request { url: srv.url("/second.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
     wait_until("second download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
