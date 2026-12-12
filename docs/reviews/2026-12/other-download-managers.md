@@ -34,7 +34,7 @@ Nothing was run on the host from these repositories: no `npm install`, no build,
 | FTP / FTPS | — | ✔ | ✔ | — |
 | Browser capture before the save dialog | ✔ | ✔ | ✔ | — (explicit actions only) |
 | Firefox extension | ✔ | ✔ | ✔ (AMO) | ◐ |
-| Extension in a store | — | ✔ Chrome | ✔ Chrome + Firefox | — |
+| Extension in a store | — (0.24: packages, listing and privacy answers ready; needs the project's accounts) | ✔ Chrome | ✔ Chrome + Firefox | — |
 | YouTube and other sites through yt-dlp | ✔ | ✔ | ✔ | ◐ (own SABR client) |
 | HLS from any site, joined | ✔ (yt-dlp) | ✔ | ✔ | ✔ (FFmpeg) |
 | Subtitles, SponsorBlock, chapters | — | ✔ | ◐ (subtitles) | — |
@@ -119,6 +119,7 @@ Details worth knowing, met while making reIDM answer them:
 | 9 | ✔ 0.23 — **Interface languages**: Prism's set (13) less Arabic, plus Russian; the window's core translated | Prism, MDM | Reach | large, ongoing |
 | — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
+| — | ◐ 0.24 — **Phone, stores, Windows 7**: the phone page installs to the home screen; store listing and privacy material; an experimental Windows 7 build | MDM | Asked for: "all the features"; a native Android app, store submissions and Windows 7 testing are outside this repository | small |
 | — | ✔ 0.22 — **FTP over several connections** | MDM | Asked for: "all the features" | small |
 | — | ✔ 0.21 — **Statistics, data quota, metered-connection wait, per-site browser cookies** | Prism, MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.20 — **Mini window, speed graph, columns, sidebar sections, accent colours, sounds** | Prism, MDM | Asked for: "all the features" | medium |

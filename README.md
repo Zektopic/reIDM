@@ -121,6 +121,7 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [User guide](docs/USER_GUIDE.md) | Every window, dialog and setting, the queue and scheduler, refreshing links, shortcuts |
 | [Browser integration](docs/BROWSER_INTEGRATION.md) | Installing the extension, how takeover works, capture rules, media and the resource grabber |
 | [Command line](docs/CLI.md) | Every `reidm` command and option |
+| [Browser stores](docs/STORES.md), [Privacy](docs/PRIVACY.md) | publishing the extension; what reIDM sends where |
 | [Server and remote control](docs/SERVER.md) | reIDM without a window, in Docker, and from a phone |
 | [AI agents (MCP)](docs/AI_AGENTS.md) | `reidm mcp` for Claude, Cursor, VS Code and other agents |
 | [HTTP API](docs/API.md) | The local JSON API, for scripts and other front-ends |

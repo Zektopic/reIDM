@@ -9,6 +9,39 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — Phone home screen, store material, Windows 7 build (0.24.0)
+
+**Context.** Three items from the "all the features" list can't be finished inside this
+repository: Mister's Android app (a separate product), listings in the browser stores (they need
+the project's developer accounts), and Mister's Windows 7 build (Rust's standard target requires
+Windows 10).
+
+**Decision.** Do the part that is reIDM's. **Android:** reIDM's phone experience is its
+remote-control page (0.15), so it gained a web-app manifest, icon and theme colour — *Add to Home
+screen* gives an app-like launcher — rather than a second, native app to keep in step. The manifest
+and icon are served before sign-in (they say nothing private) but still only to the local network.
+**Stores:** the packages already come from every release; `docs/STORES.md` has the listing text,
+the justification of each permission, the privacy answers and each store's steps, and names the two
+places a store-assigned extension ID must be added (the store ID differs from the unpacked `key`);
+`docs/PRIVACY.md` is the policy the stores ask for, checked against what reIDM actually contacts
+(the update check is once when the window opens, with no switch — said so). **Windows 7:** an
+experimental workflow builds the tier-3 `x86_64-win7-windows-msvc` target with nightly and
+`-Zbuild-std`, the window separately so the service's result stands either way; not in releases.
+
+**Alternatives.** A Kotlin Android client (another codebase for what the page already does); a
+signed `.xpi` hosted on GitHub instead of AMO (possible later, needs AMO's API keys either way);
+keeping Windows 7 on an old Rust (would pin every dependency to 2023).
+
+**Evidence.** Service test: the sign-in page links the manifest; the manifest (standalone, start
+`/`, icon) and the PNG icon are served signed out. The Windows 7 workflow on GitHub's runner:
+`reidm.exe` (service and CLI, 15 MB) builds, after two fixes — PowerShell split
+`-Zbuild-std=std,panic_abort` at its comma (the steps run in bash), and the `windows` crates' import
+library is only found for the standard target names (`--cfg windows_raw_dylib`). The window
+doesn't: `glutin` fails to compile for the target, so on Windows 7 reIDM is its service with the web
+view or the phone page. Nothing was run on Windows 7 itself.
+
+---
+
 ## 2026-12-12 — The window in 13 languages (0.23.0)
 
 **Context.** Prism's window comes in 13 languages, Mister's in 87; reIDM's only in English.

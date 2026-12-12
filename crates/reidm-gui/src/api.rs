@@ -938,7 +938,8 @@ mod tests {
         let c = client(service("x"), std::path::Path::new("/nonexistent/api-token"));
         let t = Instant::now();
         let e = c.get("/x").unwrap_err();
-        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        // Not a request's timeout (seconds). 50 ms was once too little for a busy CI machine.
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         assert!(e.contains("not running"), "{e}");
     }
 

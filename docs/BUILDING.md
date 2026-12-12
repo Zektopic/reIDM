@@ -164,6 +164,27 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 Release builds for Windows are made with MSVC on Windows (below).
 
+
+## Windows 7 and 8 (experimental)
+
+Rust's standard target needs Windows 10; Windows 7 and 8 are reached through the tier-3 target
+`x86_64-win7-windows-msvc`, with nightly Rust and a rebuilt standard library — on Windows, with
+the MSVC build tools:
+
+```sh
+rustup toolchain install nightly --profile minimal -c rust-src
+cargo +nightly build --release -p reidm -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+```
+
+`RUSTFLAGS="--cfg windows_raw_dylib"` is needed too: the `windows` crates ship import libraries only
+for the standard target names. `.github/workflows/win7.yml` does this on GitHub's Windows runners
+(run it from the Actions tab) and keeps the programs as an artifact. **What builds:** the service
+and command line (`reidm.exe`) — on Windows 7, use them with the web view (`reidm ui`) or the
+phone page. **What doesn't yet:** the window — `glutin`, its OpenGL layer, doesn't compile for the
+target. It is not part of a release: nobody tests the result on
+Windows 7, which also lacks the TLS versions and root certificates many sites now need — a
+Windows 7 machine should have its updates through 2020 at least.
+
 ## Packaging
 
 Each installer is built by one command; [PACKAGING.md](PACKAGING.md) covers what's inside them
