@@ -546,9 +546,13 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
 ## FTP
 
 `ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
-from the browser, the command line or an aria2 program. They go over one connection (FTP servers
-rarely allow more), and a broken transfer resumes where it stopped. reIDM notes the file's size
-and date on the server, and refuses to continue onto a file that has changed since.
+from the browser, the command line or an aria2 program. A file of 1 MiB or more goes over several
+connections, as many as for web downloads (Options › Connections), each a session of its own
+fetching one part; a part whose connection breaks is fetched again by another in the same run. A
+server that lets in fewer sessions gets every part through the ones it allows, and reIDM remembers
+its limit for next time; a server that can't restart a transfer part way gets one connection. A
+broken download resumes where it stopped. reIDM notes the file's size and date on the server, and
+refuses to continue onto a file that has changed since.
 
 To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
 (they are kept with the download, as part of its address). Without them reIDM signs in as

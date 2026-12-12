@@ -9,6 +9,36 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — FTP over several connections (0.22.0)
+
+**Context.** Mister Download Manager splits FTP downloads; reIDM's FTP (0.13) used one connection.
+
+**Decision.** For a file of 1 MiB or more on a server that answers `REST 0` with 350, the unfinished
+part is cut into as many ranges as web downloads get (or the server's learnt limit), and each range
+is fetched by a session of its own: `REST` at the range's start, `RETR`, and reading only to the
+range's end — the server sends on to the end of the file, so the session is closed after its range
+and a new one opened for the next. Writes are positional into one part file (the same `write_at` the
+web path uses); ranges are recorded at checkpoints only after `fsync`, as everywhere. Sessions the
+server refuses leave their ranges to the others, and the number it let in is learnt like a web
+server's limit. A range whose connection breaks goes back on the list and the next free session
+takes it from where it stopped, in the same run. **Asking about REST:** the library only *stores*
+a restart offset and sends `REST` with the next `RETR` (and never `REST 0`), so `resume_transfer`
+never fails — the single-connection path's "can the server resume?" check had never asked anything.
+Both paths now ask with a raw `REST 0`.
+
+**Alternatives.** `ABOR` to reuse a session after its range (servers answer it inconsistently, and a
+lost reply leaves the control connection out of step). Several ranges per session by reading on
+past the range's end (wastes bandwidth on bytes another session fetches).
+
+**Evidence.** Against the test's own FTP server: a 3 MiB file over four sessions, `REST` at each
+quarter, byte-for-byte; a server letting in two sessions — every range fetched through those two,
+the limit learnt (2), and the next download refused nothing; a range cut off at 200 kB taken up
+again in the same run from where it stopped; a server without `REST` given one plain transfer. 10
+runs, and 8 on one CPU, all passed. The two-session test first found each worker holding its old
+session while opening the next, so both waited on the server's limit (fixed: closed first).
+
+---
+
 ## 2026-12-12 — Statistics, data quota, metered connections, per-site cookies (0.21.0)
 
 **Context.** Mister counts what was downloaded, can pause on metered connections and stop at a data
