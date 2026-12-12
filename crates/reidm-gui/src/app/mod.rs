@@ -16,6 +16,7 @@ mod debrid;
 mod feeds;
 mod galleries;
 mod look;
+mod stats;
 mod grabber;
 mod intake;
 mod integration;
@@ -169,6 +170,7 @@ pub struct App {
     feeds: feeds::FeedsWindow,
     gallery: galleries::GalleryWindow,
     debrid: debrid::DebridWindow,
+    stats: stats::StatsWindow,
     show_columns: bool,
     show_look: bool,
     /// Each running download's speed, a sample a second, for its graph in Properties.
@@ -259,6 +261,7 @@ impl App {
             feeds: Default::default(),
             gallery: Default::default(),
             debrid: Default::default(),
+            stats: Default::default(),
             show_columns: false,
             show_look: false,
             speed_hist: HashMap::new(),
@@ -467,7 +470,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
 
         // Panel order matters: outermost first, central panel last.
-        if !self.snap.service.warnings.is_empty() {
+        if !self.snap.service.warnings.is_empty() || self.snap.service.hold.is_some() {
             self.warnings_banner(ui, &p);
         }
         if self.update.as_ref().is_some_and(|u| !u.version.is_empty() && !u.dismissed) {
@@ -498,6 +501,7 @@ impl eframe::App for App {
         self.feeds_window(&ctx, &p);
         self.gallery_window(&ctx, &p);
         self.debrid_window(&ctx, &p);
+        self.stats_window(&ctx, &p);
         self.columns_window(&ctx, &p);
         self.look_window(&ctx, &p);
         self.mini_window(&ctx, &p);

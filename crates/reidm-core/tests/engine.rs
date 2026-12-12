@@ -652,6 +652,53 @@ async fn queues_that_clash_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_used_up_data_quota_holds_downloads_until_it_is_raised() {
+    let data = body(3 << 20, 41);
+    // One connection at 256 KiB/s: twelve seconds, so the quota holds it part way.
+    let srv = serve(Cfg { throttle: Some(256 << 10), ..Default::default() });
+    srv.cfg.files.lock().unwrap().insert("/big.bin".into(), data.clone());
+    let (m, dl, _dir) = manager("quota", 1);
+    m.spawn_scheduler();
+    m.update_settings(SettingsPatch { data_quota_mib: Some(1), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: srv.url("/big.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("the quota holds it", || m.hold().is_some_and(|w| w.contains("data quota")));
+    wait_until("it waits", || state(&m, id) == Status::Queued);
+    let got = m.get(id).unwrap().downloaded;
+    assert!(((1 << 20)..(3 << 20)).contains(&got), "held part way: {got}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&m, id), Status::Queued, "nothing starts while held");
+    let other = m.add(Request { url: srv.url("/big.bin?again"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(state(&m, other), Status::Queued, "a new download waits too");
+    m.remove(other, true);
+
+    // A larger quota lets it carry on from where it was.
+    m.update_settings(SettingsPatch { data_quota_mib: Some(0), ..Default::default() }).unwrap();
+    wait_until("it finishes", || state(&m, id) == Status::Done);
+    assert!(m.hold().is_none());
+    assert_eq!(std::fs::read(dl.join("big.bin")).unwrap(), data);
+    let st = m.statistics();
+    let today = st.days.values().last().copied().unwrap_or_default();
+    assert_eq!(today.files, 1);
+    assert!(today.bytes >= 3 << 20, "every byte counted: {}", today.bytes);
+    assert_eq!(st.top_hosts(1)[0].0, "127.0.0.1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_cookies_go_only_to_the_sites_allowed() {
+    let (m, dl, _dir) = manager("cookies", 1);
+    let policy = reidm_core::CookiePolicy { mode: reidm_core::CookieMode::Only, sites: vec!["example.com".into()] };
+    m.update_settings(SettingsPatch { browser_cookies: Some(policy), ..Default::default() }).unwrap();
+    let later = AddOptions { later: true, ..Default::default() };
+    let a = m.add_with(Request { url: "https://dl.example.com/a.zip".into(), cookie: Some("s=1".into()), dir: Some(dl.clone()), ..Default::default() }, later).unwrap().id;
+    let b = m.add_with(Request { url: "https://other.org/b.zip".into(), cookie: Some("s=2".into()), dir: Some(dl.clone()), ..Default::default() }, later).unwrap().id;
+    assert_eq!(m.get(a).unwrap().request.cookie.as_deref(), Some("s=1"), "a subdomain of a listed site");
+    assert_eq!(m.get(b).unwrap().request.cookie, None, "not listed: dropped before anything is asked");
+    let out = m.add_many_with(vec![Request { url: "https://other.org/c.zip".into(), cookie: Some("s=3".into()), dir: Some(dl), ..Default::default() }], later);
+    assert_eq!(m.get(out[0].1.as_ref().unwrap().id).unwrap().request.cookie, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn invalid_schedules_are_refused() {
     let (m, _, _dir) = manager("sched", 1);
     let bad = reidm_core::schedule::Schedule { enabled: true, start: Some("26:00".into()), ..Default::default() };

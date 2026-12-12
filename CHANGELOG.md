@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.21.0
+
+### Added
+
+* **Statistics** (Tasks › Statistics…, `reidm stats`, `GET /api/stats`): what was downloaded today,
+  this month and in all, a bar a day for the last 30 days, and the sites most downloaded from.
+  Counted as bytes arrive, for every kind of download.
+* **A data quota** (Options › Advanced, `reidm quota 5G [--per month]`): once that much was
+  downloaded today or this month, downloads wait, and carry on by themselves the next day or month,
+  or when the quota is raised.
+* **Wait while the connection is metered** (Options › Advanced, `reidm metered on`): on a phone's
+  hotspot or a capped plan, as Windows or NetworkManager on Linux marks it, downloads wait and carry
+  on by themselves on another connection. A bar across the window says why they wait.
+* **Which sites the browser's sign-in cookies are for** (Options › Advanced, `reidm cookies only
+  example.com`): every site (as before), only some, every site but some, or none. A download from
+  another site arrives without the browser's cookies, from any extension, aria2 or the picker.
+
 ## 0.20.0
 
 ### Added

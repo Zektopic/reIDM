@@ -9,6 +9,44 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — Statistics, data quota, metered connections, per-site cookies (0.21.0)
+
+**Context.** Mister counts what was downloaded, can pause on metered connections and stop at a data
+quota; Prism lets the user choose which sites' sign-in cookies the browser may pass.
+
+**Decision.** **Counting:** progress deltas every three seconds from each running download (plus
+each run's last bytes as it ends), so files, videos and torrents all count, partly done ones too;
+by local day and by site (www. folded), in `stats.json`, 400 days and 200 sites kept. **Holding:**
+one mechanism for both the metered connection and the quota — a reason in the manager; running
+downloads are stopped with `requeue`, so they return to waiting rather than becoming *paused*
+(which would mean "the user stopped this"), and `pump()` starts nothing while a reason stands;
+when it goes, one `pump()` carries on in queue order. Nothing about a hold is saved: on restart the
+watch decides again within seconds. **Metered:** what the system says — NetworkManager's `Metered`
+over `busctl`, Windows' connection cost through PowerShell — asked once a minute and only when the
+option is on; macOS has no such answer, said so in the guide. **Cookies:** applied in the engine's
+add paths, before any request is made with them, so every door (reIDM's extension, the other
+managers', aria2, the picker, galleries' cookies) obeys one rule; a site covers its subdomains.
+
+**Alternatives.** Counting in the write path (videos and torrents don't pass through it). Pausing
+held downloads (the user would then have to resume each). Filtering cookies in each endpoint (one
+forgotten door would leak). OS network APIs linked in (a WinRT binding, a D-Bus crate) instead of the
+system's own tools once a minute.
+
+**Evidence.** Unit: day, month, total and top sites; progress counted once, a restart not negative,
+a run's last bytes counted; NetworkManager's and Windows' answers read. Engine: with a 1 MiB quota a
+3 MiB download was held part way and went back to waiting, a new one waited too, and raising the
+quota let it finish byte-for-byte, the statistics showing one file and every byte; cookies kept for
+a subdomain of an allowed site, dropped for another, in single and batch adds. That test first
+showed a run's last bytes were lost when it ended between looks (fixed). Service: the four settings
+round-trip (sites trimmed, an unknown mode refused), statistics and their clearing, `hold` in the
+status. Window under Xvfb (screenshot checked): Statistics with 30 days and top sites, and the
+waiting bar with the quota's reason.
+
+**Follow-ups.** Metered detection on macOS (Low Data Mode has no command-line answer); per-queue
+quotas.
+
+---
+
 ## 2026-12-12 — The window your way: mini window, speed graph, columns, sidebar, colours, sounds (0.20.0)
 
 **Context.** Prism has a mini window and a per-download speed graph; Prism and Mister let the

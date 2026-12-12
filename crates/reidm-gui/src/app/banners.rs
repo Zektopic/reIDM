@@ -6,7 +6,10 @@ impl App {
     /// What the service says is wrong with the download list's storage (a damaged list restored
     /// from its backup, saves failing). Stays until the service stops reporting it.
     pub(super) fn warnings_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let warnings = self.snap.service.warnings.clone();
+        let mut warnings = self.snap.service.warnings.clone();
+        if let Some(h) = &self.snap.service.hold {
+            warnings.insert(0, format!("Downloads are waiting: {h}. Options › Advanced changes this."));
+        }
         egui::Panel::top("warnings")
             .frame(egui::Frame::NONE.fill(p.warn.gamma_multiply(0.18)).inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ui, |ui| {

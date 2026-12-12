@@ -216,6 +216,31 @@ enum Cmd {
         #[arg(long)]
         at_once: Option<usize>,
     },
+    /// What was downloaded: today, this month, in all, the last two weeks and the top sites.
+    Stats {
+        /// Forget the statistics.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Which sites the browser's sign-in cookies may be used for: `all` (the default), `none`,
+    /// `only SITE…` or `except SITE…`. Without arguments, shows the setting.
+    Cookies {
+        mode: Option<String>,
+        sites: Vec<String>,
+    },
+    /// A data quota: downloads wait once this much was downloaded today (or this month).
+    /// `reidm quota 5G`, `reidm quota 50G --per month`, `reidm quota off`; nothing shows it.
+    Quota {
+        amount: Option<String>,
+        /// `day` (the default) or `month`.
+        #[arg(long)]
+        per: Option<String>,
+    },
+    /// Hold downloads while the connection is metered (Linux with NetworkManager, Windows):
+    /// `on`, `off`, or nothing to show it.
+    Metered {
+        action: Option<String>,
+    },
     /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox) for file hosts' links: list
     /// them, `set` one's token (read from standard input, or REIDM_DEBRID_TOKEN), turn one `on` or
     /// `off`, `remove` it, `check` it, or `test` a link.
@@ -516,6 +541,35 @@ async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
         other => bail!("unknown `reidm debrid {other}`: use list, set, on, off, remove, check or test"),
     }
     Ok(())
+}
+
+/// `5G`, `500M`, `1.5T`, `2048` (MiB) → MiB.
+fn parse_mib(s: &str) -> Result<u64> {
+    let t = s.trim().to_ascii_uppercase();
+    let t = t.trim_end_matches('B').trim_end_matches('I');
+    let (num, mult) = match t.chars().last() {
+        Some('K') => (&t[..t.len() - 1], 1.0 / 1024.0),
+        Some('M') => (&t[..t.len() - 1], 1.0),
+        Some('G') => (&t[..t.len() - 1], 1024.0),
+        Some('T') => (&t[..t.len() - 1], 1024.0 * 1024.0),
+        _ => (t, 1.0),
+    };
+    let n: f64 = num.trim().parse().map_err(|_| anyhow::anyhow!("{s:?} is not an amount like 5G or 500M"))?;
+    if n.is_nan() || n <= 0.0 {
+        bail!("{s:?} is not an amount like 5G or 500M");
+    }
+    Ok((n * mult).ceil() as u64)
+}
+
+fn human_bytes(b: u64) -> String {
+    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
 }
 
 /// `1,3,5-9` (counted from 1) → the places `[0, 2, 4, 5, 6, 7, 8]`.
@@ -1474,6 +1528,84 @@ async fn main() -> Result<()> {
                 (_, Some(e)) => println!("Click'n'Load: on, but not answering: {e}"),
                 (Some(true), _) => println!("Click'n'Load: on, port {}; links wait in the window's Links from the browser", cnl::port()),
                 _ => println!("Click'n'Load: off"),
+            }
+        }
+        Cmd::Stats { clear } => {
+            if clear {
+                api_call(reqwest::Method::DELETE, "/api/stats", None, Duration::from_secs(30)).await?;
+                println!("statistics cleared");
+                return Ok(());
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/stats").await?)?;
+            let day = |d: &serde_json::Value| format!("{:>10}  {:>5} file(s){}", human_bytes(d["bytes"].as_u64().unwrap_or(0)), d["files"], if d["failed"].as_u64().unwrap_or(0) > 0 { format!(", {} failed", d["failed"]) } else { String::new() });
+            println!("today       {}", day(&v["today"]));
+            println!("this month  {}", day(&v["month"]));
+            println!("in all      {}", day(&v["total"]));
+            println!();
+            for d in v["days"].as_array().into_iter().flatten().rev().take(14).collect::<Vec<_>>().into_iter().rev() {
+                println!("{}  {}", d["date"].as_str().unwrap_or(""), day(d));
+            }
+            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            if !hosts.is_empty() {
+                println!();
+                for h in hosts {
+                    println!("{:>10}  {}", human_bytes(h["bytes"].as_u64().unwrap_or(0)), h["host"].as_str().unwrap_or(""));
+                }
+            }
+        }
+        Cmd::Cookies { mode, sites } => {
+            if let Some(m) = mode.as_deref() {
+                let m = m.to_ascii_lowercase();
+                if !matches!(m.as_str(), "all" | "none" | "only" | "except") {
+                    bail!("use all, none, only SITE… or except SITE…");
+                }
+                if matches!(m.as_str(), "only" | "except") && sites.is_empty() {
+                    bail!("which sites? `reidm cookies {m} example.com`");
+                }
+                api_post_empty("/api/settings", serde_json::json!({ "browser_cookies": { "mode": m, "sites": sites } })).await?;
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let c = &v["browser_cookies"];
+            let sites: Vec<&str> = c["sites"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect();
+            match c["mode"].as_str().unwrap_or("all") {
+                "none" => println!("the browser's cookies: never used"),
+                "only" => println!("the browser's cookies: only for {}", sites.join(", ")),
+                "except" => println!("the browser's cookies: for every site but {}", sites.join(", ")),
+                _ => println!("the browser's cookies: for every site"),
+            }
+        }
+        Cmd::Quota { amount, per } => {
+            if let Some(a) = amount.as_deref() {
+                let mib = if a.eq_ignore_ascii_case("off") || a == "0" { 0 } else { parse_mib(a)? };
+                let per = match per.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("day") => "day",
+                    Some("month") => "month",
+                    Some(p) => bail!("--per day or --per month, not {p:?}"),
+                };
+                api_post_empty("/api/settings", serde_json::json!({ "data_quota_mib": mib, "data_quota_per": per })).await?;
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            match v["data_quota_mib"].as_u64().unwrap_or(0) {
+                0 => println!("no data quota"),
+                q => println!("data quota: {} per {}; downloads wait once it is used up", human_bytes(q << 20), v["data_quota_per"].as_str().unwrap_or("day")),
+            }
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            if let Some(h) = st["hold"].as_str() {
+                println!("downloads are waiting: {h}");
+            }
+        }
+        Cmd::Metered { action } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "pause_when_metered": true })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "pause_when_metered": false })).await?,
+                Some(o) => bail!("use on or off, not {o:?}"),
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            println!("hold downloads on a metered connection: {}", if v["pause_when_metered"].as_bool() == Some(true) { "on" } else { "off" });
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            if let Some(h) = st["hold"].as_str() {
+                println!("downloads are waiting: {h}");
             }
         }
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
