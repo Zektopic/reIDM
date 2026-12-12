@@ -11,8 +11,9 @@
   permission's justification, the privacy answers, the steps for the Chrome Web Store, Edge and
   Firefox Add-ons, and where to add the store's extension ID; [docs/PRIVACY.md](docs/PRIVACY.md) is
   the privacy policy they ask for. Publishing needs the project's own developer accounts.
-* **Windows 7 and 8, experimental**: `.github/workflows/win7.yml` builds reIDM with Rust's
-  `x86_64-win7-windows-msvc` target; see BUILDING.md. Not tested on Windows 7, not in releases.
+* **Windows 7 and 8, experimental**: `.github/workflows/win7.yml` builds the service and command
+  line with Rust's `x86_64-win7-windows-msvc` target (the window doesn't build for it yet); see
+  BUILDING.md. Not tested on Windows 7, not in releases.
 
 ## 0.23.0
 

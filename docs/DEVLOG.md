@@ -33,8 +33,12 @@ signed `.xpi` hosted on GitHub instead of AMO (possible later, needs AMO's API k
 keeping Windows 7 on an old Rust (would pin every dependency to 2023).
 
 **Evidence.** Service test: the sign-in page links the manifest; the manifest (standalone, start
-`/`, icon) and the PNG icon are served signed out. The Windows 7 workflow's run on this PR is
-reported in the PR.
+`/`, icon) and the PNG icon are served signed out. The Windows 7 workflow on GitHub's runner:
+`reidm.exe` (service and CLI, 15 MB) builds, after two fixes — PowerShell split
+`-Zbuild-std=std,panic_abort` at its comma (the steps run in bash), and the `windows` crates' import
+library is only found for the standard target names (`--cfg windows_raw_dylib`). The window
+doesn't: `glutin` fails to compile for the target, so on Windows 7 reIDM is its service with the web
+view or the phone page. Nothing was run on Windows 7 itself.
 
 ---
 
