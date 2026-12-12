@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+
+* **Mini window** (View › Mini window): a small window, always on top, with the download speed and
+  what is downloading, each with its progress; *Open* brings back the main window.
+* **Each download's speed graph** in its Properties: the last five minutes, with the peak.
+* **Columns your way** (View › Columns…): show or hide any column but File Name, and put them in
+  any order.
+* **Sidebar sections** (View › Sidebar): hide the categories, the queues or the grabber, or the
+  whole sidebar.
+* **Accent colour and sounds** (View › Colours and sounds…): seven accents or any colour —
+  adjusted just enough to stay readable in both themes — and a sound when a download finishes or
+  fails: reIDM's chime or a sound file of yours, played by the system's own player.
+
+### Fixed
+
+* A torrent's upload rate in the list showed a box for its arrow (the window's font has none): it
+  now reads "up …".
+
 ## 0.19.0
 
 ### Added

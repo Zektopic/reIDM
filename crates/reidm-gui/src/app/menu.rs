@@ -161,6 +161,28 @@ impl App {
                         {
                             self.prefs.save();
                         }
+                        ui.menu_button("Sidebar", |ui| {
+                            let mut changed = ui.checkbox(&mut self.prefs.sidebar, "Show the sidebar").changed();
+                            ui.add_enabled_ui(self.prefs.sidebar, |ui| {
+                                changed |= ui.checkbox(&mut self.prefs.side_categories, "Categories").changed();
+                                changed |= ui.checkbox(&mut self.prefs.side_queues, "Queues").changed();
+                                changed |= ui.checkbox(&mut self.prefs.side_grabber, "Grabber").changed();
+                            });
+                            if changed {
+                                self.prefs.save();
+                            }
+                        });
+                        if ui.button("Columns…").on_hover_text("Choose the list's columns and their order").clicked() {
+                            self.show_columns = true;
+                            ui.close();
+                        }
+                        if ui.button("Colours and sounds…").clicked() {
+                            self.show_look = true;
+                            ui.close();
+                        }
+                        if ui.checkbox(&mut self.prefs.mini, "Mini window").on_hover_text("A small window, always on top, with the speed and what is downloading").changed() {
+                            self.prefs.save();
+                        }
                         ui.separator();
                         for v in [View::Category(Category::All), View::Unfinished, View::Finished, View::Queue] {
                             if ui.button(v.label()).clicked() {
