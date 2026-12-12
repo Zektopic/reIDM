@@ -1,6 +1,7 @@
 //! Mirrors the daemon's JSON: the list's rows (`/api/downloads/rows`), settings and status.
 
 use serde::Deserialize;
+use crate::i18n::tr;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -29,11 +30,11 @@ pub enum Status {
 impl Status {
     pub fn label(&self) -> &'static str {
         match self {
-            Status::Queued => "Queued",
-            Status::Running => "Downloading",
-            Status::Paused => "Paused",
-            Status::Done => "Complete",
-            Status::Failed(_) => "Error",
+            Status::Queued => tr("Queued"),
+            Status::Running => tr("Downloading"),
+            Status::Paused => tr("Paused"),
+            Status::Done => tr("Complete"),
+            Status::Failed(_) => tr("Error"),
         }
     }
 
@@ -313,14 +314,14 @@ impl Category {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Category::All => "All Downloads",
-            Category::Video => "Video",
-            Category::Music => "Music",
-            Category::Images => "Images",
-            Category::Documents => "Documents",
-            Category::Compressed => "Compressed",
-            Category::Programs => "Programs",
-            Category::Other => "Other",
+            Category::All => tr("All Downloads"),
+            Category::Video => tr("Video"),
+            Category::Music => tr("Music"),
+            Category::Images => tr("Images"),
+            Category::Documents => tr("Documents"),
+            Category::Compressed => tr("Compressed"),
+            Category::Programs => tr("Programs"),
+            Category::Other => tr("Other"),
         }
     }
 
@@ -356,10 +357,10 @@ impl View {
     pub fn label(&self) -> &'static str {
         match self {
             View::Category(c) => c.label(),
-            View::Unfinished => "Unfinished",
-            View::Finished => "Finished",
-            View::Queue => "Download Later",
-            View::Named(_) => "Queue",
+            View::Unfinished => tr("Unfinished"),
+            View::Finished => tr("Finished"),
+            View::Queue => tr("Download Later"),
+            View::Named(_) => tr("Queue"),
         }
     }
 }
@@ -581,7 +582,7 @@ pub fn free_space_line(free: &[FreeSpace], download_dir: Option<&str>) -> Option
     let known: Vec<(&str, u64)> = free.iter().filter_map(|f| Some((f.path.as_str(), f.free?))).collect();
     let main = known.iter().find(|(p, _)| Some(*p) == download_dir).or_else(|| known.first())?;
     let tip = known.iter().map(|(p, n)| format!("{p}: {} free", size_human(*n))).collect::<Vec<_>>().join("\n");
-    Some((format!("{} free", size_human(main.1)), tip, main.1 < 1_000_000_000))
+    Some((crate::i18n::trf("{size} free", &[("size", &size_human(main.1))]), tip, main.1 < 1_000_000_000))
 }
 
 /// When reIDM's own browser extension last checked in.

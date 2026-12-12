@@ -15,50 +15,52 @@ impl App {
                         ui.add_space(3.0);
                     };
 
-                    if tool(ui, p, "Add URL", Icon::Plus, true).clicked() {
+                    if tool(ui, p, tr("Add URL"), Icon::Plus, true).clicked() {
                         self.open_add();
                     }
                     sep(ui);
-                    if tool(ui, p, "Resume", Icon::Play, false).clicked() {
+                    if tool(ui, p, tr("Resume"), Icon::Play, false).clicked() {
                         self.start_selected();
                     }
-                    if tool(ui, p, "Pause", Icon::Pause, false).clicked() {
+                    if tool(ui, p, tr("Pause"), Icon::Pause, false).clicked() {
                         self.stop_selected();
                     }
-                    if tool(ui, p, "Pause All", Icon::PauseAll, false).clicked() {
+                    if tool(ui, p, tr("Pause All"), Icon::PauseAll, false).clicked() {
                         self.stop_all();
                     }
                     sep(ui);
-                    if tool(ui, p, "Remove", Icon::Cross, false).clicked() {
+                    if tool(ui, p, tr("Remove"), Icon::Cross, false).clicked() {
                         self.ask_remove();
                     }
-                    if tool(ui, p, "Remove\nCompleted", Icon::CrossAll, false).clicked() {
+                    if tool(ui, p, tr("Remove\nCompleted"), Icon::CrossAll, false).clicked() {
                         self.delete_completed();
                     }
                     sep(ui);
-                    if tool(ui, p, "Options", Icon::Gear, false).clicked() {
+                    if tool(ui, p, tr("Options"), Icon::Gear, false).clicked() {
                         self.open_options();
                     }
-                    if tool(ui, p, "Scheduler", Icon::Clock, false).clicked() {
+                    if tool(ui, p, tr("Scheduler"), Icon::Clock, false).clicked() {
                         self.open_scheduler();
                     }
-                    if tool(ui, p, "Start\nQueue", Icon::QueueStart, false).clicked() {
+                    if tool(ui, p, tr("Start\nQueue"), Icon::QueueStart, false).clicked() {
                         self.queue_now(true);
                     }
-                    if tool(ui, p, "Stop\nQueue", Icon::QueueStop, false).clicked() {
+                    if tool(ui, p, tr("Stop\nQueue"), Icon::QueueStop, false).clicked() {
                         self.queue_now(false);
                     }
                     sep(ui);
-                    if tool(ui, p, "Site\nGrabber", Icon::Grabber, false).clicked() {
+                    if tool(ui, p, tr("Site\nGrabber"), Icon::Grabber, false).clicked() {
                         self.show_grabber = true;
                     }
-                    if tool(ui, p, "Speed\nLimiter", Icon::Gauge, false).clicked() {
+                    if tool(ui, p, tr("Speed\nLimiter"), Icon::Gauge, false).clicked() {
                         self.open_limiter();
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut s = std::mem::take(&mut self.search);
-                        ui.add_sized(Vec2::new(160.0, 24.0), egui::TextEdit::singleline(&mut s).hint_text("Search…"));
+                        // What the tools leave, up to 160: longer labels (German, say) keep their room.
+                        let w = (ui.available_width() - 28.0).clamp(80.0, 160.0);
+                        ui.add_sized(Vec2::new(w, 24.0), egui::TextEdit::singleline(&mut s).hint_text(tr("Search…")));
                         self.search = s;
                         let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
                         icons::search(ui.painter(), sr, p.text_dim);

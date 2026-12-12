@@ -25,13 +25,13 @@ impl Col {
 
     pub fn title(self) -> &'static str {
         match self {
-            Col::Name => "File Name",
-            Col::Size => "Size",
-            Col::Status => "Status",
-            Col::TimeLeft => "Time Left",
-            Col::Rate => "Transfer Rate",
-            Col::LastTry => "Last Try",
-            Col::Address => "Address",
+            Col::Name => crate::i18n::tr("File Name"),
+            Col::Size => crate::i18n::tr("Size"),
+            Col::Status => crate::i18n::tr("Status"),
+            Col::TimeLeft => crate::i18n::tr("Time Left"),
+            Col::Rate => crate::i18n::tr("Transfer Rate"),
+            Col::LastTry => crate::i18n::tr("Last Try"),
+            Col::Address => crate::i18n::tr("Address"),
         }
     }
 }
@@ -121,6 +121,9 @@ pub struct Prefs {
     /// The mini window (speed and what's downloading, always on top) is shown.
     #[serde(default)]
     pub mini: bool,
+    /// The window's language (`de`, `pt-BR`…); `None` follows the system.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 impl Default for Prefs {
@@ -150,6 +153,7 @@ impl Default for Prefs {
             sound_done: Sound::Off,
             sound_failed: Sound::Off,
             mini: false,
+            language: None,
         }
     }
 }

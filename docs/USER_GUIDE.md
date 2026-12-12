@@ -15,6 +15,7 @@ Opening the window starts the service if it isn't running.
 - [Debrid accounts](#debrid-accounts)
 - [Image galleries](#image-galleries)
 - [RSS feeds](#rss-feeds)
+- [Languages](#languages)
 - [Making the window yours](#making-the-window-yours)
 - [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections)
 - [The speed limiter](#the-speed-limiter)
@@ -340,6 +341,19 @@ something to run and then for nothing to be running or queued, counts down for a
 starting again stops the countdown), saves the list and acts, once. The choice is forgotten when
 reIDM stops.
 
+
+
+## Languages
+
+reIDM's window follows the system's language when it is one of these, or the one picked in
+**View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
+日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
+columns, statuses, the right-click menu, the status bar and the common buttons are translated;
+the longer explanations in dialogs are in English for now. Japanese and Chinese need a font with
+their characters — Windows and macOS have one; on Linux, install Noto Sans CJK
+(`fonts-noto-cjk`). Arabic and Persian aren't offered yet: the window's toolkit can't shape Arabic
+script or lay out right-to-left text. Translations were made for reIDM and may read stiffly in
+places; corrections are welcome (`crates/reidm-gui/i18n/<language>.json`).
 
 ## Making the window yours
 
