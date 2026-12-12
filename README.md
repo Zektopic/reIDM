@@ -50,6 +50,7 @@ reIDM is made by Zektopic, with its own browser extension.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
 - Global and per-download **speed limiter**, **queues of your own**, each with a **schedule** (start and stop times, weekdays) and a speed limit.
 - **Your window**: a mini window always on top, each download's speed graph, columns in any order, sidebar sections to hide, an accent colour and sounds (View menu).
+- **Statistics, a data quota, and waiting on metered connections**; which sites get the browser's sign-in cookies (Tasks › Statistics…, Options › Advanced).
 - **Debrid accounts** (Real-Debrid, AllDebrid, Premiumize, TorBox): file hosts' links at full speed through your own account (Tasks › Debrid accounts…, `reidm debrid`).
 - **Image galleries**: every image of a gallery, album or profile (Imgur, Reddit, Pixiv, DeviantArt and the many sites [gallery-dl](https://github.com/mikf/gallery-dl) knows), each an ordinary download (Tasks › Add image gallery…, `reidm gallery`).
 - **RSS and Atom feeds**: new episodes and releases whose titles match are downloaded as they appear (Tasks › RSS feeds…, `reidm feed`).

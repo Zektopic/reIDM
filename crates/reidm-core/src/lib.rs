@@ -19,9 +19,11 @@ pub mod hosts;
 mod limiter;
 pub mod lists;
 pub mod media;
+pub mod network;
 pub mod power;
 pub mod queue;
 pub mod schedule;
+pub mod stats;
 mod settings;
 mod space;
 mod store;
@@ -34,7 +36,7 @@ pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
-pub use settings::{Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, Settings, SettingsPatch, DEFAULT_QUEUE};
+pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -512,6 +514,11 @@ struct Inner {
     feeds: feeds::Store,
     /// Which hosts each debrid service supports.
     debrid_hosts: debrid::Hosts,
+    /// What was downloaded, by day and site.
+    stats: stats::Stats,
+    /// Why downloads are held (a metered connection, a data quota used up): nothing starts while
+    /// there is a reason.
+    hold: Mutex<Option<String>>,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -990,6 +997,8 @@ impl Manager {
             queue_limiters: Mutex::default(),
             feeds: feeds::Store::load(data_dir),
             debrid_hosts: debrid::Hosts::default(),
+            stats: stats::Stats::load(data_dir),
+            hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -1298,7 +1307,8 @@ impl Manager {
         Ok(out)
     }
 
-    async fn add_checked_inner(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
+    async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
+        self.cookie_policy(&mut req);
         // A torrent is checked by the torrent engine when it starts, not with a ranged GET —
         // except a .torrent file on the web, which is fetched here with the browser's cookies
         // (a private tracker wants them) and added from what arrives.
@@ -1508,7 +1518,8 @@ impl Manager {
         AddOutcome { id, outcome: Outcome::New }
     }
 
-    fn add_inner(&self, req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+        self.cookie_policy(&mut req);
         let p = self.prepare(req, probe)?;
         std::fs::create_dir_all(&p.dir).with_context(|| format!("cannot use {} as the download folder", p.dir.display()))?;
         let mut fx = Effects::default();
@@ -1534,7 +1545,10 @@ impl Manager {
 
     /// Like adding each in turn, but the list is locked and saved once for the lot: ten
     /// thousand links take a moment, not the minutes that saving the list after each took.
-    pub fn add_many_with(&self, reqs: Vec<Request>, opts: AddOptions) -> Vec<(String, Result<AddOutcome>)> {
+    pub fn add_many_with(&self, mut reqs: Vec<Request>, opts: AddOptions) -> Vec<(String, Result<AddOutcome>)> {
+        for r in &mut reqs {
+            self.cookie_policy(r);
+        }
         let mut prepared: Vec<(String, Result<Prepared>)> = reqs.into_iter().map(|r| (r.url.clone(), self.prepare(r, None))).collect();
         // Each folder once, not once per link.
         let mut dirs: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
@@ -1590,6 +1604,9 @@ impl Manager {
     /// afterwards let two concurrent calls both pick the same download and run it twice, two
     /// transfers writing one part file until one renamed it away from under the other.
     pub fn pump(&self) {
+        if self.0.hold.lock().unwrap().is_some() {
+            return;
+        }
         let limit = self.0.settings.lock().unwrap().max_concurrent.max(1);
         let mut to_start = Vec::new();
         {
@@ -1994,10 +2011,101 @@ impl Manager {
         running.len()
     }
 
+    /// Drop the browser's cookies from `req` unless the cookie setting lets its site have them.
+    pub fn cookie_policy(&self, req: &mut Request) {
+        if req.cookie.is_some() && !self.0.settings.lock().unwrap().browser_cookies.allows(&req.url) {
+            tracing::debug!("not using the browser's cookies for {}: Options say not for that site", hosts::host_of(&req.url).unwrap_or_default());
+            req.cookie = None;
+        }
+    }
+
+    /// What was downloaded, by day and by site.
+    pub fn statistics(&self) -> stats::Data {
+        self.0.stats.data.lock().unwrap().clone()
+    }
+
+    pub fn clear_statistics(&self) {
+        self.0.stats.clear();
+    }
+
+    /// Why downloads are held, if they are.
+    pub fn hold(&self) -> Option<String> {
+        self.0.hold.lock().unwrap().clone()
+    }
+
+    /// Hold downloads for `why`, or let them run again (`None`). Holding stops what runs and puts
+    /// it back to wait, so it carries on by itself once the hold ends.
+    fn set_hold(&self, why: Option<String>) {
+        let was = std::mem::replace(&mut *self.0.hold.lock().unwrap(), why.clone());
+        match (was.is_some(), &why) {
+            (false, Some(w)) => {
+                tracing::info!("holding downloads: {w}");
+                for l in self.0.live.lock().unwrap().values() {
+                    l.requeue.store(true, Ordering::SeqCst);
+                    l.cancel.set();
+                }
+            }
+            (true, None) => {
+                tracing::info!("downloads may run again");
+                self.pump();
+            }
+            _ => {}
+        }
+    }
+
+    /// Why the data quota holds downloads now, if it does.
+    fn quota_reason(&self) -> Option<String> {
+        let s = self.settings();
+        let quota = s.data_quota_mib.checked_mul(1 << 20).filter(|q| *q > 0)?;
+        let data = self.0.stats.data.lock().unwrap();
+        let today = stats::today();
+        let (used, per) = match s.data_quota_per {
+            settings::QuotaPer::Day => (data.day(today).bytes, "today"),
+            settings::QuotaPer::Month => (data.month(today).bytes, "this month"),
+        };
+        (used >= quota).then(|| format!("the data quota for {per} is used up ({} MiB of {} MiB)", used >> 20, s.data_quota_mib))
+    }
+
+    /// Count what arrives, keep the statistics saved, and hold downloads while the connection is
+    /// metered or the data quota is used up (when asked to).
+    fn spawn_network_watch(&self) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut ticks: u64 = 0;
+            let mut metered: Option<bool> = None;
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                ticks += 1;
+                let running: Vec<(u64, u64, Option<String>)> = {
+                    let db = me.0.db.lock().unwrap();
+                    let live = me.0.live.lock().unwrap();
+                    live.iter().map(|(id, l)| (*id, l.progress.load(Ordering::Relaxed), db.items.get(id).and_then(|i| hosts::host_of(&i.request.url)))).collect()
+                };
+                me.0.stats.sample(&running);
+                if ticks.is_multiple_of(20) {
+                    me.0.stats.save();
+                }
+                // Asked once a minute: the check runs a system program.
+                if me.settings().pause_when_metered {
+                    if ticks % 20 == 1 {
+                        metered = tokio::task::spawn_blocking(network::metered).await.ok().flatten();
+                    }
+                } else {
+                    metered = None;
+                }
+                let why = if metered == Some(true) { Some("the connection is metered".to_string()) } else { me.quota_reason() };
+                if why != me.hold() {
+                    me.set_hold(why);
+                }
+            }
+        });
+    }
+
     /// Run the scheduler for as long as the process lives — and the look for room for
     /// downloads waiting for space. Call once, from the daemon.
     pub fn spawn_scheduler(&self) {
         self.spawn_space_watch();
+        self.spawn_network_watch();
         let me = self.clone();
         tokio::spawn(async move {
             let mut prev = chrono::Local::now().naive_local();
@@ -2181,6 +2289,7 @@ impl Manager {
         let me = self.clone();
         tokio::spawn(async move {
             me.set_status(id, Status::Running);
+            me.0.stats.begin(id, live.progress.load(Ordering::Relaxed));
             // Saved now, not at the first progress: a video download can spend a while fetching
             // yt-dlp first, and `reidm list` reads the saved list.
             me.save();
@@ -2194,6 +2303,14 @@ impl Manager {
                 }
             };
             let done = st == Status::Done;
+            // What arrived since the statistics last looked counts too.
+            let host = me.get(id).and_then(|i| hosts::host_of(&i.request.url));
+            me.0.stats.end(id, live.progress.load(Ordering::Relaxed), host.as_deref());
+            match &st {
+                Status::Done => me.0.stats.finished(true),
+                Status::Failed(_) => me.0.stats.finished(false),
+                _ => {}
+            }
             let removed = {
                 // Under both locks, so a Resume or Remove arriving now either sees the download
                 // still live (and leaves its request in `live`) or sees it stopped.

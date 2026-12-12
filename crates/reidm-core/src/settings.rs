@@ -389,6 +389,17 @@ pub struct Settings {
     /// Debrid accounts, for file hosts' links.
     #[serde(default)]
     pub debrid: Vec<crate::debrid::Account>,
+    /// Which sites the browser's sign-in cookies may be used for.
+    #[serde(default)]
+    pub browser_cookies: CookiePolicy,
+    /// Hold downloads while the connection is metered.
+    #[serde(default)]
+    pub pause_when_metered: bool,
+    /// Hold downloads once this much was downloaded in the period; 0 for no quota.
+    #[serde(default)]
+    pub data_quota_mib: u64,
+    #[serde(default)]
+    pub data_quota_per: QuotaPer,
 }
 
 /// A named queue besides *Download Later* (queue 1): its own schedule, a speed limit its running
@@ -406,6 +417,57 @@ pub struct QueueDef {
     /// How many of its downloads run at once; 0 for no limit of its own.
     #[serde(default)]
     pub max_concurrent: usize,
+}
+
+/// Which sites the browser's sign-in cookies may be used for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookiePolicy {
+    #[serde(default)]
+    pub mode: CookieMode,
+    /// Sites (`example.com` also means its subdomains).
+    #[serde(default)]
+    pub sites: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CookieMode {
+    /// Every site's (as before).
+    #[default]
+    All,
+    /// Only these sites'.
+    Only,
+    /// Every site's but these.
+    Except,
+    /// No site's.
+    None,
+}
+
+impl CookiePolicy {
+    fn listed(&self, host: &str) -> bool {
+        let h = host.trim_start_matches("www.").to_ascii_lowercase();
+        self.sites.iter().map(|s| s.trim().trim_start_matches("www.").trim_start_matches("*.").to_ascii_lowercase()).filter(|s| !s.is_empty()).any(|s| h == s || h.ends_with(&format!(".{s}")))
+    }
+
+    /// Whether a download from `url` may carry the browser's cookies.
+    pub fn allows(&self, url: &str) -> bool {
+        let host = crate::hosts::host_of(url).unwrap_or_default();
+        match self.mode {
+            CookieMode::All => true,
+            CookieMode::None => false,
+            CookieMode::Only => self.listed(&host),
+            CookieMode::Except => !self.listed(&host),
+        }
+    }
+}
+
+/// What a data quota counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotaPer {
+    #[default]
+    Day,
+    Month,
 }
 
 /// The default queue's id: *Download Later*, whose schedule is `Settings::schedule`.
@@ -462,6 +524,10 @@ impl Settings {
             queues: Vec::new(),
             feeds: Vec::new(),
             debrid: Vec::new(),
+            browser_cookies: CookiePolicy::default(),
+            pause_when_metered: false,
+            data_quota_mib: 0,
+            data_quota_per: QuotaPer::Day,
         };
         s.normalize();
         s
@@ -701,6 +767,18 @@ impl Settings {
         if let Some(d) = patch.debrid {
             self.debrid = d;
         }
+        if let Some(c) = patch.browser_cookies {
+            self.browser_cookies = CookiePolicy { mode: c.mode, sites: c.sites.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
+        }
+        if let Some(v) = patch.pause_when_metered {
+            self.pause_when_metered = v;
+        }
+        if let Some(v) = patch.data_quota_mib {
+            self.data_quota_mib = v;
+        }
+        if let Some(v) = patch.data_quota_per {
+            self.data_quota_per = v;
+        }
         // A feed whose queue was deleted fills Download Later instead.
         for f in &mut self.feeds {
             if f.queue.is_some_and(|q| q != DEFAULT_QUEUE && !self.queues.iter().any(|d| d.id == q)) {
@@ -812,6 +890,14 @@ pub struct SettingsPatch {
     /// Every debrid account, all at once; one left out is deleted.
     #[serde(default)]
     pub debrid: Option<Vec<crate::debrid::Account>>,
+    #[serde(default)]
+    pub browser_cookies: Option<CookiePolicy>,
+    #[serde(default)]
+    pub pause_when_metered: Option<bool>,
+    #[serde(default)]
+    pub data_quota_mib: Option<u64>,
+    #[serde(default)]
+    pub data_quota_per: Option<QuotaPer>,
 }
 
 #[cfg(test)]

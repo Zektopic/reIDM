@@ -88,6 +88,8 @@ pub struct Service {
     pub offers: usize,
     /// aria2 RPC's and Click'n'Load's state (`/api/status`'s `listeners`).
     pub listeners: serde_json::Value,
+    /// Why downloads are waiting (a metered connection, a used-up data quota), if they are.
+    pub hold: Option<String>,
 }
 
 /// One line of a batch add's reply.
@@ -468,6 +470,7 @@ impl Client {
             show: v["show"].as_u64().unwrap_or(0),
             offers: v["offers"].as_u64().unwrap_or(0) as usize,
             listeners: v["listeners"].clone(),
+            hold: v["hold"].as_str().map(str::to_string),
             settings: self.settings().ok(),
         })
     }
