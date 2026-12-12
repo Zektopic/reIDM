@@ -16,6 +16,19 @@ struct Server {
     break_after: Mutex<Option<usize>>,
     /// The commands received, in order.
     log: Mutex<Vec<String>>,
+    /// Answer `REST` with "not implemented".
+    no_rest: std::sync::atomic::AtomicBool,
+    /// Refuse a session (`421`) while this many are open.
+    max_sessions: Mutex<Option<usize>>,
+    open_sessions: std::sync::atomic::AtomicUsize,
+    refused: std::sync::atomic::AtomicUsize,
+}
+
+struct Open<'a>(&'a std::sync::atomic::AtomicUsize);
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn serve(s: Arc<Server>) -> u16 {
@@ -36,6 +49,13 @@ fn session(s: Arc<Server>, c: TcpStream) {
     let say = |w: &mut TcpStream, m: &str| {
         let _ = w.write_all(format!("{m}\r\n").as_bytes());
     };
+    let now = s.open_sessions.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let _open = Open(&s.open_sessions);
+    if s.max_sessions.lock().unwrap().is_some_and(|m| now > m) {
+        s.refused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        say(&mut w, "421 Too many connections from your address");
+        return;
+    }
     say(&mut w, "220 test server");
     let mut data: Option<TcpListener> = None;
     let mut rest = 0usize;
@@ -60,6 +80,7 @@ fn session(s: Arc<Server>, c: TcpStream) {
                 Some((_, t)) => say(&mut w, &format!("213 {t}")),
                 None => say(&mut w, "550 no such file"),
             },
+            "REST" if s.no_rest.load(std::sync::atomic::Ordering::SeqCst) => say(&mut w, "502 REST not implemented"),
             "REST" => {
                 rest = arg.parse().unwrap_or(0);
                 say(&mut w, "350 restarting");
@@ -193,5 +214,92 @@ async fn a_file_changed_on_the_server_is_never_continued() {
     let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     let Status::Failed(why) = it.status else { panic!("continued onto a different file: {:?}", it.status) };
     assert!(why.contains("changed on the server"), "{why}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The ranges each `REST` asked for, in order.
+fn rests(s: &Server) -> Vec<u64> {
+    s.log.lock().unwrap().iter().filter_map(|c| c.strip_prefix("REST ").and_then(|n| n.parse().ok())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_big_file_comes_over_several_connections() {
+    let s = Arc::new(Server::default());
+    let data = body(3 << 20, 5);
+    s.files.lock().unwrap().insert("/iso/big.iso".into(), (data.clone(), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("several");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/iso/big.iso"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data, "bytes must be exactly the file");
+    let r = rests(&s);
+    let quarter = (3u64 << 20) / 4;
+    for start in [quarter, 2 * quarter, 3 * quarter] {
+        assert!(r.contains(&start), "a connection began at {start}: {r:?}");
+    }
+    let retrs = s.log.lock().unwrap().iter().filter(|c| c.starts_with("RETR ")).count();
+    assert!(retrs >= 4, "a transfer per range: {retrs}");
+    let logins = s.log.lock().unwrap().iter().filter(|c| c.as_str() == "USER me").count();
+    assert!(logins >= 4, "four sessions: {logins}");
+
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_lets_in_two_still_gives_the_file_and_is_remembered() {
+    let s = Arc::new(Server::default());
+    *s.max_sessions.lock().unwrap() = Some(2);
+    let data = body(3 << 20, 6);
+    s.files.lock().unwrap().insert("/a.bin".into(), (data.clone(), "20261201120000".into()));
+    s.files.lock().unwrap().insert("/b.bin".into(), (body(2 << 20, 8), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("two");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/a.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+    let refused = s.refused.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(refused > 0, "four asked of a server that lets in two");
+    assert_eq!(m.host_limits().first().map(|(_, l)| l.connections), Some(2), "{:?}", m.host_limits());
+    // The next download from it asks for no more than two.
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/b.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(s.refused.load(std::sync::atomic::Ordering::SeqCst), refused, "none refused the second time");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_cut_off_is_taken_up_again_in_the_same_run() {
+    let s = Arc::new(Server::default());
+    let data = body(3 << 20, 9);
+    s.files.lock().unwrap().insert("/cut.bin".into(), (data.clone(), "20261201120000".into()));
+    *s.break_after.lock().unwrap() = Some(200_000);
+    let port = serve(s.clone());
+    let (m, d) = manager("cut");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/cut.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "carried on without being resumed by hand: {:?}", it.status);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data, "bytes must be exactly the file");
+    let quarter = (3u64 << 20) / 4;
+    assert!(rests(&s).iter().any(|r| r % quarter != 0), "the cut range went on from where it stopped: {:?}", rests(&s));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_rest_gets_one_plain_connection() {
+    let s = Arc::new(Server::default());
+    s.no_rest.store(true, std::sync::atomic::Ordering::SeqCst);
+    let data = body(2 << 20, 4);
+    s.files.lock().unwrap().insert("/plain.bin".into(), (data.clone(), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("norest");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/plain.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+    let retrs = s.log.lock().unwrap().iter().filter(|c| c.starts_with("RETR ")).count();
+    assert_eq!(retrs, 1, "one transfer, from the start");
     let _ = std::fs::remove_dir_all(&d);
 }
