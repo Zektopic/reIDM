@@ -531,6 +531,11 @@ pauses, resumes or removes downloads. It answers devices on the local network on
 open or delete files on this computer. Everything about it — and running reIDM on a server or in
 Docker — is in [Server and remote control](SERVER.md).
 
+**On Android (and iPhone)**, open the page and choose the browser's *Add to Home screen* (Chrome:
+⋮ menu; Safari: Share): reIDM gets its own icon and opens on its own, like an app. There is no
+separate reIDM app for phones — the phone is the remote control, and the downloads happen on the
+computer or server running reIDM.
+
 ## Portable reIDM
 
 A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps

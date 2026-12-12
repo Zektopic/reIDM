@@ -139,7 +139,7 @@ fn same_page(h: &HeaderMap) -> bool {
     header_ok && origin_ok
 }
 
-const LOGIN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>reIDM</title>
+const LOGIN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>reIDM</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><meta name="theme-color" content='#2563eb'>
 <style>body{font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f4f5f7;color:#1b1f24}@media(prefers-color-scheme:dark){body{background:#111418;color:#e6e9ee}}
 form{display:grid;gap:12px;width:min(320px,90vw)}input,button{font:inherit;padding:12px;border-radius:8px;border:1px solid #8885}button{background:#2563eb;color:#fff;border:0}.e{color:#dc2626}</style></head>
 <body><form method="post" action="/login"><h1>re<span style="color:#2563eb">IDM</span></h1><input type="password" name="password" placeholder="Password" autofocus autocomplete="current-password">__ERROR__<button>Sign in</button></form></body></html>"#;
@@ -157,6 +157,26 @@ fn secure_headers(r: &mut Response) {
     h.insert("content-security-policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
     h.insert("x-content-type-options", "nosniff".parse().unwrap());
     h.insert("referrer-policy", "no-referrer".parse().unwrap());
+}
+
+/// What a phone's *Add to Home screen* (or *Install app*) reads: reIDM's name, icon and colour,
+/// opening on its own without the browser's address bar.
+const MANIFEST: &str = r##"{"name":"reIDM","short_name":"reIDM","description":"Downloads on your computer, from this phone","start_url":"/","scope":"/","display":"standalone","background_color":"#f4f5f7","theme_color":"#2563eb","icons":[{"src":"/icon.png","sizes":"128x128","type":"image/png","purpose":"any"}]}"##;
+const ICON: &[u8] = include_bytes!("../../../extension/icons/128.png");
+
+/// The manifest and icon: nothing private, so no sign-in; still the local network only.
+async fn manifest(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+    if let Some(x) = gate(&r, peer) {
+        return x;
+    }
+    ([(header::CONTENT_TYPE, "application/manifest+json")], MANIFEST).into_response()
+}
+
+async fn icon(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+    if let Some(x) = gate(&r, peer) {
+        return x;
+    }
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], ICON).into_response()
 }
 
 async fn index(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
@@ -299,6 +319,8 @@ async fn act(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr>
 pub fn router(r: Remote) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/icon.png", get(icon))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/api/downloads", get(list).post(add))

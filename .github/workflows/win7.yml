@@ -1,0 +1,40 @@
+name: windows-7 (experimental)
+# reIDM for Windows 7 and 8: Rust's tier-3 target `x86_64-win7-windows-msvc`, built with nightly
+# and a rebuilt standard library. Not part of a release: nobody runs it on Windows 7 in CI, so its
+# artifact is for people who want to try. See docs/BUILDING.md › Windows 7.
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/win7.yml
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nightly with the standard library's source
+        run: |
+          rustup toolchain install nightly --profile minimal -c rust-src
+          rustup run nightly rustc --version
+      - name: The service and command line
+        run: cargo +nightly build --release -p reidm -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+      - name: The window
+        # Separate, so the service's result stands whatever the window's toolkit makes of the
+        # target.
+        continue-on-error: true
+        run: cargo +nightly build --release -p reidm-gui -p reidm-host -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+      - name: What was built
+        if: always()
+        shell: bash
+        run: ls -la target/x86_64-win7-windows-msvc/release/*.exe || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reidm-windows7-experimental
+          path: target/x86_64-win7-windows-msvc/release/*.exe
+          if-no-files-found: warn
