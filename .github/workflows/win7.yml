@@ -15,6 +15,10 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      # The `windows` crates' import libraries are found only for the standard target names;
+      # raw-dylib links without them.
+      RUSTFLAGS: --cfg windows_raw_dylib
     steps:
       - uses: actions/checkout@v7
       - name: Nightly with the standard library's source
