@@ -58,7 +58,7 @@ Nothing was run on the host from these repositories: no `npm install`, no build,
 | Hugging Face models by name | — | ✔ | — | — |
 | Remote control from a phone, web view | ◐ (web view) | — | ✔ | — |
 | Headless server / Docker | ◐ (service) | — | ✔ | — |
-| Interface languages | English | 13 | 87 | English |
+| Interface languages | English (13 from 0.23) | 13 | 87 | English |
 | Portable mode | — | ✔ (zip) | ✔ | ✔ |
 
 ## The extensions' protocols
@@ -116,7 +116,7 @@ Details worth knowing, met while making reIDM answer them:
 | 6 | ✔ 0.13 — **Archive extraction after download** | MDM | Common request; 7-Zip on the system for 7z/rar | medium |
 | 7 | ✔ 0.13 — **FTP/FTPS** (one connection; resume) | Prism, MDM | Stated as missing in reIDM's README | medium |
 | 8 | ✔ 0.12 — **Mister's quality menu** (`videoLookup`) | MDM | Its extension's button would offer qualities instead of downloading the best | small, needs a look-up cache in the service |
-| 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
+| 9 | ✔ 0.23 — **Interface languages**: Prism's set (13) less Arabic, plus Russian; the window's core translated | Prism, MDM | Reach | large, ongoing |
 | — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
 | — | ✔ 0.22 — **FTP over several connections** | MDM | Asked for: "all the features" | small |

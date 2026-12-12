@@ -12,14 +12,14 @@ impl App {
                 // Many queues, or a short window: the tree scrolls rather than being cut off.
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if self.prefs.side_categories {
-                    ui.label(RichText::new("CATEGORIES").size(12.0).color(p.text_dim).strong());
+                    ui.label(RichText::new(tr("CATEGORIES")).size(12.0).color(p.text_dim).strong());
                     ui.add_space(2.0);
 
                     // The categories nest under "Categories > All Downloads"; mirror that with
                     // real expanders rather than a flat list.
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), egui::Sense::click());
                     icons::chevron(ui.painter(), egui::Rect::from_min_size(r.min + Vec2::new(2.0, 4.0), Vec2::splat(12.0)), p.text_dim, self.cats_open);
-                    ui.painter().text(r.min + Vec2::new(18.0, 10.0), egui::Align2::LEFT_CENTER, "Categories", egui::FontId::proportional(12.0), p.text_dim);
+                    ui.painter().text(r.min + Vec2::new(18.0, 10.0), egui::Align2::LEFT_CENTER, tr("Categories"), egui::FontId::proportional(12.0), p.text_dim);
                     accessible(ui, &resp, p, egui::WidgetType::CollapsingHeader, "Categories", Some(self.cats_open));
                     if resp.clicked() {
                         self.cats_open = !self.cats_open;
@@ -31,7 +31,7 @@ impl App {
                         icons::folder(ui.painter(), egui::Rect::from_min_size(r.min + Vec2::new(30.0, 4.0), Vec2::splat(14.0)), p.text_dim);
                         let all = View::Category(Category::All);
                         let on_all = self.view == all;
-                        ui.painter().text(r.min + Vec2::new(50.0, 11.0), egui::Align2::LEFT_CENTER, "All Downloads", egui::FontId::proportional(12.5), if on_all { p.accent_fg } else { p.text });
+                        ui.painter().text(r.min + Vec2::new(50.0, 11.0), egui::Align2::LEFT_CENTER, tr("All Downloads"), egui::FontId::proportional(12.5), if on_all { p.accent_fg } else { p.text });
                         ui.painter().text(r.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, self.vm.counts.total.to_string(), egui::FontId::proportional(12.0), p.text_dim);
                         accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &format!("All Downloads, {}", self.vm.counts.total), Some(on_all));
                         if resp.clicked() {
@@ -69,7 +69,7 @@ impl App {
                 }
                 if self.prefs.side_queues {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("QUEUES").size(12.0).color(p.text_dim).strong());
+                    ui.label(RichText::new(tr("QUEUES")).size(12.0).color(p.text_dim).strong());
                     let q = View::Queue;
                     let qcol = p.text_dim;
                     if tree_row(ui, p, 4.0, q.label(), Some(self.vm.counts.of(q)), self.view == q, |pt, r| icons::clock(pt, r, qcol)) {
@@ -81,15 +81,15 @@ impl App {
                             self.view = v;
                         }
                     }
-                    if tree_row(ui, p, 4.0, "Queues and schedules…", None, false, |pt, r| icons::clock(pt, r, qcol)) {
+                    if tree_row(ui, p, 4.0, tr("Queues and schedules…"), None, false, |pt, r| icons::clock(pt, r, qcol)) {
                         self.open_scheduler();
                     }
                 }
                 if self.prefs.side_grabber {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("GRABBER").size(12.0).color(p.text_dim).strong());
+                    ui.label(RichText::new(tr("GRABBER")).size(12.0).color(p.text_dim).strong());
                     let gcol = p.text_dim;
-                    if tree_row(ui, p, 4.0, "Site grabber…", None, false, |pt, r| icons::grabber(pt, r, gcol)) {
+                    if tree_row(ui, p, 4.0, tr("Site grabber…"), None, false, |pt, r| icons::grabber(pt, r, gcol)) {
                         self.show_grabber = true;
                     }
                 }

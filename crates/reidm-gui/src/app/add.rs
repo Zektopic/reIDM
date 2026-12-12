@@ -82,7 +82,7 @@ impl App {
                         }
                     });
                 }
-                if ui.add_sized(Vec2::new(80.0, 28.0), egui::Button::new("Cancel")).clicked() {
+                if ui.add_sized(Vec2::new(80.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                     self.add.open = false;
                 }
             });
@@ -169,7 +169,7 @@ impl App {
                 if ui.add_enabled(ok, egui::Button::new("Download later")).clicked() {
                     submit = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     self.batch.open = false;
                 }
             });

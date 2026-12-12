@@ -47,6 +47,7 @@ use crate::worker::{Reply, Worker};
 use egui::{Align, Layout, RichText, Vec2};
 use egui_extras::{Column, TableBuilder};
 use std::collections::{HashMap, HashSet};
+use crate::i18n::tr;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
@@ -192,6 +193,9 @@ impl App {
             prefs.dark = true;
         }
         theme::apply(&cc.egui_ctx, prefs.dark, prefs.accent);
+        // The language chosen, else the system's; and a font with its characters when needed.
+        let lang = crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
+        crate::i18n::apply_fonts(&cc.egui_ctx, lang);
         let poller = Poller::start(Some(cc.egui_ctx.clone()));
         let cmd = {
             let (ctx, poke) = (cc.egui_ctx.clone(), poller.poke.clone());

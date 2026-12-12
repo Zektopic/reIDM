@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.23.0
+
+### Added
+
+* **The window in 13 languages**: English, Czech, German, Spanish, French, Indonesian, Italian,
+  Japanese, Brazilian Portuguese, Russian, Turkish, Vietnamese and Simplified Chinese — the
+  system's language, or View › Language. The menus, toolbar, sidebar, columns, statuses, the
+  right-click menu, the status bar and the common buttons are translated; dialogs' longer
+  explanations are still in English. Japanese and Chinese use the system's CJK font (Noto Sans CJK on
+  Linux, Yu Gothic or Microsoft YaHei on Windows, Hiragino or PingFang on macOS). Arabic and Persian
+  aren't offered: the window's toolkit can't yet shape Arabic script or lay out right-to-left text.
+
+### Fixed
+
+* The toolbar's search box gives way when the tools need the room (longer labels in other
+  languages ran under it).
+
 ## 0.22.0
 
 ### Added

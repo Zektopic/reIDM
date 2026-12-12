@@ -179,12 +179,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.prefs.advanced_settings, "Advanced settings").on_hover_text("Adds a tab with every setting, for fine-tuning");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel")).clicked() {
+                    if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                         cancel = true;
                     }
                     // Without the settings as they are, Save would have nothing to compare with
                     // and could only write the defaults shown over the user's own.
-                    if ui.add_enabled(loaded && problem.is_none(), egui::Button::new(RichText::new("Save").strong()).min_size(Vec2::new(90.0, 28.0))).clicked() {
+                    if ui.add_enabled(loaded && problem.is_none(), egui::Button::new(RichText::new(tr("Save")).strong()).min_size(Vec2::new(90.0, 28.0))).clicked() {
                         save = true;
                     }
                 });
@@ -292,7 +292,7 @@ impl App {
         });
 
         section(ui, "Look");
-        ui.checkbox(&mut self.prefs.dark, "Dark theme");
+        ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
         caption(ui, p, "Light text on a dark background.");
 
         section(ui, "Links you copy");
@@ -396,13 +396,13 @@ impl App {
         caption(ui, p, "Shared by every download, and applied at once. One download can have a lower limit of its own in its Properties.");
 
         section(ui, "File hosts");
-        if ui.button("Debrid accounts…").clicked() {
+        if ui.button(tr("Debrid accounts…")).clicked() {
             asked.debrid = true;
         }
         caption(ui, p, "Real-Debrid, AllDebrid, Premiumize or TorBox: file hosts' links at full speed through your own account.");
 
         section(ui, "Schedule");
-        if ui.button("Queues and schedules…").clicked() {
+        if ui.button(tr("Queues and schedules…")).clicked() {
             asked.scheduler = true;
         }
         caption(ui, p, "Starts and stops Download later, and any queue you make, at set times such as overnight. A queue you make can have a speed limit of its own.");

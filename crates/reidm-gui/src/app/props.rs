@@ -229,10 +229,10 @@ impl App {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if it.status.is_active() && ui.button("Pause").clicked() {
+                    if it.status.is_active() && ui.button(tr("Pause")).clicked() {
                         cmd = Some("pause");
                     }
-                    if it.status.is_stopped() && ui.button("Resume").clicked() {
+                    if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
                     if it.status == Status::Done && ui.button("Open").clicked() {
