@@ -196,6 +196,12 @@ impl App {
                 });
                 ui.add_space(8.0);
                 segment_map(ui, p, &it, detail.as_ref().map(|d| d.segments()).unwrap_or_default());
+                if it.torrent.is_none() || self.speed_hist.contains_key(&it.id) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Speed").strong());
+                    let empty = std::collections::VecDeque::new();
+                    look::speed_graph(ui, p, self.speed_hist.get(&it.id).unwrap_or(&empty));
+                }
                 // A torrent's files, each with its own progress.
                 if let Some(t) = detail.as_ref().and_then(|d| d.torrent.as_ref()).filter(|t| t.files.len() > 1 || t.files.iter().any(|f| !f.selected)) {
                     ui.add_space(8.0);

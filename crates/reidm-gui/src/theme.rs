@@ -3,6 +3,7 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
+#[derive(Clone)]
 pub struct Palette {
     pub bg: Color32,
     pub panel: Color32,
@@ -74,6 +75,66 @@ impl Palette {
     }
 }
 
+/// WCAG 2 relative contrast of two colours, 1 to 21.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    };
+    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+fn shade(c: Color32, f: f32) -> Color32 {
+    Color32::from_rgb((c.r() as f32 * f) as u8, (c.g() as f32 * f) as u8, (c.b() as f32 * f) as u8)
+}
+
+fn tint(c: Color32, t: f32) -> Color32 {
+    let m = |v: u8| (v as f32 + (255.0 - v as f32) * t) as u8;
+    Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
+}
+
+/// The palette with the user's accent colour, when they chose one: as close to it as stays
+/// readable — darkened until a white label on it reads (4.5:1), and as text on the window's
+/// backgrounds darkened (light theme) or lightened (dark theme) until it reads there too.
+pub fn palette_with(dark: bool, accent: Option<[u8; 3]>) -> Palette {
+    let mut p = palette_for(dark);
+    let Some([r, g, b]) = accent else { return p };
+    let base = Color32::from_rgb(r, g, b);
+    let mut fill = base;
+    for _ in 0..60 {
+        if contrast(p.accent_text, fill) >= 4.6 {
+            break;
+        }
+        fill = shade(fill, 0.93);
+    }
+    let backs = [p.bg, p.panel, p.panel_alt];
+    let mut fg = base;
+    for _ in 0..60 {
+        if backs.iter().all(|b| contrast(fg, *b) >= 4.6) {
+            break;
+        }
+        fg = if dark { tint(fg, 0.1) } else { shade(fg, 0.93) };
+    }
+    p.accent = fill;
+    p.accent_fg = fg;
+    p
+}
+
+/// The accents offered by name; any colour can be picked besides.
+pub const ACCENTS: [(&str, [u8; 3]); 7] = [
+    ("Blue", [0x0A, 0x60, 0xC8]),
+    ("Teal", [0x00, 0x80, 0x80]),
+    ("Green", [0x2E, 0x7D, 0x32]),
+    ("Purple", [0x6A, 0x3D, 0xB8]),
+    ("Pink", [0xC2, 0x18, 0x5B]),
+    ("Orange", [0xE0, 0x6C, 0x00]),
+    ("Graphite", [0x4A, 0x4A, 0x52]),
+];
+
 /// The palette for an explicit light/dark choice.
 ///
 /// The app tracks its own theme flag rather than reading `Context::theme()`: on a platform whose
@@ -122,9 +183,9 @@ fn visuals(p: &Palette, dark: bool) -> Visuals {
 ///
 /// The same visuals are installed under *both* theme slots, so whichever one egui selects the
 /// window keeps the look the user asked for.
-pub fn apply(ctx: &egui::Context, dark: bool) {
+pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
     ctx.set_theme(if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
-    let v = visuals(&palette_for(dark), dark);
+    let v = visuals(&palette_with(dark, accent), dark);
     ctx.all_styles_mut(|style| {
         style.visuals = v.clone();
         style.spacing.item_spacing = egui::vec2(6.0, 5.0);
@@ -137,19 +198,6 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
 mod tests {
     use super::*;
 
-    /// WCAG 2 contrast ratio.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let lum = |c: Color32| {
-            let ch = |v: u8| {
-                let v = v as f32 / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
-        };
-        let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
-        x.max(y) / x.min(y)
-    }
-
     #[test]
     fn text_is_readable_on_every_background() {
         for (name, p) in [("light", Palette::light()), ("dark", Palette::dark())] {
@@ -161,5 +209,20 @@ mod tests {
             }
             assert!(contrast(p.accent_text, p.accent) >= 4.5, "{name}: the primary button's label");
         }
+    }
+
+    #[test]
+    fn any_accent_stays_readable() {
+        let picks = ACCENTS.iter().map(|(_, c)| *c).chain([[255, 255, 0], [255, 255, 255], [0, 0, 0], [0, 255, 255], [255, 200, 220], [20, 20, 30]]);
+        for c in picks {
+            for dark in [false, true] {
+                let p = palette_with(dark, Some(c));
+                assert!(contrast(p.accent_text, p.accent) >= 4.5, "{c:?} dark={dark}: the label on the accent");
+                for (on, bg) in [("bg", p.bg), ("panel", p.panel), ("panel_alt", p.panel_alt)] {
+                    assert!(contrast(p.accent_fg, bg) >= 4.5, "{c:?} dark={dark}: accent text on {on}");
+                }
+            }
+        }
+        assert_eq!(palette_with(false, None).accent, Palette::light().accent, "no choice: the theme's own");
     }
 }

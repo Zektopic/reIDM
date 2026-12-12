@@ -394,6 +394,8 @@ What this does and doesn't protect against:
 | `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-gui/src/app/look.rs` | the window's look: the columns, colours and sounds windows, the mini window, speed history and its graph |
+| `crates/reidm-gui/src/sound.rs` | the chime (a WAV made in code), and playing a sound through the system's player |
 | `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |

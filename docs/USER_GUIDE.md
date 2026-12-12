@@ -15,6 +15,7 @@ Opening the window starts the service if it isn't running.
 - [Debrid accounts](#debrid-accounts)
 - [Image galleries](#image-galleries)
 - [RSS feeds](#rss-feeds)
+- [Making the window yours](#making-the-window-yours)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
 - [Import and export](#import-and-export)
@@ -337,6 +338,24 @@ once every download is done — `reidm when-done shutdown`, or the window's menu
 something to run and then for nothing to be running or queued, counts down for a minute (anything
 starting again stops the countdown), saves the list and acts, once. The choice is forgotten when
 reIDM stops.
+
+
+## Making the window yours
+
+Everything here is under **View**, and saved for next time.
+
+- **Columns…** — tick the columns the list shows and move them **Up** or **Down**; *File Name* is
+  always there. **Reset** brings back every column in the usual order.
+- **Sidebar** — show or hide the *Categories*, *Queues* and *Grabber* sections, or the whole
+  sidebar.
+- **Colours and sounds…** — an accent colour (seven, or any colour with the last swatch); a colour
+  too light to read on is darkened just enough. A sound **when a download finishes** and **when
+  one fails**: none, reIDM's chime, or a sound file of yours (WAV plays everywhere; other formats
+  where the system's player knows them). **Play** tries it. A batch finishing together sounds once.
+- **Mini window** — a small window that stays on top of others, with the download speed and what
+  is downloading; close it, or untick it, to put it away. **Open** shows the main window.
+
+A download's **Properties** show its speed over the last five minutes, with the peak.
 
 ## The speed limiter
 
