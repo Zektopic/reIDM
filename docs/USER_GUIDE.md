@@ -11,6 +11,13 @@ Opening the window starts the service if it isn't running.
 - [Expired links: refreshing the address](#expired-links-refreshing-the-address)
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
+  - [Queues of your own](#queues-of-your-own)
+- [Debrid accounts](#debrid-accounts)
+- [Image galleries](#image-galleries)
+- [RSS feeds](#rss-feeds)
+- [Languages](#languages)
+- [Making the window yours](#making-the-window-yours)
+- [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
 - [Import and export](#import-and-export)
@@ -36,7 +43,9 @@ name or address.
 |---|---|
 | All Downloads › Video, Music, Documents, Compressed, Programs, Other | by file type |
 | Unfinished / Finished | by state |
-| Scheduled queue | downloads added with *Download Later* or moved into the queue |
+| Download Later | downloads added with *Download Later* or moved into the queue |
+| *each queue you make* | the unfinished downloads in it ([Queues of your own](#queues-of-your-own)) |
+| Queues and schedules… | opens the window that edits them |
 | Site grabber… | opens the site grabber |
 
 **The list** shows each download's name with a progress bar, size (or *x of y* while it runs),
@@ -138,11 +147,21 @@ it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube))
 resume like any download; *Refresh download address* doesn't apply to them, because yt-dlp finds
 the address afresh each time. Properties shows the format that was asked for.
 
+**For every video**, Options › Advanced has three more: *Save videos' subtitles in these
+languages* (language codes such as `en, de, pt-BR`; the subtitle files go beside the video),
+*… and automatic subtitles where there are none* (YouTube's machine captions), and *Cut sponsor
+segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-promotion and
+"like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
+only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
+some players and editors want.
+
 ## While a download runs
 
 Every download is split into parts fetched in parallel — 8 connections by default, up to 32. When
 a connection finishes its part early, it takes over half of whatever part has the most left. A
-server that refuses extra connections just ends up with fewer; the download carries on.
+server that refuses extra connections just ends up with fewer; the download carries on — and
+reIDM remembers it: the next download from that server opens only as many connections as worked,
+for two weeks, rather than being refused again. `reidm hosts` lists what it has learnt.
 
 **Properties** (double-click a running download, or right-click › Properties) shows:
 
@@ -280,6 +299,26 @@ queue* moves any unfinished download into it.
   - If the computer was asleep at the start time, the queue starts when it wakes — and if it slept
     through the stop time as well, it stays stopped.
 
+### Queues of your own
+
+Besides *Download Later* you can make queues of your own — *Night*, *Work*, *Big ISOs* — each
+started and stopped by its own schedule, with its own speed limit. Open **Queues and schedules…**
+(at the bottom of the sidebar's QUEUES, in Tasks, or the toolbar's *Scheduler*):
+
+- **New queue** adds one; give it a name. **Delete** removes it, and its downloads move to
+  *Download Later* — nothing is lost.
+- **Start and stop it on a schedule**: the same times and days as *Download Later*'s.
+- **Limit this queue's speed to**: shared by all of the queue's running downloads, and applied
+  together with the overall limit and each download's own — the lowest wins.
+- **Downloads at once**: how many of this queue's downloads run together (0: up to the overall
+  *Downloads at the same time*, which always applies as well).
+- **Start now** / **Stop now** start or stop that queue alone.
+
+Put downloads in a queue with **Download later…** in Add URL (it lists your queues), or
+right-click › **Move to** *a queue* (and **Move to Download Later**). Each queue has its own entry
+under QUEUES in the sidebar, with how many unfinished downloads it holds. A download that finishes
+leaves its queue.
+
 **Queue order.** Downloads waiting for a free slot start in the order of the queue, which you
 can change: right-click › **Move to the top**, **Move up**, **Move down**, **Move to the
 bottom**, or Ctrl+↑ / Ctrl+↓. Several selected downloads move together and keep their order.
@@ -301,6 +340,61 @@ once every download is done — `reidm when-done shutdown`, or the window's menu
 something to run and then for nothing to be running or queued, counts down for a minute (anything
 starting again stops the countdown), saves the list and acts, once. The choice is forgotten when
 reIDM stops.
+
+
+
+## Languages
+
+reIDM's window follows the system's language when it is one of these, or the one picked in
+**View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
+日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
+columns, statuses, the right-click menu, the status bar and the common buttons are translated;
+the longer explanations in dialogs are in English for now. Japanese and Chinese need a font with
+their characters — Windows and macOS have one; on Linux, install Noto Sans CJK
+(`fonts-noto-cjk`). Arabic and Persian aren't offered yet: the window's toolkit can't shape Arabic
+script or lay out right-to-left text. Translations were made for reIDM and may read stiffly in
+places; corrections are welcome (`crates/reidm-gui/i18n/<language>.json`).
+
+## Making the window yours
+
+Everything here is under **View**, and saved for next time.
+
+- **Columns…** — tick the columns the list shows and move them **Up** or **Down**; *File Name* is
+  always there. **Reset** brings back every column in the usual order.
+- **Sidebar** — show or hide the *Categories*, *Queues* and *Grabber* sections, or the whole
+  sidebar.
+- **Colours and sounds…** — an accent colour (seven, or any colour with the last swatch); a colour
+  too light to read on is darkened just enough. A sound **when a download finishes** and **when
+  one fails**: none, reIDM's chime, or a sound file of yours (WAV plays everywhere; other formats
+  where the system's player knows them). **Play** tries it. A batch finishing together sounds once.
+- **Mini window** — a small window that stays on top of others, with the download speed and what
+  is downloading; close it, or untick it, to put it away. **Open** shows the main window.
+
+A download's **Properties** show its speed over the last five minutes, with the peak.
+
+
+## Statistics, data quota and metered connections
+
+**Tasks › Statistics…** shows what was downloaded today, this month and in all (bytes, files
+finished, files failed), a bar a day for the last 30 days (hover a bar for its day), and the sites
+most downloaded from. Bytes count as they arrive, whatever the download is. **Clear statistics**
+forgets it all.
+
+**A data quota** (Options › Advanced › *Data quota*, in MiB; *Count the quota per month* for a
+monthly one): once that much was downloaded, downloads stop and wait — a bar across the top of the
+window says so — and carry on by themselves the next day (or month), or as soon as the quota is
+raised or set to 0.
+
+**Wait while the connection is metered** (Options › Advanced): when Windows, or NetworkManager on
+Linux, marks the connection as metered — a phone's hotspot, a capped mobile plan — downloads wait,
+and carry on by themselves on an unmetered one. reIDM asks the system once a minute. macOS doesn't
+say whether a connection is metered, so there this does nothing.
+
+**The browser's sign-in cookies** (Options › Advanced › *Use the browser's sign-in cookies only
+for*): sites separated by commas — `example.com` covers its subdomains. Empty is every site, as
+usual. Tick *… for every site except those instead* to turn the list around. A download from
+another site arrives without the browser's cookies, whichever extension, aria2 front-end or list
+it came from. From a terminal: `reidm cookies only example.com`, `reidm cookies none`.
 
 ## The speed limiter
 
@@ -334,6 +428,184 @@ JavaScript, or that need you signed in, use the browser extension's **Resource g
 it sees the page as you do. reIDM says so when a page looks script-built rather than reporting
 "nothing found".
 
+## Links from the browser
+
+Another download manager's browser extension (Prism's, Mister Download Manager's, Awesome
+Downloader's — see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions))
+can send a whole page's links: *Download all links*, *all images*, a selection's links. reIDM
+doesn't download them straight away — a page's links are mostly other pages. They wait in **Links
+from the browser**, which comes up by itself:
+
+- **Files** and **Video and audio** are ticked; **Pictures** and **Web pages** are listed to tick by
+  hand. The buttons along the top show one group at a time; **Tick all** and **Tick none** act on
+  the group shown.
+- **Download** adds the ticked links, each with the cookies it came with; **Download later** puts
+  them in the scheduled queue; **Dismiss** drops the list.
+- Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
+  an hour.
+
+## AI models
+
+**Tasks › Add AI model…** downloads a model from [Hugging Face](https://huggingface.co): type its
+name (`TheBloke/Llama-2-7B-GGUF`) or paste its page's address, and **List files**. reIDM ticks
+what you most likely want:
+
+- a **GGUF** model: one quantization — Q4_K_M if there is one, else the nearest common choice
+  (a model split into parts comes whole);
+- otherwise the **weights in one format** — safetensors before `.bin` or `.pt` — with the
+  configuration, tokenizer and model card beside them.
+
+Tick other files to add them, then **Download**. Each file downloads over many connections into
+`Models/<organisation>/<model>/` in your download folder, or LM Studio's model folder with *Into
+LM Studio's model folder*, and is **checked against the SHA-256** the Hub publishes for it: a file
+that doesn't match fails, saying so. `reidm model` does the same from a terminal, and AI agents can
+ask for a model with the `add_model` tool.
+
+**Gated or private models** (Llama, Gemma…) need you to accept their terms on their page and your
+Hugging Face token: set `HF_TOKEN` in the environment reIDM starts in. **A mirror** such as
+hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
+
+## Debrid accounts
+
+A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox) downloads from file hosts —
+1fichier, Rapidgator, Uploaded and hundreds more — through your paid account, at full speed and
+without the hosts' waiting pages. **Tasks › Debrid accounts…** (or Options › File hosts): paste the
+API token from the service's site (**Get token** opens the page), tick **On**, **Save**, then
+**Check** to see that it works and until when your subscription runs.
+
+Then add a file host's link as usual — Add URL, a pasted list, Click'n'Load, the command line.
+When a download whose host your account supports starts, reIDM asks the account for a direct link
+and downloads that, over many connections; the list keeps the host's link, and each resume asks
+for a fresh direct link (they expire within hours). With more than one account, the first one
+that supports the host is used. A link the account refuses fails with the service's reason.
+
+The token is saved in reIDM's settings file, readable by your user only, and is never shown again:
+the field stays empty, and an empty field keeps the saved token. From a terminal:
+[`reidm debrid`](CLI.md#debrid).
+
+## Image galleries
+
+**Tasks › Add image gallery…** downloads every image of a gallery, album or profile: paste its page
+(Imgur, Reddit, Pixiv, DeviantArt, Flickr, Tumblr and the many other sites
+[gallery-dl](https://github.com/mikf/gallery-dl) knows) and **List files**. Every file is ticked;
+untick what you don't want (**All** / **None**), then **Download** or **Download later…**. Each
+file is an ordinary download — many connections, resumable, one line in the list — saved into
+`Images/<site>/<gallery>/` in your download folder. A video in a gallery is fetched through yt-dlp,
+as video pages are.
+
+The first time, reIDM fetches gallery-dl (the project's own standalone build, checked against the
+SHA-256 GitHub records for it) and keeps it up to date; on a system it has no build for (Linux on
+Arm, say), install gallery-dl yourself (`pip install gallery-dl`) and reIDM uses that. Sites that
+need you to sign in: gallery-dl's own configuration file (cookies, accounts) is used as usual. From
+a terminal: [`reidm gallery`](CLI.md#gallery).
+
+## RSS feeds
+
+**Tasks › RSS feeds…** watches feeds — a podcast, a project's releases, a torrent site's feed — and
+downloads each new entry whose title matches. **New feed**, then:
+
+- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`).
+- **Titles with**: words the title must all contain, separated by commas, any case; `1080p|720p`
+  means either. Empty takes every entry.
+- **But not**: words none of which the title may contain (`trailer, cam`).
+- **New entries**: *Download Later*, one of [your queues](#queues-of-your-own), or *Start at once*.
+- **Check every**: 5 minutes or more (30 by default). *Checking* turns a feed off without deleting it.
+- **Folder**: where its downloads go; by category when empty.
+
+**Preview** fetches the feed and ticks the entries the filter takes, before anything is saved, so
+the filter can be tried. **Save**, then **Check now** to check at once.
+
+The **first check** only remembers what the feed lists, so adding a podcast doesn't download every
+past episode — tick *On the first check, also take what is already there* to take those too. From
+then on each entry is taken once, even across restarts. The window shows when each feed was last
+checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
+podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
+`.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
+
+## Remote control from a phone
+
+Options › Advanced › *Remote control from the local network* lets a phone or another computer at
+home use reIDM from a browser: set a password in Help › Browser integration, which then shows the
+address to open (`http://192.168.1.20:61080/`). Signed in, the page adds links, shows the list and
+pauses, resumes or removes downloads. It answers devices on the local network only, and can't
+open or delete files on this computer. Everything about it — and running reIDM on a server or in
+Docker — is in [Server and remote control](SERVER.md).
+
+**On Android (and iPhone)**, open the page and choose the browser's *Add to Home screen* (Chrome:
+⋮ menu; Safari: Share): reIDM gets its own icon and opens on its own, like an app. There is no
+separate reIDM app for phones — the phone is the remote control, and the downloads happen on the
+computer or server running reIDM.
+
+## Portable reIDM
+
+A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps
+everything in its own folder — its list and settings in `data/`, downloads in `Downloads/` — and
+registers nothing with the computer: it doesn't start at sign-in, and doesn't register its browser
+helpers (run `reidm install-host` if you want them there). That is what the Windows
+`…-portable.zip` is: unzip it onto a USB stick and run `reidm-gui.exe`. Any copy becomes portable by
+adding the file; deleting it makes it an ordinary installation again (its `data/` stays where it is).
+
+## Archives
+
+A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
+(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept.
+
+- **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
+  12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
+- **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
+- **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
+  Windows its installer's (`7-Zip\7z.exe`), on macOS and Linux `7zz`, `7z` or `7za` on the PATH
+  (the `7zip` or `p7zip` package). Without it, Properties says so.
+- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
+  the other volumes are there too. Password-protected archives are left to you.
+- Nothing is written outside that folder: entries with `..`, absolute paths or links are skipped,
+  and an archive that says it holds more than the drive can spare is refused before anything is
+  written.
+
+## FTP
+
+`ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
+from the browser, the command line or an aria2 program. A file of 1 MiB or more goes over several
+connections, as many as for web downloads (Options › Connections), each a session of its own
+fetching one part; a part whose connection breaks is fetched again by another in the same run. A
+server that lets in fewer sessions gets every part through the ones it allows, and reIDM remembers
+its limit for next time; a server that can't restart a transfer part way gets one connection. A
+broken download resumes where it stopped. reIDM notes the file's size and date on the server, and
+refuses to continue onto a file that has changed since.
+
+To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
+(they are kept with the download, as part of its address). Without them reIDM signs in as
+`anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+proxy in Options is for web addresses.
+
+## aria2 RPC and Click'n'Load
+
+Two ways for other programs to hand reIDM their downloads, both **off by default** and both
+listening on this computer only (`127.0.0.1`). Options › Advanced turns them on; so do
+`reidm aria2 on` and `reidm click-n-load on`.
+
+**aria2 RPC.** Many programs send downloads to *aria2* over its JSON-RPC: AriaNg and other web
+front-ends, browser add-ons made for aria2, NAS dashboards, scripts. With *Answer aria2 RPC
+calls* on, reIDM answers in aria2's place: give those programs reIDM's **address**
+(`http://127.0.0.1:6800/jsonrpc`, or `ws://…` for a WebSocket) and **secret** — Help › Browser
+integration shows both with *Copy* buttons, and `reidm aria2` prints them. What they add is an
+ordinary reIDM download: in its category, in the list, under the speed limit and the queue. They
+see reIDM's whole list, and can pause, resume and remove (the file is kept, as in aria2).
+
+- *aria2 RPC port* — 6800, aria2's own. If aria2 itself runs here, choose another (the window and
+  `reidm aria2` say when the port is taken).
+- *Let web pages use aria2 RPC (AriaNg in a tab)* — off: programs and browser add-ons can call
+  reIDM, a web page of another site can't. Turn it on to use AriaNg in a browser tab.
+- `reidm aria2 new-secret` makes a new secret; programs then need it.
+
+Not there: Metalink, changing a download's address (refresh it in reIDM instead), stopping reIDM
+from an aria2 program. Options reIDM has no counterpart for are accepted and ignored.
+
+**Click'n'Load.** Link-sharing sites offer a *Click'n'Load* button that sends a folder's links to
+a download manager on port 9666, often encrypted. With *Answer Click'n'Load* on, they come to
+reIDM. **Any web page can send links this way**, so they never download by themselves: they wait
+in [Links from the browser](#links-from-the-browser) until you pick. DLC containers aren't read.
+
 ## Import and export
 
 **Tasks › Import** reads a plain list of addresses (one per line, `#` comments allowed).
@@ -365,7 +637,7 @@ or later.
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
-| Scheduler… | opens the [scheduler](#the-queue-and-the-scheduler) |
+| Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
 | **Torrents** tab: | |
@@ -373,7 +645,10 @@ or later.
 
 **Advanced settings** (bottom left; reIDM remembers the choice) adds a sixth tab, a grid of
 everything else, each with its unit and a **Default** button. Hover over a name for what it does.
-Those marked *requires restart* apply the next time reIDM starts.
+Those marked *requires restart* apply the next time reIDM starts. Among them, *Take downloads
+from other managers' extensions* (on by default) lets Prism's, Mister Download Manager's and
+Awesome Downloader's browser extensions hand their downloads to reIDM where those apps aren't
+installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions).
 
 | Advanced | Default | |
 |---|---|---|

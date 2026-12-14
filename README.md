@@ -41,11 +41,25 @@ reIDM is made by Zektopic, with its own browser extension.
 - **YouTube playlists**: every video listed with the resolutions and codecs it comes in; choose per video or for all.
 - **Torrents**: magnet links and `.torrent` files, from the browser or the window; pick the files, and seed until a share ratio.
 - The **Download file info** dialog before each download: name, folder, size; Start, Later or Cancel.
+- **For AI agents:** `reidm mcp` lets Claude, Cursor, VS Code and other MCP agents download with reIDM, follow and wait for downloads ([how](docs/AI_AGENTS.md)).
+- **aria2 RPC and Click'n'Load** (off by default): AriaNg, aria2 browser add-ons and scripts, and link sites' Click'n'Load buttons send their downloads to reIDM ([how](docs/USER_GUIDE.md#aria2-rpc-and-clicknload)).
+- **Already use Prism, Mister Download Manager or Awesome Downloader?** Keep its browser extension: where that app isn't installed, reIDM answers the extension in its place, and a page's links wait in reIDM's *Links from the browser* to be picked ([how](docs/BROWSER_INTEGRATION.md#other-download-managers-extensions)).
 
 **Download engine**
 - Up to 32 connections per download with **dynamic segmentation**: a connection that finishes early takes over half of the slowest one's remaining part.
 - Survives crashes, restarts and servers that cap connections; never splices a file that changed on the server (`If-Range` and size checks).
-- Global and per-download **speed limiter**, a **queue** and a **scheduler** (start and stop times, weekdays).
+- Global and per-download **speed limiter**, **queues of your own**, each with a **schedule** (start and stop times, weekdays) and a speed limit.
+- **13 languages** for the window (English, Czech, German, Spanish, French, Indonesian, Italian, Japanese, Brazilian Portuguese, Russian, Turkish, Vietnamese, Simplified Chinese), following the system's or View › Language.
+- **Your window**: a mini window always on top, each download's speed graph, columns in any order, sidebar sections to hide, an accent colour and sounds (View menu).
+- **Statistics, a data quota, and waiting on metered connections**; which sites get the browser's sign-in cookies (Tasks › Statistics…, Options › Advanced).
+- **Debrid accounts** (Real-Debrid, AllDebrid, Premiumize, TorBox): file hosts' links at full speed through your own account (Tasks › Debrid accounts…, `reidm debrid`).
+- **Image galleries**: every image of a gallery, album or profile (Imgur, Reddit, Pixiv, DeviantArt and the many sites [gallery-dl](https://github.com/mikf/gallery-dl) knows), each an ordinary download (Tasks › Add image gallery…, `reidm gallery`).
+- **RSS and Atom feeds**: new episodes and releases whose titles match are downloaded as they appear (Tasks › RSS feeds…, `reidm feed`).
+- **AI models from Hugging Face** by name: one GGUF quantization or the weights in one format, every file checked against its SHA-256 (Tasks › Add AI model…, `reidm model`).
+- **Remote control from a phone** on the home network (password, local network only), and **reIDM on a server or in Docker** ([how](docs/SERVER.md)).
+- **Portable**: a `portable` file beside the programs keeps everything in their folder, for a USB stick.
+- **FTP and FTPS** addresses, over several connections, resumed where they stopped and checked against the server's size and date.
+- **Archives extracted** when they finish (Options › Advanced) or from Properties: ZIP and tar.gz built in, 7z and RAR with 7-Zip.
 - Files sorted into **category folders** (Video, Compressed, Programs…), with unfinished downloads kept in a temporary folder until complete.
 - **Refresh an expired link** and carry on where it stopped — by pasting the new address, or by clicking the link in the browser again.
 
@@ -66,6 +80,7 @@ Download the latest release for your system from the [Releases page](https://git
 | System | Package | |
 |---|---|---|
 | **Windows** 10/11 (x64) | `reIDM-setup-<version>.exe` | Per-user install, no admin rights. Starts with Windows. |
+| **Windows**, portable | `reIDM-<version>-windows-x64-portable.zip` | Unzip anywhere — a USB stick. Keeps everything in its folder; registers nothing. |
 | **macOS** 11+ (Intel and Apple silicon) | `reIDM-<version>-universal.dmg` | Open it and drag reIDM onto Applications. |
 | **Debian / Ubuntu** (x64) | `reidm_<version>-1_amd64.deb` | `sudo apt install ./reidm_*.deb` |
 | Any | `reidm-extension-<version>.zip` | The browser extension on its own (Chromium). |
@@ -106,10 +121,14 @@ reidm get https://example.com/file.zip -c 16           # one-off download, no se
 | [User guide](docs/USER_GUIDE.md) | Every window, dialog and setting, the queue and scheduler, refreshing links, shortcuts |
 | [Browser integration](docs/BROWSER_INTEGRATION.md) | Installing the extension, how takeover works, capture rules, media and the resource grabber |
 | [Command line](docs/CLI.md) | Every `reidm` command and option |
+| [Browser stores](docs/STORES.md), [Privacy](docs/PRIVACY.md) | publishing the extension; what reIDM sends where |
+| [Server and remote control](docs/SERVER.md) | reIDM without a window, in Docker, and from a phone |
+| [AI agents (MCP)](docs/AI_AGENTS.md) | `reidm mcp` for Claude, Cursor, VS Code and other agents |
 | [HTTP API](docs/API.md) | The local JSON API, for scripts and other front-ends |
 | [Architecture](docs/ARCHITECTURE.md) | How the engine, service, window and extension fit together, and the security model |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | When a download or the browser connection doesn't behave |
 | [Building](docs/BUILDING.md) | Building from source, running the test suites, packaging |
+| [Other download managers](docs/reviews/2026-12/other-download-managers.md) | Prism, Mister Download Manager and Awesome Downloader next to reIDM: features, their extensions' protocols, what reIDM takes from them |
 | [Security](SECURITY.md) | Security architecture summary and responsible vulnerability reporting |
 
 ## Building from source
@@ -129,7 +148,7 @@ reIDM is young and moving quickly; see the [changelog](CHANGELOG.md). Things it 
 
 - The browser extension runs in **Chromium-based browsers** and in **Firefox 128 and later** (from extension 1.8; Firefox cannot hold a download before it starts, so a very small one may finish in the browser first). Firefox also needs the add-on signed for a permanent install, or Developer Edition/Nightly; see [docs/BROWSER_INTEGRATION.md](docs/BROWSER_INTEGRATION.md).
 - Video streams on sites other than YouTube are found and listed, but reIDM does not merge their HLS/DASH segments into one file. DRM-protected media cannot be downloaded by any tool.
-- No FTP, no HTTP authentication prompts.
+- No HTTP authentication prompts.
 - The extension isn't on the Chrome Web Store or addons.mozilla.org yet, hence *Load unpacked* or a temporary Firefox add-on.
 
 ## Security and Contributing

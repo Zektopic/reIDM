@@ -20,7 +20,12 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
-| [`queue`](#queue) | yes | start or stop the scheduled queue |
+| [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
+| [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
+| [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
+| [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
+| [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
 | [`extension`](#extension) | no | print the browser extension's folder |
@@ -98,7 +103,7 @@ reidm add URL... [--referer URL] [-o NAME] [--later] [--video [FORMAT]] [--check
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them.
+them, and `--queue NAME` puts them in one of [your queues](#queue).
 
 `--video` says the addresses are pages with a video — YouTube, and the
 [many other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
@@ -265,17 +270,135 @@ already running. `RATE` is bytes per second, in binary units: `500K` = 500 KiB/s
 A limit for a single download is set in its Properties window, or with
 [`POST /api/downloads/{id}/limit`](API.md#per-download-speed-limit).
 
+### `stats`
+
+```text
+reidm stats           # today, this month, in all; the last 14 days; the top sites
+reidm stats --clear
+```
+
+```text
+$ reidm stats
+today         1.2 GiB      4 file(s)
+this month   13.4 GiB    174 file(s), 2 failed
+in all       53.8 GiB    674 file(s), 15 failed
+…
+```
+
+### `quota`, `metered`, `cookies`
+
+```text
+reidm quota                     # show it, and whether downloads are waiting for it
+reidm quota 5G                  # per day; 500M, 1.5T, or MiB
+reidm quota 50G --per month
+reidm quota off
+reidm metered on|off            # wait while the connection is metered (Windows, Linux)
+reidm cookies                   # which sites get the browser's sign-in cookies
+reidm cookies only example.com example.org
+reidm cookies except tracker.example
+reidm cookies all|none
+```
+
+### `debrid`
+
+```text
+reidm debrid                        # the services, and which accounts are set and on
+reidm debrid set SERVICE            # the token is read from standard input (or REIDM_DEBRID_TOKEN)
+reidm debrid on|off|remove SERVICE
+reidm debrid check [SERVICE]        # does the token work; premium until when
+reidm debrid test LINK              # the direct link an account gives for LINK
+```
+
+`SERVICE` is `real-debrid`, `alldebrid`, `premiumize` or `torbox`. The token is never an argument,
+since other users can read a command line. With an account on, a file host's link it supports
+downloads through it whenever it starts or resumes.
+
+```text
+$ reidm debrid set real-debrid
+Real-Debrid token (from https://real-debrid.com/apitoken): ••••••••
+Real-Debrid: signed in as you, premium
+$ reidm add https://1fichier.com/?abc123
+1 queued, 0 resumed, 0 already complete, 0 failed
+```
+
+### `gallery`
+
+```text
+reidm gallery URL --list                         # number its files
+reidm gallery URL [--only 1,3-9] [--later | --queue QUEUE] [--dir FOLDER]
+```
+
+Lists a gallery's, album's or profile's files through gallery-dl, or downloads them (all, or
+`--only` those numbers from `--list`) into `Images/<site>/<gallery>/`, each as an ordinary
+download. The first run fetches gallery-dl, so it can take a moment.
+
+```text
+$ reidm gallery https://imgur.com/a/abc123 --list
+Iceland road trip 2026 — 24 file(s), into Images/imgur/Iceland road trip 2026
+    1  IMG_4311.jpg
+    …
+$ reidm gallery https://imgur.com/a/abc123 --only 1-10
+Iceland road trip 2026 → Images/imgur/Iceland road trip 2026
+10 queued, 0 resumed, 0 already complete, 0 failed
+```
+
+### `feed`
+
+```text
+reidm feed                                      # list the feeds, what each last did
+reidm feed add URL [--name NAME] [--include WORDS] [--exclude WORDS] [--every MINUTES]
+               [--queue QUEUE|now] [--dir FOLDER] [--take-existing]
+reidm feed set FEED [the same options] [--off | --on]
+reidm feed remove FEED                          # what it added stays in the list
+reidm feed check [FEED]                         # every feed when none is named
+reidm feed preview URL [--include WORDS] [--exclude WORDS]
+```
+
+Watches RSS and Atom feeds and downloads each new entry whose title matches: every word of
+`--include` (commas between words; `a|b` for either) and none of `--exclude`, any case. New
+entries go into *Download Later* by default, into another queue with `--queue NAME`, or start at
+once with `--queue now`. `FEED` is a feed's name or number. `add` names the feed after its own
+title unless `--name` is given, and checks it once: that first check only remembers what is there,
+unless `--take-existing`. `preview` shows what a filter would take, ✔ or ·, without saving anything.
+
+```text
+$ reidm feed add https://example.com/podcast.xml --include episode --queue now
+added Example Podcast (feed 1); new entries start at once
+12 entries there now; new ones are taken from the next check on
+$ reidm feed check
+feed 1: 1 new, 1 added
+```
+
 ### `queue`
 
 ```text
-reidm queue start
-reidm queue stop
+reidm queue                                    # list the queues
+reidm queue start [QUEUE]                      # Download Later when no queue is named
+reidm queue stop [QUEUE]
+reidm queue new NAME [--start HH:MM] [--stop HH:MM] [--days DAYS] [--limit KIB_S] [--at-once N]
+reidm queue set QUEUE [the same options]
+reidm queue delete QUEUE                       # its downloads move to Download Later
+reidm queue move DOWNLOAD QUEUE                # QUEUE `none` takes it out of every queue
 ```
 
-Starts or stops every download in the scheduled queue (those added with `--later` or moved there
-in the window), and prints how many — `1 download(s) started`. No more than *downloads at the same time* run at once; the
-rest wait their turn. The times and days the queue starts by itself are set in the window's
-*Scheduler*, or through [`/api/settings`](API.md#settings).
+`QUEUE` is a queue's name (any case) or its number, as `reidm queue` lists them; *Download Later*
+is number 1 and is always there.
+
+```text
+$ reidm queue new Night --start 01:00 --stop 07:00 --days weekdays --limit 2048 --at-once 2
+made Night (queue 2)
+$ reidm add --queue night https://example.com/big.iso
+1 queued, 0 resumed, 0 already complete, 0 failed
+$ reidm queue
+  1  Download Later  (0 download(s), 0 running) — no schedule
+  2  Night  (1 download(s), 0 running) — starts 01:00, stops 07:00, Mon,Tue,Wed,Thu,Fri; 2048 KiB/s, 2 at once
+```
+
+`start` and `stop` act on every download in that queue and print how many — `1 download(s)
+started`. No more than *downloads at the same time* run at once, nor more than a queue's
+`--at-once`; the rest wait their turn. `--days` takes `mon,tue,…`, `weekdays`, `weekend` or `all`;
+`--start off` / `--stop off` remove a time. *Download Later*'s own schedule is set in the window's
+*Queues and schedules…*, or through [`/api/settings`](API.md#settings).
 
 ### `when-done`
 
@@ -296,6 +419,97 @@ when everything is done: shutdown
 $ reidm when-done
 when everything is done: shutdown, in 54s (cancel with `reidm when-done none`)
 ```
+
+## AI models
+
+### `model`
+
+```text
+reidm model <org/name | address> [--include <pattern>]... [--folder <dir> | --lm-studio]
+                                 [--endpoint <mirror>] [--list] [--later]
+```
+
+Downloads a model from Hugging Face: reIDM's pick (one GGUF quantization, or the weights in one
+format), or the files matching `--include` patterns (`'*Q8_0*'`, `'*.onnx'`), each checked against
+its SHA-256, into `<download folder>/Models/<org>/<name>/`. `--list` only shows the files, with
+`*` beside the picked ones. A gated model's token comes from `HF_TOKEN` (never from the command
+line); a mirror from `--endpoint` or `HF_ENDPOINT`.
+
+```sh
+reidm model TheBloke/Llama-2-7B-GGUF --list
+reidm model TheBloke/Llama-2-7B-GGUF --include '*Q5_K_M*' --lm-studio
+```
+
+## Remote control
+
+### `remote`
+
+```text
+reidm remote                     # on or off, and the addresses to open on a phone
+reidm remote password            # set it: asked for, or REIDM_REMOTE_PASSWORD
+reidm remote on [--port 61080]
+reidm remote off
+```
+
+See [Server and remote control](SERVER.md).
+
+## Archives
+
+### `extract`
+
+```text
+reidm extract <id>
+```
+
+Extracts a finished archive into a folder beside it and waits until it is done. ZIP and tar.gz
+always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
+
+## Servers
+
+### `hosts`
+
+```text
+reidm hosts                      # what reIDM learnt: each server's connection limit
+reidm hosts forget <host>
+reidm hosts forget-all
+```
+
+When a server refuses extra connections, reIDM remembers how many worked and uses no more for
+that server's next downloads, for two weeks. Forget one when a server has raised its limit.
+
+## AI agents
+
+### `mcp`
+
+```text
+reidm mcp
+```
+
+A Model Context Protocol server on standard input and output, for AI agents: add it to an agent
+with `claude mcp add reidm -- reidm mcp` or its MCP settings. It starts the service if needed.
+See [AI agents](AI_AGENTS.md) for its tools.
+
+## aria2 RPC and Click'n'Load
+
+### `aria2`
+
+```text
+reidm aria2                       # is it on? its address and secret
+reidm aria2 on [--port 6800]
+reidm aria2 off
+reidm aria2 new-secret
+```
+
+reIDM answering aria2's JSON-RPC, for AriaNg, aria2 add-ons and scripts. See
+[aria2 RPC and Click'n'Load](USER_GUIDE.md#aria2-rpc-and-clicknload).
+
+### `click-n-load`
+
+```text
+reidm click-n-load [on|off]
+```
+
+reIDM answering Click'n'Load on port 9666; the links wait in the window's *Links from the browser*.
 
 ## Finding files on a page
 
@@ -342,15 +556,29 @@ Prints the folder to choose in the browser's *Load unpacked* (and refreshes it).
 
 ```text
 reidm install-host
+reidm install-host --dir <NativeMessagingHosts folder> [--firefox]
 reidm uninstall-host
 ```
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
-Chromium, Edge, Brave, Vivaldi and Opera for the current user. reIDM's extension uses it to
-start the service.
+Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user. reIDM's extension uses
+it to start the service.
 
-The service registers it by itself at every start, so `install-host` is mostly for repairing. A
-registration made by an installer is left alone.
+It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
+Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
+`com.awesome.downloader`), so those extensions hand their downloads to reIDM — but only where
+that app isn't installed: a working registration of the app's own, for you or for every user, is
+left alone. Off when *Take downloads from other managers' extensions* is off in Options; see
+[Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions).
+`uninstall-host` removes reIDM's registrations of those names too, never another app's.
+
+`--dir` writes every manifest into one folder instead, for a browser reIDM doesn't know: a
+profile of its own (`--user-data-dir`, whose `NativeMessagingHosts` folder it is), a portable
+browser. `--firefox` says the folder is Firefox's. The same rule applies there, and Awesome
+Downloader's unpacked extension is looked for in that profile as well.
+
+The service registers everything by itself at every start, so `install-host` is mostly for
+repairing. A registration made by an installer is left alone.
 
 ## Other
 

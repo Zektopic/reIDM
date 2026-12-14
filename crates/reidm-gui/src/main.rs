@@ -4,12 +4,15 @@
 //! the download list over the daemon's local JSON API. Downloads therefore continue when the
 //! window is closed, and the browser extension talks to the same daemon.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The settings test fixtures are large `json!` literals.
+#![recursion_limit = "256"]
 
 mod api;
 mod app;
 mod autostart;
 mod checksum;
 mod dropped;
+mod i18n;
 mod icons;
 mod model;
 mod notify;
@@ -19,6 +22,7 @@ mod playlist;
 mod torrent;
 mod prefs;
 mod queue;
+mod sound;
 mod theme;
 mod tray;
 mod view;

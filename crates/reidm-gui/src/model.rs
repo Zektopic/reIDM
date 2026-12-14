@@ -1,6 +1,7 @@
 //! Mirrors the daemon's JSON: the list's rows (`/api/downloads/rows`), settings and status.
 
 use serde::Deserialize;
+use crate::i18n::tr;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -29,11 +30,11 @@ pub enum Status {
 impl Status {
     pub fn label(&self) -> &'static str {
         match self {
-            Status::Queued => "Queued",
-            Status::Running => "Downloading",
-            Status::Paused => "Paused",
-            Status::Done => "Complete",
-            Status::Failed(_) => "Error",
+            Status::Queued => tr("Queued"),
+            Status::Running => tr("Downloading"),
+            Status::Paused => tr("Paused"),
+            Status::Done => tr("Complete"),
+            Status::Failed(_) => tr("Error"),
         }
     }
 
@@ -97,6 +98,8 @@ pub struct Item {
     pub speed_limit: Option<u64>,
     /// In the scheduled queue (*Download Later*).
     pub scheduled: bool,
+    /// With `scheduled`: the named queue, when not *Download Later*.
+    pub queue: Option<u32>,
     /// What a running download is busy with ("looking up the video"), when progress can't say.
     pub note: Option<String>,
     /// Connections transferring right now.
@@ -112,6 +115,8 @@ pub struct Item {
     /// Paused because a drive is too full; it carries on by itself when there is room, and
     /// `note` says which drive and how much.
     pub waiting_for_space: bool,
+    /// A finished archive's extraction, when there has been one.
+    pub extracted: Option<reidm_core::extract::Extraction>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -148,6 +153,8 @@ struct RowWire {
     #[serde(default)]
     scheduled: bool,
     #[serde(default)]
+    queue: Option<u32>,
+    #[serde(default)]
     note: Option<String>,
     #[serde(default)]
     connections: usize,
@@ -161,6 +168,8 @@ struct RowWire {
     checksum_ok: Option<Option<bool>>,
     #[serde(default)]
     waiting_for_space: bool,
+    #[serde(default)]
+    extracted: Option<reidm_core::extract::Extraction>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -189,6 +198,7 @@ impl From<RowWire> for Item {
             resumable: w.resumable,
             speed_limit: w.speed_limit,
             scheduled: w.scheduled,
+            queue: w.queue,
             note: w.note,
             connections: w.connections,
             parts: w.parts,
@@ -196,6 +206,7 @@ impl From<RowWire> for Item {
             order: w.order,
             checksum_ok: w.checksum_ok,
             waiting_for_space: w.waiting_for_space,
+            extracted: w.extracted,
         }
     }
 }
@@ -303,14 +314,14 @@ impl Category {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Category::All => "All Downloads",
-            Category::Video => "Video",
-            Category::Music => "Music",
-            Category::Images => "Images",
-            Category::Documents => "Documents",
-            Category::Compressed => "Compressed",
-            Category::Programs => "Programs",
-            Category::Other => "Other",
+            Category::All => tr("All Downloads"),
+            Category::Video => tr("Video"),
+            Category::Music => tr("Music"),
+            Category::Images => tr("Images"),
+            Category::Documents => tr("Documents"),
+            Category::Compressed => tr("Compressed"),
+            Category::Programs => tr("Programs"),
+            Category::Other => tr("Other"),
         }
     }
 
@@ -328,6 +339,8 @@ pub enum View {
     Finished,
     /// The scheduled queue: everything added with *Download Later*.
     Queue,
+    /// A named queue, by number.
+    Named(u32),
 }
 
 impl View {
@@ -336,16 +349,18 @@ impl View {
             View::Category(c) => c.matches(it),
             View::Unfinished => it.status != Status::Done,
             View::Finished => it.status == Status::Done,
-            View::Queue => it.scheduled && it.status != Status::Done,
+            View::Queue => it.scheduled && it.queue.is_none() && it.status != Status::Done,
+            View::Named(q) => it.scheduled && it.queue == Some(*q) && it.status != Status::Done,
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
             View::Category(c) => c.label(),
-            View::Unfinished => "Unfinished",
-            View::Finished => "Finished",
-            View::Queue => "Scheduled queue",
+            View::Unfinished => tr("Unfinished"),
+            View::Finished => tr("Finished"),
+            View::Queue => tr("Download Later"),
+            View::Named(_) => tr("Queue"),
         }
     }
 }
@@ -379,6 +394,12 @@ pub struct Settings {
     pub limit_enabled: bool,
     #[serde(default)]
     pub schedule: Schedule,
+    /// Named queues besides *Download Later*.
+    #[serde(default)]
+    pub queues: Vec<reidm_core::QueueDef>,
+    /// RSS feeds being watched.
+    #[serde(default)]
+    pub feeds: Vec<reidm_core::feeds::FeedDef>,
     #[serde(default)]
     pub folders: Folders,
     #[serde(default)]
@@ -411,6 +432,46 @@ pub struct Settings {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    /// Take downloads from other download managers' browser extensions; `None` from a service
+    /// that can't.
+    #[serde(default)]
+    pub other_extensions: Option<bool>,
+    /// aria2 RPC and Click'n'Load; `None` from a service that can't.
+    #[serde(default)]
+    pub aria2_rpc: Option<bool>,
+    #[serde(default)]
+    pub aria2_port: Option<u16>,
+    #[serde(default)]
+    pub aria2_secret: Option<String>,
+    #[serde(default)]
+    pub aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    pub click_n_load: Option<bool>,
+    /// Subtitles and SponsorBlock for videos; `None` from a service that can't.
+    #[serde(default)]
+    pub video_subtitles: Option<String>,
+    #[serde(default)]
+    pub video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    pub video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    pub extract_archives: Option<bool>,
+    /// Remote control from the local network; `None` from a service that can't.
+    #[serde(default)]
+    pub remote_access: Option<bool>,
+    #[serde(default)]
+    pub remote_port: Option<u16>,
+    #[serde(default)]
+    pub remote_password_set: Option<bool>,
+    /// Which sites the browser's cookies may be used for; `None` from a service that can't.
+    #[serde(default)]
+    pub browser_cookies: Option<reidm_core::CookiePolicy>,
+    #[serde(default)]
+    pub pause_when_metered: Option<bool>,
+    #[serde(default)]
+    pub data_quota_mib: Option<u64>,
+    #[serde(default)]
+    pub data_quota_per: Option<reidm_core::QuotaPer>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
@@ -521,7 +582,7 @@ pub fn free_space_line(free: &[FreeSpace], download_dir: Option<&str>) -> Option
     let known: Vec<(&str, u64)> = free.iter().filter_map(|f| Some((f.path.as_str(), f.free?))).collect();
     let main = known.iter().find(|(p, _)| Some(*p) == download_dir).or_else(|| known.first())?;
     let tip = known.iter().map(|(p, n)| format!("{p}: {} free", size_human(*n))).collect::<Vec<_>>().join("\n");
-    Some((format!("{} free", size_human(main.1)), tip, main.1 < 1_000_000_000))
+    Some((crate::i18n::trf("{size} free", &[("size", &size_human(main.1))]), tip, main.1 < 1_000_000_000))
 }
 
 /// When reIDM's own browser extension last checked in.

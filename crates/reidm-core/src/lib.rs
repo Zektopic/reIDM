@@ -7,14 +7,23 @@
 
 pub mod category;
 pub mod checksum;
+pub mod debrid;
 mod disk;
+pub mod extract;
+pub mod feeds;
+pub mod ftp;
+pub mod gallery;
 pub mod grabber;
+pub mod hf;
+pub mod hosts;
 mod limiter;
 pub mod lists;
 pub mod media;
+pub mod network;
 pub mod power;
 pub mod queue;
 pub mod schedule;
+pub mod stats;
 mod settings;
 mod space;
 mod store;
@@ -27,14 +36,14 @@ pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
-pub use settings::{Performance, Profile, Proxy, ProxyKind, ProxyMode, Settings, SettingsPatch};
+pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -100,6 +109,10 @@ pub struct Request {
     /// differs is kept, and the download fails saying so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<Checksum>,
+    /// An `Authorization` header (a Hugging Face token for a gated model). Kept like the
+    /// cookies, and like them never shown back by the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
 }
 
 /// How to add a download, beyond what to fetch.
@@ -114,6 +127,9 @@ pub struct AddOptions {
     /// is something for the browser to open, not for reIDM to save.
     #[serde(default)]
     pub refuse_html: bool,
+    /// Into this named queue (implies `later`); `None` or 1 is *Download Later*.
+    #[serde(default)]
+    pub queue: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -250,6 +266,9 @@ pub struct Item {
     /// Part of the scheduled queue (*Download Later*).
     #[serde(default)]
     pub scheduled: bool,
+    /// With `scheduled`: which named queue, when not *Download Later* (queue 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u32>,
     /// What a running download is busy with when its progress can't say it: a video download
     /// fetching yt-dlp, looking up the video, joining video and audio. Cleared when it stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +276,9 @@ pub struct Item {
     /// A torrent's name, files, peers and what it has shared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentStatus>,
+    /// A finished archive's extraction, when there has been one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extracted: Option<extract::Extraction>,
     /// Where the unfinished data is, once there is some. Recorded rather than worked out again
     /// each time, so that changing the temporary folder (or losing the settings) does not start
     /// every unfinished download again from nothing and leave its old data behind. Lists from
@@ -407,6 +429,8 @@ struct Live {
     /// Stopped because the disk is too full to carry on, and why: it then waits for room
     /// instead of for the user.
     no_space: Arc<Mutex<Option<String>>>,
+    /// The limit its named queue's running downloads share, when it is in one.
+    queue_limiter: Option<Arc<Limiter>>,
 }
 
 impl Live {
@@ -419,6 +443,7 @@ impl Live {
             requeue: Arc::default(),
             removed: Arc::default(),
             no_space: Arc::default(),
+            queue_limiter: None,
         }
     }
 
@@ -481,6 +506,19 @@ struct Inner {
     /// (the sentinel is a value no limit can take).
     torrent_down_bps: AtomicU64,
     torrent_up_bps: AtomicU64,
+    /// How many connections each server allows, as learnt from its refusals.
+    hosts: hosts::Hosts,
+    /// Each named queue's shared speed limit, by queue.
+    queue_limiters: Mutex<HashMap<u32, Arc<Limiter>>>,
+    /// What each RSS feed has seen and taken.
+    feeds: feeds::Store,
+    /// Which hosts each debrid service supports.
+    debrid_hosts: debrid::Hosts,
+    /// What was downloaded, by day and site.
+    stats: stats::Stats,
+    /// Why downloads are held (a metered connection, a data quota used up): nothing starts while
+    /// there is a reason.
+    hold: Mutex<Option<String>>,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -495,18 +533,50 @@ impl Drop for Inner {
 #[derive(Clone)]
 pub struct Manager(Arc<Inner>);
 
+/// The folder of a **portable** copy: the one its programs are in, when a file named `portable`
+/// (or `portable.txt`) is there. Such a copy keeps its list, settings and downloads in that
+/// folder and registers nothing with the computer, so it can live on a USB stick.
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    portable_at(dir).then(|| dir.to_path_buf())
+}
+
+/// Is the folder `dir` a portable copy's?
+pub fn portable_at(dir: &Path) -> bool {
+    ["portable", "portable.txt"].iter().any(|n| dir.join(n).is_file())
+}
+
 /// Where the list, settings and token live. `REIDM_DATA_DIR` moves it — the only way to on
 /// Windows and macOS, whose folders don't follow the environment the way `XDG_DATA_HOME` does.
+/// A portable copy keeps them in `data` beside itself.
 pub fn default_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("REIDM_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
+    }
+    if let Some(p) = portable_dir() {
+        return p.join("data");
     }
     directories::ProjectDirs::from("com", "Zektopic", "reIDM")
         .map(|d| d.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from(".reidm"))
 }
 
+/// Whether the saved settings in `data_dir` let reIDM serve other download managers' browser
+/// extensions (`Settings::other_extensions`): for `reidm install-host`, which runs without the
+/// service. A missing or unreadable file is a first run's setting, on.
+pub fn other_extensions_on(data_dir: &Path) -> bool {
+    std::fs::read(data_dir.join("settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["other_extensions"].as_bool())
+        .unwrap_or(true)
+}
+
 pub fn default_download_dir() -> PathBuf {
+    if let Some(p) = portable_dir() {
+        return p.join("Downloads");
+    }
     let dirs = directories::UserDirs::new();
     pick_download_dir(dirs.as_ref().and_then(|d| d.download_dir().map(Path::to_path_buf)), dirs.as_ref().map(|d| d.home_dir().to_path_buf()))
 }
@@ -923,6 +993,12 @@ impl Manager {
             refresh: Mutex::new(None),
             torrents: tokio::sync::OnceCell::new(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
+            hosts: hosts::Hosts::load(data_dir),
+            queue_limiters: Mutex::default(),
+            feeds: feeds::Store::load(data_dir),
+            debrid_hosts: debrid::Hosts::default(),
+            stats: stats::Stats::load(data_dir),
+            hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -952,6 +1028,65 @@ impl Manager {
         w
     }
 
+    /// Extract a finished archive into a folder beside it, in the background; its progress and
+    /// outcome are the item's [`Item::extracted`]. Refused for what isn't a finished archive.
+    pub fn extract(&self, id: u64) -> Result<()> {
+        let path = {
+            let mut db = self.0.db.lock().unwrap();
+            let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
+            if it.status != Status::Done {
+                bail!("only a finished download can be extracted");
+            }
+            if it.torrent.is_some() || it.request.media.is_some() {
+                bail!("a torrent's or a video's files are not extracted by reIDM");
+            }
+            if extract::kind_of(&it.path).is_none() {
+                bail!("{} is not an archive reIDM extracts (ZIP, tar.gz, and with 7-Zip 7z and RAR)", it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+            if matches!(it.extracted, Some(extract::Extraction::Running)) {
+                bail!("it is being extracted already");
+            }
+            if !it.path.is_file() {
+                bail!("{} is no longer there", it.path.display());
+            }
+            let path = it.path.clone();
+            if let Some(it) = db.items.get_mut(&id) {
+                it.extracted = Some(extract::Extraction::Running);
+            }
+            path
+        };
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let floor = me.settings().min_free_space_mib << 20;
+            let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
+            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
+                Ok((folder, files)) => {
+                    tracing::info!("download {id}: extracted {files} file(s) into {}", folder.display());
+                    extract::Extraction::Done { folder, files }
+                }
+                Err(e) => {
+                    tracing::warn!("download {id}: extraction failed: {e:#}");
+                    extract::Extraction::Failed { error: format!("{e:#}") }
+                }
+            };
+            if let Some(it) = me.0.db.lock().unwrap().items.get_mut(&id) {
+                it.extracted = Some(outcome);
+            }
+            me.save();
+        });
+        Ok(())
+    }
+
+    /// What has been learnt about servers' connection limits, host by host.
+    pub fn host_limits(&self) -> Vec<(String, hosts::Limit)> {
+        self.0.hosts.list()
+    }
+
+    /// Forget a server's learnt limit (every server's for `None`); how many were forgotten.
+    pub fn forget_host_limit(&self, host: Option<&str>) -> usize {
+        self.0.hosts.forget(host)
+    }
+
     pub fn settings(&self) -> Settings {
         self.0.settings.lock().unwrap().clone()
     }
@@ -979,6 +1114,9 @@ impl Manager {
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the temporary folder", d.display()))?;
         }
+        if patch.debrid.is_some() {
+            self.0.debrid_hosts.clear();
+        }
         let limit = {
             let mut s = self.0.settings.lock().unwrap();
             // Applied to a copy first: a proxy the HTTP client can't use is refused with nothing
@@ -992,6 +1130,8 @@ impl Manager {
         };
         self.0.limiter.set_rate(limit);
         self.torrent_limits();
+        self.queues_changed();
+        self.feeds_changed();
         // Raising the limit should let waiting downloads start now, not at the next completion.
         self.pump();
         self.save_settings().context("the new options apply now, but could not be saved for next time")
@@ -1167,7 +1307,8 @@ impl Manager {
         Ok(out)
     }
 
-    async fn add_checked_inner(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
+    async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
+        self.cookie_policy(&mut req);
         // A torrent is checked by the torrent engine when it starts, not with a ranged GET —
         // except a .torrent file on the web, which is fetched here with the browser's cookies
         // (a private tracker wants them) and added from what arrives.
@@ -1179,9 +1320,17 @@ impl Manager {
         if req.torrent.is_some() || torrent::is_torrent_url(&req.url) {
             return self.add_off_runtime(req, opts, None).await;
         }
+        // An FTP address: signing in and asking its size is the check.
+        if ftp::is_ftp(&req.url) && req.media.is_none() {
+            match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+                Ok(r) => r?,
+                Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
+            };
+            return self.add_off_runtime(req, opts, None).await;
+        }
         let u = url::Url::parse(&req.url).context("invalid URL")?;
         if !matches!(u.scheme(), "http" | "https") {
-            bail!("unsupported scheme {:?} (only http/https)", u.scheme());
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         let key = url_key(&u);
         let known = self.0.db.lock().unwrap().with_key(&key).any(|i| same_media(i, req.media.as_ref()));
@@ -1215,8 +1364,12 @@ impl Manager {
             req.torrent = Some(TorrentRequest::default());
         }
         let torrent_ok = req.torrent.is_some() && u.scheme() == "magnet";
-        if !matches!(u.scheme(), "http" | "https") && !torrent_ok {
-            bail!("unsupported scheme {:?} (only http/https, and magnet links)", u.scheme());
+        let ftp_ok = matches!(u.scheme(), "ftp" | "ftps") && req.media.is_none() && req.torrent.is_none();
+        if ftp_ok {
+            ftp::target(&req.url)?;
+        }
+        if !matches!(u.scheme(), "http" | "https") && !torrent_ok && !ftp_ok {
+            bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
@@ -1262,6 +1415,9 @@ impl Manager {
     /// Put one prepared request into the list, or recognise it as one already there. The caller
     /// holds the list and the live set; `claimed` is every path the list's downloads use.
     fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> AddOutcome {
+        // Into a named queue means waiting for that queue, as *Download Later* does.
+        let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
+        let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
         let Prepared { mut req, key, dir, hint, probe, candidates } = p;
         let existing = db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id);
         if let Some(id) = existing {
@@ -1297,6 +1453,7 @@ impl Manager {
                 if opts.later {
                     it.status = Status::Paused;
                     it.scheduled = true;
+                    it.queue = queue;
                 }
                 return AddOutcome { id, outcome: Outcome::Existing };
             }
@@ -1337,8 +1494,10 @@ impl Manager {
             last_modified: None,
             speed_limit: None,
             scheduled: opts.later,
+            queue,
             note: None,
             torrent: None,
+            extracted: None,
             part: None,
             replace: false,
             order: db.next_order,
@@ -1359,7 +1518,8 @@ impl Manager {
         AddOutcome { id, outcome: Outcome::New }
     }
 
-    fn add_inner(&self, req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+        self.cookie_policy(&mut req);
         let p = self.prepare(req, probe)?;
         std::fs::create_dir_all(&p.dir).with_context(|| format!("cannot use {} as the download folder", p.dir.display()))?;
         let mut fx = Effects::default();
@@ -1385,7 +1545,10 @@ impl Manager {
 
     /// Like adding each in turn, but the list is locked and saved once for the lot: ten
     /// thousand links take a moment, not the minutes that saving the list after each took.
-    pub fn add_many_with(&self, reqs: Vec<Request>, opts: AddOptions) -> Vec<(String, Result<AddOutcome>)> {
+    pub fn add_many_with(&self, mut reqs: Vec<Request>, opts: AddOptions) -> Vec<(String, Result<AddOutcome>)> {
+        for r in &mut reqs {
+            self.cookie_policy(r);
+        }
         let mut prepared: Vec<(String, Result<Prepared>)> = reqs.into_iter().map(|r| (r.url.clone(), self.prepare(r, None))).collect();
         // Each folder once, not once per link.
         let mut dirs: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
@@ -1441,6 +1604,9 @@ impl Manager {
     /// afterwards let two concurrent calls both pick the same download and run it twice, two
     /// transfers writing one part file until one renamed it away from under the other.
     pub fn pump(&self) {
+        if self.0.hold.lock().unwrap().is_some() {
+            return;
+        }
         let limit = self.0.settings.lock().unwrap().max_concurrent.max(1);
         let mut to_start = Vec::new();
         {
@@ -1455,10 +1621,35 @@ impl Manager {
             // first in the queue's order goes first.
             let mut waiting: Vec<(u64, &Item)> = db.items.values().filter(|it| it.status == Status::Queued && !live.contains_key(&it.id)).map(|it| (it.order, &**it)).collect();
             waiting.sort_unstable_by_key(|(order, it)| (*order, it.id));
-            for (_, it) in waiting.into_iter().take(free) {
-                let l = Live::new(it.downloaded, it.speed_limit, &self.0.rev);
+            // A named queue runs no more of its downloads at once than it allows.
+            let queues = self.0.settings.lock().unwrap().queues.clone();
+            let queue_of = |it: &Item| it.scheduled.then(|| it.queue.unwrap_or(DEFAULT_QUEUE));
+            let mut running: HashMap<u32, usize> = HashMap::new();
+            for id in live.keys() {
+                if let Some(q) = db.items.get(id).and_then(|it| queue_of(it)) {
+                    *running.entry(q).or_default() += 1;
+                }
+            }
+            let mut started = 0;
+            for (_, it) in waiting {
+                if started >= free {
+                    break;
+                }
+                let q = queue_of(it);
+                let def = q.and_then(|q| queues.iter().find(|d| d.id == q));
+                if let Some(d) = def.filter(|d| d.max_concurrent > 0) {
+                    if running.get(&d.id).copied().unwrap_or(0) >= d.max_concurrent {
+                        continue;
+                    }
+                }
+                let mut l = Live::new(it.downloaded, it.speed_limit, &self.0.rev);
+                if let Some(d) = def {
+                    *running.entry(d.id).or_default() += 1;
+                    l.queue_limiter = Some(self.queue_limiter(d.id, d.speed_limit));
+                }
                 live.insert(it.id, l.clone());
                 to_start.push((it.id, l));
+                started += 1;
             }
         }
         for (id, live) in to_start {
@@ -1674,9 +1865,108 @@ impl Manager {
                 bail!("that download is already complete");
             }
             it.scheduled = scheduled;
+            // In or out of *Download Later*: either way, no named queue.
+            it.queue = None;
         }
         self.save();
         Ok(())
+    }
+
+    /// After the named queues changed: a new speed limit applies to what is running now, and a
+    /// deleted queue's downloads go to *Download Later* rather than into no queue at all.
+    fn queues_changed(&self) {
+        let queues = self.settings().queues;
+        {
+            let mut m = self.0.queue_limiters.lock().unwrap();
+            m.retain(|id, _| queues.iter().any(|q| q.id == *id));
+            for q in &queues {
+                if let Some(l) = m.get(&q.id) {
+                    l.set_rate(q.speed_limit);
+                }
+            }
+        }
+        let moved = {
+            let mut db = self.0.db.lock().unwrap();
+            let gone: Vec<u64> = db.items.values().filter(|it| it.queue.is_some_and(|q| !queues.iter().any(|d| d.id == q))).map(|it| it.id).collect();
+            for id in &gone {
+                if let Some(it) = db.items.get_mut(id) {
+                    it.queue = None;
+                }
+            }
+            gone.len()
+        };
+        if moved > 0 {
+            tracing::info!("{moved} download(s) moved to Download Later: their queue was deleted");
+            self.save();
+        }
+    }
+
+    /// The shared limiter of named queue `id`, at `rate` (bytes per second; 0 for none).
+    fn queue_limiter(&self, id: u32, rate: u64) -> Arc<Limiter> {
+        let mut m = self.0.queue_limiters.lock().unwrap();
+        let l = m.entry(id).or_insert_with(|| Arc::new(Limiter::new(rate))).clone();
+        if l.rate() != rate {
+            l.set_rate(rate);
+        }
+        l
+    }
+
+    /// Move a download into queue `queue` (1 is *Download Later*), or out of every queue.
+    pub fn set_queue(&self, id: u64, queue: Option<u32>) -> Result<()> {
+        if let Some(q) = queue.filter(|q| *q != DEFAULT_QUEUE) {
+            if !self.settings().queues.iter().any(|d| d.id == q) {
+                bail!("there is no queue {q}");
+            }
+        }
+        self.set_scheduled(id, queue.is_some())?;
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.queue = queue.filter(|q| *q != DEFAULT_QUEUE);
+        }
+        self.save();
+        Ok(())
+    }
+
+    fn in_queue(it: &Item, queue: u32) -> bool {
+        it.scheduled && it.queue.unwrap_or(DEFAULT_QUEUE) == queue
+    }
+
+    /// Start every stopped download in queue `queue`. Returns how many were started.
+    pub fn start_queue_id(&self, queue: u32) -> usize {
+        let n = {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let ids: Vec<u64> = db.items.values().filter(|it| Self::in_queue(it, queue) && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
+            for id in &ids {
+                if let Some(it) = db.items.get_mut(id) {
+                    it.status = Status::Queued;
+                    it.waiting_for_space = false;
+                }
+            }
+            ids.len()
+        };
+        self.save();
+        self.pump();
+        n
+    }
+
+    /// Stop every download in queue `queue`. Returns how many were running.
+    pub fn stop_queue_id(&self, queue: u32) -> usize {
+        let running: Vec<u64> = {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, queue) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
+            for id in queued {
+                if let Some(it) = db.items.get_mut(&id) {
+                    it.status = Status::Paused;
+                }
+            }
+            running
+        };
+        for id in &running {
+            self.pause(*id);
+        }
+        self.save();
+        running.len()
     }
 
     /// Start every stopped download in the scheduled queue (*Start queue*). They still go
@@ -1687,7 +1977,7 @@ impl Manager {
             let live = self.0.live.lock().unwrap();
             // Found first, then taken for changing one by one: taking every item would count
             // all of them as changed.
-            let ids: Vec<u64> = db.items.values().filter(|it| it.scheduled && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
+            let ids: Vec<u64> = db.items.values().filter(|it| Self::in_queue(it, DEFAULT_QUEUE) && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
             for id in &ids {
                 if let Some(it) = db.items.get_mut(id) {
                     it.status = Status::Queued;
@@ -1706,7 +1996,7 @@ impl Manager {
         let running: Vec<u64> = {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
-            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| i.scheduled && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
+            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, DEFAULT_QUEUE) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
             for id in queued {
                 if let Some(it) = db.items.get_mut(&id) {
                     it.status = Status::Paused;
@@ -1721,27 +2011,131 @@ impl Manager {
         running.len()
     }
 
+    /// Drop the browser's cookies from `req` unless the cookie setting lets its site have them.
+    pub fn cookie_policy(&self, req: &mut Request) {
+        if req.cookie.is_some() && !self.0.settings.lock().unwrap().browser_cookies.allows(&req.url) {
+            tracing::debug!("not using the browser's cookies for {}: Options say not for that site", hosts::host_of(&req.url).unwrap_or_default());
+            req.cookie = None;
+        }
+    }
+
+    /// What was downloaded, by day and by site.
+    pub fn statistics(&self) -> stats::Data {
+        self.0.stats.data.lock().unwrap().clone()
+    }
+
+    pub fn clear_statistics(&self) {
+        self.0.stats.clear();
+    }
+
+    /// Why downloads are held, if they are.
+    pub fn hold(&self) -> Option<String> {
+        self.0.hold.lock().unwrap().clone()
+    }
+
+    /// Hold downloads for `why`, or let them run again (`None`). Holding stops what runs and puts
+    /// it back to wait, so it carries on by itself once the hold ends.
+    fn set_hold(&self, why: Option<String>) {
+        let was = std::mem::replace(&mut *self.0.hold.lock().unwrap(), why.clone());
+        match (was.is_some(), &why) {
+            (false, Some(w)) => {
+                tracing::info!("holding downloads: {w}");
+                for l in self.0.live.lock().unwrap().values() {
+                    l.requeue.store(true, Ordering::SeqCst);
+                    l.cancel.set();
+                }
+            }
+            (true, None) => {
+                tracing::info!("downloads may run again");
+                self.pump();
+            }
+            _ => {}
+        }
+    }
+
+    /// Why the data quota holds downloads now, if it does.
+    fn quota_reason(&self) -> Option<String> {
+        let s = self.settings();
+        let quota = s.data_quota_mib.checked_mul(1 << 20).filter(|q| *q > 0)?;
+        let data = self.0.stats.data.lock().unwrap();
+        let today = stats::today();
+        let (used, per) = match s.data_quota_per {
+            settings::QuotaPer::Day => (data.day(today).bytes, "today"),
+            settings::QuotaPer::Month => (data.month(today).bytes, "this month"),
+        };
+        (used >= quota).then(|| format!("the data quota for {per} is used up ({} MiB of {} MiB)", used >> 20, s.data_quota_mib))
+    }
+
+    /// Count what arrives, keep the statistics saved, and hold downloads while the connection is
+    /// metered or the data quota is used up (when asked to).
+    fn spawn_network_watch(&self) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut ticks: u64 = 0;
+            let mut metered: Option<bool> = None;
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                ticks += 1;
+                let running: Vec<(u64, u64, Option<String>)> = {
+                    let db = me.0.db.lock().unwrap();
+                    let live = me.0.live.lock().unwrap();
+                    live.iter().map(|(id, l)| (*id, l.progress.load(Ordering::Relaxed), db.items.get(id).and_then(|i| hosts::host_of(&i.request.url)))).collect()
+                };
+                me.0.stats.sample(&running);
+                if ticks.is_multiple_of(20) {
+                    me.0.stats.save();
+                }
+                // Asked once a minute: the check runs a system program.
+                if me.settings().pause_when_metered {
+                    if ticks % 20 == 1 {
+                        metered = tokio::task::spawn_blocking(network::metered).await.ok().flatten();
+                    }
+                } else {
+                    metered = None;
+                }
+                let why = if metered == Some(true) { Some("the connection is metered".to_string()) } else { me.quota_reason() };
+                if why != me.hold() {
+                    me.set_hold(why);
+                }
+            }
+        });
+    }
+
     /// Run the scheduler for as long as the process lives — and the look for room for
     /// downloads waiting for space. Call once, from the daemon.
     pub fn spawn_scheduler(&self) {
         self.spawn_space_watch();
+        self.spawn_network_watch();
         let me = self.clone();
         tokio::spawn(async move {
             let mut prev = chrono::Local::now().naive_local();
             loop {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let now = chrono::Local::now().naive_local();
-                let sched = me.settings().schedule;
-                match sched.due(prev, now) {
-                    Some(schedule::Action::Start) => {
-                        let n = me.start_queue();
-                        tracing::info!("scheduler: started the queue ({n} download(s))");
+                let s = me.settings();
+                // *Download Later*'s schedule, then each named queue's.
+                let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
+                // Feeds whose time has come, each checked on its own.
+                for id in me.feeds_due() {
+                    let m = me.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = m.check_feed(id).await {
+                            tracing::warn!("feed {id}: {e:#}");
+                        }
+                    });
+                }
+                for (id, name, sched) in schedules {
+                    match sched.due(prev, now) {
+                        Some(schedule::Action::Start) => {
+                            let n = me.start_queue_id(id);
+                            tracing::info!("scheduler: started {name} ({n} download(s))");
+                        }
+                        Some(schedule::Action::Stop) => {
+                            let n = me.stop_queue_id(id);
+                            tracing::info!("scheduler: stopped {name} ({n} running)");
+                        }
+                        None => {}
                     }
-                    Some(schedule::Action::Stop) => {
-                        let n = me.stop_queue();
-                        tracing::info!("scheduler: stopped the queue ({n} running)");
-                    }
-                    None => {}
                 }
                 prev = scheduler_mark(prev, now);
             }
@@ -1895,6 +2289,7 @@ impl Manager {
         let me = self.clone();
         tokio::spawn(async move {
             me.set_status(id, Status::Running);
+            me.0.stats.begin(id, live.progress.load(Ordering::Relaxed));
             // Saved now, not at the first progress: a video download can spend a while fetching
             // yt-dlp first, and `reidm list` reads the saved list.
             me.save();
@@ -1907,6 +2302,15 @@ impl Manager {
                     Status::Failed(format!("{e:#}"))
                 }
             };
+            let done = st == Status::Done;
+            // What arrived since the statistics last looked counts too.
+            let host = me.get(id).and_then(|i| hosts::host_of(&i.request.url));
+            me.0.stats.end(id, live.progress.load(Ordering::Relaxed), host.as_deref());
+            match &st {
+                Status::Done => me.0.stats.finished(true),
+                Status::Failed(_) => me.0.stats.finished(false),
+                _ => {}
+            }
             let removed = {
                 // Under both locks, so a Resume or Remove arriving now either sees the download
                 // still live (and leaves its request in `live`) or sees it stopped.
@@ -1924,6 +2328,7 @@ impl Manager {
                         it.finished_at = Some(now_secs());
                         // A finished download leaves the scheduled queue.
                         it.scheduled = false;
+                        it.queue = None;
                         it.replace = false;
                     }
                     let no_space = live.no_space.lock().unwrap().take();
@@ -1948,6 +2353,15 @@ impl Manager {
             }
             me.save_now();
             me.pump();
+            // An archive is extracted when it is done, if the settings say so.
+            if done && me.settings().extract_archives {
+                let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
+                if auto {
+                    if let Err(e) = me.extract(id) {
+                        tracing::warn!("download {id}: not extracted: {e:#}");
+                    }
+                }
+            }
         });
     }
 
@@ -1995,6 +2409,7 @@ impl Manager {
         put(header::REFERER, &req.referer);
         put(header::COOKIE, &req.cookie);
         put(header::USER_AGENT, &req.user_agent);
+        put(header::AUTHORIZATION, &req.authorization);
         h
     }
 
@@ -2044,6 +2459,30 @@ impl Manager {
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
         }
+        if ftp::is_ftp(&item.request.url) {
+            return self.run_ftp(id, live, item).await;
+        }
+        // A file host one of the debrid accounts supports: this run fetches the account's direct
+        // link (asked afresh each time, since they expire), and the list keeps the host's link.
+        let (mut debrid_name, mut debrid_req) = (None, None);
+        let accounts = self.settings().debrid;
+        if accounts.iter().any(|a| a.enabled) {
+            let http = self.http();
+            if let Some(a) = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await {
+                let d = tokio::select! {
+                    d = debrid::unrestrict(&http, &a, &item.request.url) => d?,
+                    _ = live.cancel.cancelled() => return Ok(false),
+                };
+                tracing::info!("download {id}: through {}", a.service.name());
+                // The host's cookies and page mean nothing to the service's servers.
+                item.request.url = d.link;
+                item.request.cookie = None;
+                item.request.referer = None;
+                item.request.authorization = None;
+                debrid_name = d.filename.map(|n| sanitize_filename(&n));
+                debrid_req = Some(item.request.clone());
+            }
+        }
         // Downloaded, but it failed its checksum: resuming it checks the file again (the
         // expected value may have been the wrong one) rather than fetching it a second time.
         if item.checksum_ok == Some(false) && item.path.is_file() && !item.segments.is_empty() && item.segments.iter().all(Segment::complete) {
@@ -2059,7 +2498,7 @@ impl Manager {
             };
             // The server's name can say a different type than the address did: file it in that
             // type's folder, unless a folder was asked for.
-            let server_name = p.filename.as_deref().filter(|_| item.request.filename.is_none()).map(sanitize_filename);
+            let server_name = p.filename.as_deref().map(sanitize_filename).or(debrid_name).filter(|_| item.request.filename.is_none());
             let dir = match (&server_name, &item.request.dir) {
                 (None, _) => None,
                 (Some(_), Some(d)) => Some(d.clone()),
@@ -2093,6 +2532,10 @@ impl Manager {
                 slot.last_modified = p.last_modified;
                 slot.segments = initial_segments(p.size, p.resumable, n);
                 item = (**slot).clone();
+            }
+            // The list keeps the host's link; this run goes on with the direct one.
+            if let Some(r) = &debrid_req {
+                item.request = r.clone();
             }
             // Now that its size is known.
             if let Some(why) = self.short_of_space(&item).await {
@@ -2147,7 +2590,9 @@ impl Manager {
         let splittable = item.resumable && item.size.is_some_and(|s| s >= MIN_SPLIT);
         let incomplete = item.segments.iter().filter(|s| !s.complete()).count();
         let opts = self.settings();
-        let connections = opts.connections.max(1);
+        // No more than the server has been seen to allow: asking for more only gets refused.
+        let allowed = hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
+        let connections = allowed.map_or(opts.connections, |a| a.min(opts.connections)).max(1);
         let workers = match (incomplete, splittable) {
             (0, _) => 0,
             // More connections than ranges is fine: the extra ones split the largest range.
@@ -2394,7 +2839,16 @@ impl Manager {
                 // range back and bows out: many servers cap connections per client, and carrying
                 // on with fewer beats failing the whole download.
                 if p.workers > 0 && !is_fatal(&e) && !ctx.live.cancel.load(Ordering::SeqCst) {
-                    tracing::info!("download {}: dropping a connection ({e:#}); {} still working", ctx.id, p.workers);
+                    let working = p.workers;
+                    drop(p);
+                    tracing::info!("download {}: dropping a connection ({e:#}); {working} still working", ctx.id);
+                    // A refusal (not a broken line) says how many the server allows: the next
+                    // download from it starts with that many.
+                    if is_busy(&e) {
+                        if let Some(h) = hosts::host_of(&ctx.url) {
+                            self.0.hosts.learn(&h, working);
+                        }
+                    }
                     return Ok(());
                 }
                 return Err(e);
@@ -2563,6 +3017,9 @@ impl Manager {
             let want = chunk.len() as u64;
             // Pace first, then claim: the claim should cover a write, not a wait.
             ctx.live.limiter.take(want, cancel.cancelled()).await;
+            if let Some(q) = &ctx.live.queue_limiter {
+                q.take(want, cancel.cancelled()).await;
+            }
             self.0.limiter.take(want, cancel.cancelled()).await;
             // How much of this chunk is still ours: another connection may have taken the far
             // end of the range since the request went out. What is taken is claimed until it
@@ -2654,6 +3111,20 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_portable_copy_is_known_by_its_marker_file() {
+        let d = std::env::temp_dir().join(format!("reidm-portable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!portable_at(&d));
+        std::fs::write(d.join("portable.txt"), b"").unwrap();
+        assert!(portable_at(&d));
+        std::fs::remove_file(d.join("portable.txt")).unwrap();
+        std::fs::create_dir(d.join("portable")).unwrap();
+        assert!(!portable_at(&d), "a folder named so is not the marker");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 

@@ -56,6 +56,7 @@ impl Default for OptionsDialog {
 struct Asked {
     integration: bool,
     scheduler: bool,
+    debrid: bool,
     check_updates: bool,
 }
 
@@ -178,12 +179,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.prefs.advanced_settings, "Advanced settings").on_hover_text("Adds a tab with every setting, for fine-tuning");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel")).clicked() {
+                    if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                         cancel = true;
                     }
                     // Without the settings as they are, Save would have nothing to compare with
                     // and could only write the defaults shown over the user's own.
-                    if ui.add_enabled(loaded && problem.is_none(), egui::Button::new(RichText::new("Save").strong()).min_size(Vec2::new(90.0, 28.0))).clicked() {
+                    if ui.add_enabled(loaded && problem.is_none(), egui::Button::new(RichText::new(tr("Save")).strong()).min_size(Vec2::new(90.0, 28.0))).clicked() {
                         save = true;
                     }
                 });
@@ -191,6 +192,9 @@ impl App {
         });
         if asked.integration {
             self.show_integration = true;
+        }
+        if asked.debrid {
+            self.open_debrid();
         }
         if asked.scheduler {
             self.open_scheduler();
@@ -288,7 +292,7 @@ impl App {
         });
 
         section(ui, "Look");
-        ui.checkbox(&mut self.prefs.dark, "Dark theme");
+        ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
         caption(ui, p, "Light text on a dark background.");
 
         section(ui, "Links you copy");
@@ -391,11 +395,17 @@ impl App {
         });
         caption(ui, p, "Shared by every download, and applied at once. One download can have a lower limit of its own in its Properties.");
 
+        section(ui, "File hosts");
+        if ui.button(tr("Debrid accounts…")).clicked() {
+            asked.debrid = true;
+        }
+        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize or TorBox: file hosts' links at full speed through your own account.");
+
         section(ui, "Schedule");
-        if ui.button("Scheduler…").clicked() {
+        if ui.button(tr("Queues and schedules…")).clicked() {
             asked.scheduler = true;
         }
-        caption(ui, p, "Starts and stops the scheduled queue (Download later) at set times, such as overnight.");
+        caption(ui, p, "Starts and stops Download later, and any queue you make, at set times such as overnight. A queue you make can have a speed limit of its own.");
 
         section(ui, "Asking before each download");
         label(ui, p, "Whether the browser asks before handing a download to reIDM (the extension's Download file info dialog) is set in the reIDM extension's options.");
@@ -506,7 +516,11 @@ impl App {
                         let r = ui.add_enabled(on, egui::Checkbox::without_text(&mut b));
                         r.changed().then_some(AdvValue::Flag(b))
                     }
-                    (AdvValue::Num(_), Kind::Flag { .. }) => None,
+                    (AdvValue::Text(mut t), Kind::Text { hint, .. }) => {
+                        let r = ui.add_enabled(on, egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(140.0));
+                        r.changed().then_some(AdvValue::Text(t))
+                    }
+                    _ => None,
                 };
                 if let Some(v) = changed {
                     a.set(f, v);
@@ -515,6 +529,8 @@ impl App {
                 let default = match a.default() {
                     AdvValue::Num(n) => n.to_string(),
                     AdvValue::Flag(b) => if b { "on" } else { "off" }.to_string(),
+                    AdvValue::Text(t) if t.is_empty() => "none".to_string(),
+                    AdvValue::Text(t) => t,
                 };
                 // Ids by setting rather than by position: rows come and go with the service.
                 let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new("Default").small()).on_hover_text(format!("Back to {default}")));

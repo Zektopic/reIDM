@@ -9,6 +9,638 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — Phone home screen, store material, Windows 7 build (0.24.0)
+
+**Context.** Three items from the "all the features" list can't be finished inside this
+repository: Mister's Android app (a separate product), listings in the browser stores (they need
+the project's developer accounts), and Mister's Windows 7 build (Rust's standard target requires
+Windows 10).
+
+**Decision.** Do the part that is reIDM's. **Android:** reIDM's phone experience is its
+remote-control page (0.15), so it gained a web-app manifest, icon and theme colour — *Add to Home
+screen* gives an app-like launcher — rather than a second, native app to keep in step. The manifest
+and icon are served before sign-in (they say nothing private) but still only to the local network.
+**Stores:** the packages already come from every release; `docs/STORES.md` has the listing text,
+the justification of each permission, the privacy answers and each store's steps, and names the two
+places a store-assigned extension ID must be added (the store ID differs from the unpacked `key`);
+`docs/PRIVACY.md` is the policy the stores ask for, checked against what reIDM actually contacts
+(the update check is once when the window opens, with no switch — said so). **Windows 7:** an
+experimental workflow builds the tier-3 `x86_64-win7-windows-msvc` target with nightly and
+`-Zbuild-std`, the window separately so the service's result stands either way; not in releases.
+
+**Alternatives.** A Kotlin Android client (another codebase for what the page already does); a
+signed `.xpi` hosted on GitHub instead of AMO (possible later, needs AMO's API keys either way);
+keeping Windows 7 on an old Rust (would pin every dependency to 2023).
+
+**Evidence.** Service test: the sign-in page links the manifest; the manifest (standalone, start
+`/`, icon) and the PNG icon are served signed out. The Windows 7 workflow on GitHub's runner:
+`reidm.exe` (service and CLI, 15 MB) builds, after two fixes — PowerShell split
+`-Zbuild-std=std,panic_abort` at its comma (the steps run in bash), and the `windows` crates' import
+library is only found for the standard target names (`--cfg windows_raw_dylib`). The window
+doesn't: `glutin` fails to compile for the target, so on Windows 7 reIDM is its service with the web
+view or the phone page. Nothing was run on Windows 7 itself.
+
+---
+
+## 2026-12-12 — The window in 13 languages (0.23.0)
+
+**Context.** Prism's window comes in 13 languages, Mister's in 87; reIDM's only in English.
+
+**Decision.** **Mechanism:** a `tr("English")` lookup returning `&'static str` (so every egui call
+site stays as it was), `trf` for strings with `{placeholders}`, and JSON catalogs per language
+(English → translation) built into the program. English is the key, so an untranslated string shows
+in English, never as an id. A test scans the source for every `tr`/`trf` literal and fails when a
+catalog lacks one, keeps a stale one, empties one, breaks lines differently, drops a `…` (which
+promises a dialog) or loses a placeholder — the catalogs can't drift. **Scope:** what everyone sees
+— menus, toolbar, sidebar, columns, statuses, the right-click menu, the status bar, common buttons
+(115 strings); dialogs' long explanations stay English for now, said so in the guide. **Languages:**
+Prism's set less Arabic, plus Russian. Arabic and Persian are left out because egui neither shapes
+Arabic script nor lays out right-to-left text: offering them would show disconnected letters in
+the wrong order. **Fonts:** egui's own font covers Latin, Cyrillic and Vietnamese; for Japanese and
+Chinese the system's CJK font is added as a fallback (Noto Sans CJK, Yu Gothic, Microsoft YaHei,
+Hiragino, PingFang), and the window says so when none is found. **System language:** `LC_ALL`,
+`LC_MESSAGES`, `LANG`, `LANGUAGE`; Windows' `GetUserDefaultLocaleName`; macOS' `AppleLocale` for an
+app started from Finder. The translations were written for reIDM, not taken from Prism's (MIT, but
+its strings say other things).
+
+**Alternatives.** Fluent (`.ftl`) with plural rules: right for sentences with numbers, heavy for a
+menu bar; the few counts here read as "Всего: {n}" in each language. Machine ids as keys: an
+untranslated string would show an id. Bundling a CJK font: 15–20 MB for two languages.
+
+**Evidence.** The catalog test (12 catalogs × 115 strings); language names matched from system
+tags (`de_DE.UTF-8`, `zh-Hans-CN`, `pt_PT`, not `zh_TW` or `ar`). Under Xvfb (screenshots checked):
+German and Japanese windows, menus to status bar. German's longer labels ran the last tool under
+the search box: the box now takes only what the tools leave.
+
+**Follow-ups.** Dialog texts and Options' hints; Traditional Chinese; right-to-left languages once
+the toolkit can.
+
+---
+
+## 2026-12-12 — FTP over several connections (0.22.0)
+
+**Context.** Mister Download Manager splits FTP downloads; reIDM's FTP (0.13) used one connection.
+
+**Decision.** For a file of 1 MiB or more on a server that answers `REST 0` with 350, the unfinished
+part is cut into as many ranges as web downloads get (or the server's learnt limit), and each range
+is fetched by a session of its own: `REST` at the range's start, `RETR`, and reading only to the
+range's end — the server sends on to the end of the file, so the session is closed after its range
+and a new one opened for the next. Writes are positional into one part file (the same `write_at` the
+web path uses); ranges are recorded at checkpoints only after `fsync`, as everywhere. Sessions the
+server refuses leave their ranges to the others, and the number it let in is learnt like a web
+server's limit. A range whose connection breaks goes back on the list and the next free session
+takes it from where it stopped, in the same run. **Asking about REST:** the library only *stores*
+a restart offset and sends `REST` with the next `RETR` (and never `REST 0`), so `resume_transfer`
+never fails — the single-connection path's "can the server resume?" check had never asked anything.
+Both paths now ask with a raw `REST 0`.
+
+**Alternatives.** `ABOR` to reuse a session after its range (servers answer it inconsistently, and a
+lost reply leaves the control connection out of step). Several ranges per session by reading on
+past the range's end (wastes bandwidth on bytes another session fetches).
+
+**Evidence.** Against the test's own FTP server: a 3 MiB file over four sessions, `REST` at each
+quarter, byte-for-byte; a server letting in two sessions — every range fetched through those two,
+the limit learnt (2), and the next download refused nothing; a range cut off at 200 kB taken up
+again in the same run from where it stopped; a server without `REST` given one plain transfer. 10
+runs, and 8 on one CPU, all passed. The two-session test first found each worker holding its old
+session while opening the next, so both waited on the server's limit (fixed: closed first).
+
+---
+
+## 2026-12-12 — Statistics, data quota, metered connections, per-site cookies (0.21.0)
+
+**Context.** Mister counts what was downloaded, can pause on metered connections and stop at a data
+quota; Prism lets the user choose which sites' sign-in cookies the browser may pass.
+
+**Decision.** **Counting:** progress deltas every three seconds from each running download (plus
+each run's last bytes as it ends), so files, videos and torrents all count, partly done ones too;
+by local day and by site (www. folded), in `stats.json`, 400 days and 200 sites kept. **Holding:**
+one mechanism for both the metered connection and the quota — a reason in the manager; running
+downloads are stopped with `requeue`, so they return to waiting rather than becoming *paused*
+(which would mean "the user stopped this"), and `pump()` starts nothing while a reason stands;
+when it goes, one `pump()` carries on in queue order. Nothing about a hold is saved: on restart the
+watch decides again within seconds. **Metered:** what the system says — NetworkManager's `Metered`
+over `busctl`, Windows' connection cost through PowerShell — asked once a minute and only when the
+option is on; macOS has no such answer, said so in the guide. **Cookies:** applied in the engine's
+add paths, before any request is made with them, so every door (reIDM's extension, the other
+managers', aria2, the picker, galleries' cookies) obeys one rule; a site covers its subdomains.
+
+**Alternatives.** Counting in the write path (videos and torrents don't pass through it). Pausing
+held downloads (the user would then have to resume each). Filtering cookies in each endpoint (one
+forgotten door would leak). OS network APIs linked in (a WinRT binding, a D-Bus crate) instead of the
+system's own tools once a minute.
+
+**Evidence.** Unit: day, month, total and top sites; progress counted once, a restart not negative,
+a run's last bytes counted; NetworkManager's and Windows' answers read. Engine: with a 1 MiB quota a
+3 MiB download was held part way and went back to waiting, a new one waited too, and raising the
+quota let it finish byte-for-byte, the statistics showing one file and every byte; cookies kept for
+a subdomain of an allowed site, dropped for another, in single and batch adds. That test first
+showed a run's last bytes were lost when it ended between looks (fixed). Service: the four settings
+round-trip (sites trimmed, an unknown mode refused), statistics and their clearing, `hold` in the
+status. Window under Xvfb (screenshot checked): Statistics with 30 days and top sites, and the
+waiting bar with the quota's reason.
+
+**Follow-ups.** Metered detection on macOS (Low Data Mode has no command-line answer); per-queue
+quotas.
+
+---
+
+## 2026-12-12 — The window your way: mini window, speed graph, columns, sidebar, colours, sounds (0.20.0)
+
+**Context.** Prism has a mini window and a per-download speed graph; Prism and Mister let the
+list's columns be reordered and hidden, the sidebar trimmed, the accent colour changed, and sounds
+played on completion.
+
+**Decision.** All of it is the window's own preference (`gui.json`), not the service's: these
+describe one user's window. **Columns:** the table became a loop over `Prefs::columns()` (each
+once, *File Name* always), and the table's id includes the layout, so another order starts with
+fresh widths instead of mismatched ones. A *Columns…* window with Up/Down rather than dragging
+headers, which `egui_extras` doesn't offer. **Accent:** `palette_with` darkens (fills, light-theme
+text) or lightens (dark-theme text) the chosen colour in small steps until WCAG's 4.5:1 holds
+against white labels and every background — tested for the presets and for white, black, yellow,
+cyan and pink. **Sounds:** a chime written as a WAV in code (two rising notes, two falling for a
+failure) and any file of the user's, played by the system's player (`afplay`; `pw-play`, `paplay`
+or `aplay`; PowerShell's `Media.SoundPlayer` with the path in the environment, never in the
+script), at most once every two seconds — no audio library, so no ALSA headers to build against.
+**Mini window:** an egui immediate viewport, always on top. **Speed graph:** one sample a second
+per running download, five minutes kept in the window, drawn in Properties.
+
+**Alternatives.** `rodio` for sound (pulls in cpal and ALSA development files on Linux CI).
+Column drag-and-drop in the header (not supported by the table widget; Up/Down is also
+keyboard-reachable). Accent colours as given (a yellow accent would make white labels unreadable).
+
+**Evidence.** Unit: the accent stays readable for 13 colours in both themes; the chime is a valid
+WAV of the right length; column preferences dedupe, keep *File Name*, and read an old `gui.json` as
+before. Under Xvfb (screenshots checked): a purple accent with columns reordered, *Last Try*
+hidden and the grabber section hidden; the Columns and Colours windows; Properties' speed graph;
+the mini window (a separate window — under Xvfb, with no window manager, "always on top" has no one
+to obey). The mini window first showed a box for its "↓": the window's font has no arrow glyphs,
+and torrents' "↑" in the list had the same box; both are words now.
+
+**Follow-ups.** The mini window from the tray menu; remembering its position.
+
+---
+
+## 2026-12-12 — Debrid accounts (0.19.0)
+
+**Context.** Mister Download Manager downloads file hosts' links through debrid accounts
+(Real-Debrid, AllDebrid, Premiumize, TorBox, and Mega-Debrid as experimental). Mister is GPL-3.0;
+this is written from each service's public API documentation, not its code.
+
+**Decision.** **Resolve at run time, not at add time.** The list keeps the file host's link (its
+key, what Properties shows, what Mark of the Web records); each run asks the account for a direct
+link, because direct links expire within hours and a download resumed tomorrow must still work.
+The run then is an ordinary HTTP download of the direct link — many connections, resume — with the
+host's cookies, Referer and authorization dropped, since they belong to the host. **Which links:**
+those whose host the service lists as supported (fetched per service, kept six hours), for the
+first enabled account that supports it; no account is asked about links it can't take, and a host
+both don't list is fetched directly as before. **Waiting:** AllDebrid's *delayed* links and
+TorBox's web downloads are polled every 5 s for up to five minutes. **Tokens** live in the
+settings file (written 0600 on Unix); the settings answer and `/api/debrid` give only
+`token_set`, and a patch that leaves a token out keeps the saved one — so the window can save a
+change without ever having the token, and never shows it. The CLI reads a token from standard input
+or `REIDM_DEBRID_TOKEN`, never an argument. Mega-Debrid is left out: Mister itself marks it
+experimental and its API is the least documented.
+
+**Alternatives.** Replacing the link at add time (expires; a resumed download would fail). Asking
+every account about every link (slow, and tells services about links that aren't theirs).
+Keeping tokens in the OS keychain (better on a desktop, but a server or Docker install has none;
+a follow-up).
+
+**Evidence.** Against a local stand-in for each API: Real-Debrid (Bearer token, form body,
+user), AllDebrid (a delayed link polled until ready), Premiumize (a folder, the largest file
+taken), TorBox (create, then request); refusals (a hoster error with its code, a 401 pointing at
+the token page, a host not supported, a non-http link refused). End to end: a
+`www.filehost.example` link (an unreachable host) downloaded through the account byte-for-byte,
+named *Holiday Movie.mkv* as the service said, the list keeping the host's link; with the token
+refused, the download failed saying so. That test first found the run going back to the host's
+link after the probe reloaded the item — fixed. Service: tokens never in any answer, kept when left
+out, required for a new service; 404 with no account for a host. Window under Xvfb (screenshot
+checked; the token fields were too narrow in the grid, fixed).
+
+**Follow-ups.** Magnets through a debrid account; the OS keychain for tokens.
+
+---
+
+## 2026-12-12 — Image galleries through gallery-dl (0.18.0)
+
+**Context.** Mister Download Manager downloads image galleries through gallery-dl; reIDM had no
+way to take a gallery's page.
+
+**Decision.** gallery-dl only *lists* (`--resolve-json`); every file becomes an ordinary reIDM
+download, so a 2,000-image profile gets many connections, resume, the queue, the speed limits and
+one row each, instead of disappearing into a child process. Names come from gallery-dl's metadata
+(`filename`, `extension`), made unique within the gallery; the folder is `Images/<site>/<gallery>`
+from the directory metadata (title, album, id, owner), slashes replaced so a title can't make
+folders. Each file carries the Referer gallery-dl asks for (`_http_headers`), else the gallery's
+page. `ytdl:` entries go through yt-dlp; `text:` entries are skipped. **Getting gallery-dl:** the
+project's stable executables are now on Codeberg with GPG signatures only; its official nightly
+builds (`gdl-org/builds`, linked from its README) are on GitHub, where the release API gives each
+file's SHA-256. reIDM fetches that build (Windows x64/x86, Linux x64, macOS), refuses a file whose
+SHA-256 differs, and checks daily, as for yt-dlp; elsewhere the `PATH`'s. A proxy goes to gallery-dl
+in a config file readable by this user only (never on the command line), and the browser's
+cookies, when given, in a cookies file likewise, both deleted after.
+
+**Alternatives.** Letting gallery-dl download (`gallery-dl -d`): one opaque process per gallery,
+no per-file progress, resume or queue. Verifying Codeberg's GPG signatures: an OpenPGP
+implementation for one file. Requiring the user to install gallery-dl: Windows users mostly
+can't.
+
+**Evidence.** Unit: a listing with a directory message, two files of one name, a `text:` entry,
+a `ytdl:` video, a percent-encoded name and a queued child gallery → the right names, folder,
+Referers; empty and non-JSON answers refused. Fetching, against a local stand-in for GitHub: a file
+whose SHA-256 differs is not installed; a matching one is, with its version stamp. Engine, with a
+stand-in gallery-dl script and a local image server: listing (arguments, cookies file removed
+after), adding one file into Download Later, adding all and both arriving byte-for-byte in
+`Images/examplesite/Trip_ Day 1/`, each with the right Referer, and gallery-dl's own error shown.
+MCP: `add_gallery` (twelve tools). Window under Xvfb: 24 files listed and ticked (screenshot
+checked); it also showed the *Download later ▾* glyph missing from the window's font, fixed to
+*Download later…* (also in #20).
+
+**Follow-ups.** The browser extension's "download this gallery"; gallery-dl's archive (skip what
+was downloaded before) for galleries that grow.
+
+---
+
+## 2026-12-12 — RSS and Atom feeds (0.17.0)
+
+**Context.** Mister Download Manager watches RSS feeds and downloads what matches; reIDM had
+nothing that looked for new files by itself.
+
+**Decision.** Feeds are a list in the settings (`FeedDef`: address, filter, how often, which queue,
+folder), edited all at once like the queues, and checked by the scheduler's existing 15-second
+tick when due. What a feed has seen lives apart, in `feeds.json`, so the settings stay small and
+a feed's state can be dropped with it. **The first check only remembers** (unless
+`take_existing`): adding a podcast must not download its whole back catalogue by surprise.
+**An entry is taken once**: its key is the guid or id, else its link, else its title; keys are
+remembered per address, so a feed moved to a new address starts again rather than matching
+against another feed's keys. **The filter is words, not regular expressions**: every word of
+*Titles with* (`a|b` for either), none of *But not*, any case — what people type, with nothing to
+escape, and *Preview* shows what it takes before saving. **The link** prefers the entry's file
+(enclosure, magnet, media content) to its web page, since a podcast entry's link is a page about
+the episode. New entries default to *Download Later* from the command line, so a feed added from a
+terminal doesn't start downloads unasked. Parsing uses `quick-xml`, already in the build through
+another crate, rather than a feed crate.
+
+**Alternatives.** A feed crate (`feed-rs`): more formats than RSS 2.0, RSS 1.0 and Atom, but a
+larger tree for formats nobody uses for downloads. Regular expressions in the filter: more power,
+and more ways to write a filter that silently matches nothing. Keeping seen keys in the settings:
+every check would rewrite settings.json.
+
+**Evidence.** Unit: RSS 2.0 (enclosure with an escaped `&`, CDATA title, `torrent:magnetURI`,
+`media:content`, numeric entities), Atom (`rel="enclosure"` before `alternate`), RSS 1.0
+(`rdf:about`), and HTML, JSON and empty bodies refused; the filter; invalid feeds refused
+(non-http, duplicates, every < 5 min, a missing queue, a relative folder). Engine, against a
+local server: the first check remembers two entries and adds nothing; of two new ones the trailer
+is skipped and the episode goes into *Night* paused; nothing new adds nothing; a feed answering
+HTML records the error and isn't due again at once; after a restart only the newest is new; a
+`take_existing` feed started its entry at once and it finished; deleting the queue moved the feed
+to *Download Later*; deleting the feed forgot its state. Service: saved, listed, refused for
+`file://`, a failing check is 502 and listed with its error, `all`, 404, preview validation. By
+hand: `reidm feed add/preview/check/list` against `python3 -m http.server`, the second episode
+downloaded byte-for-byte into Music; the window's *Preview* under Xvfb ticked 2 of 5 entries
+(screenshot checked).
+
+**Follow-ups.** Feeds from sites behind a login (cookies); a feed's own speed limit (use a queue).
+
+---
+
+## 2026-12-11 — Named queues, each with a schedule and a speed limit (0.16.0)
+
+**Context.** Prism and Mister both have several queues, each started and stopped by its own
+schedule, with its own speed limit; reIDM had one, *Download Later*.
+
+**Decision.** *Download Later* stays as it was — `Item.scheduled`, `settings.schedule`, the old
+`/api/queue/start|stop` — and is queue 1. A named queue adds `Item.queue: Some(n)` and a
+`QueueDef` in `settings.queues` (schedule, `speed_limit`, `max_concurrent`). Keeping queue 1 as
+the old fields means old lists, settings, extensions and scripts mean the same thing, with nothing
+to migrate. The queues are edited as one list in the settings, so the window saves them in one
+call and a queue left out is deleted. A deleted queue's downloads go to *Download Later* rather
+than out of every queue: "nothing is lost" here means they still wait to be started, not that
+they start. The speed limit is one token bucket per queue, shared by its running downloads and
+taken after the download's own and before the global one, so the lowest wins. `max_concurrent`
+is enforced in `pump()`, under the lock that reserves slots. The window's *Scheduler* became
+*Queues and schedules…*, one form per queue; menus and the Add dialog show queue choices only
+once a queue exists, so the window is unchanged for people who never make one.
+
+**Alternatives.** A queue per download as an id with no "scheduled" flag (cleaner, but every
+list, extension and script that reads `scheduled` would change meaning). Limits per queue as
+an even share of the global limit (Mister's model): simpler, but people asked for a queue's own
+limit. A separate `queues.json` (it would need its own saving and validation; settings already
+have both).
+
+**Evidence.** Engine: a queue with a 256 KiB/s limit and one at a time ran its two downloads
+one after the other in ≥ 2.3 s, left *Download Later* alone, and on being deleted handed its
+download to *Download Later*; bad queues (number 1, names that differ only in case, *Download
+later*, a 25:00 start) are refused. Service: made, listed, added into (one and a batch), moved,
+started and stopped by number (404 for a missing one), deleted. MCP: `queue` by name, and a
+missing queue answers with the queue names. GUI view: each named queue's view and count, and
+*Download Later* leaving named ones out. Also fixed two tests that failed now and then on CI: the
+test server held a connection slot for 50 ms after a response was sent in full, so the probe
+counted against `max_conns` (8 of 12 runs failed on one CPU, 0 of 20 after); and the torrent
+restart test read the list before the finished path was saved (flush, as PR #12 does).
+
+**Follow-ups.** Dragging downloads between queues in the sidebar; a queue's own folder.
+
+---
+
+## 2026-12-11 — Remote control from the local network; reIDM in Docker (0.15.0)
+
+**Context.** Mister Download Manager can be run on a server and controlled from a phone. reIDM's
+web view answered only `127.0.0.1`, with the API token embedded in its page — fine for this
+computer, unusable from another.
+
+**Decision.** A separate listener (`remote.rs`), off by default, started by `listeners.rs` like
+aria2 RPC, on every IPv4 address — and a check of every request's peer address: loopback, private,
+link-local or CGNAT (Tailscale), else 403. Checking the peer rather than choosing interfaces means a
+router forwarding the port can't bring the internet in, and a container's bridge network works.
+Sign-in is a password, stored as a salted PBKDF2-SHA256 hash (100,000 iterations; written on
+`sha2` with a test against RFC 7914's vector rather than another dependency), compared in
+constant time, five wrong ones per address per minute; the session is a random cookie,
+`HttpOnly; SameSite=Strict`, kept in memory (a restart signs devices out; so does a new password,
+since the listener restarts on it). Cross-site requests: every change needs `X-Reidm-Remote`,
+which a page of another site can't send without a preflight that is never answered, and a
+same-page `Origin` when there is one. What a device may do is deliberately less than the window:
+add (web, FTP, magnet), list, pause, resume, restart, remove keeping files — nothing that opens or
+deletes files on this computer, changes settings or stops reIDM. The settings API takes the
+password and stores only the hash; it never answers either, only `remote_password_set`.
+
+A server sets it up from its environment (`REIDM_REMOTE`, `REIDM_REMOTE_PORT`,
+`REIDM_REMOTE_PASSWORD`, applied at each start; the password re-hashed only when it changed, so a
+restart doesn't sign devices out). `packaging/docker/Dockerfile` builds only `reidm` (no window),
+with ffmpeg, running as uid 1000, `/data` and `/downloads` as volumes.
+
+**Alternatives rejected.** Serving the existing web view to the LAN with its token (anyone on the
+network could read it from the page). HTTPS with a self-signed certificate (phones warn loudly
+and people click through; the local network and a password are what MDM and Prism offer too).
+Pairing codes (a password works from any browser, with nothing to install).
+
+**Evidence.** Unit tests: which addresses are local (IPv4, IPv6, mapped), the PBKDF2 vector and
+salted hashes, the same-page rule. A web test over real HTTP: on without a password says so; a
+short password is refused; the hash never in the settings answer or the file's plain text;
+signed out gets the sign-in page and 401; a wrong password sets no cookie; the right one sets an
+`HttpOnly; SameSite=Strict` cookie; a change without the header is 403, with it adds; `file://` and
+`open` are refused; the sixth guess in a minute is 429; off, an open connection gets 503 and the
+port closes. `tools/remote-test.mjs`, the page in Chromium: **8/8** — set up from the environment,
+the sign-in form, a wrong password said, the list, a pasted link downloaded byte for byte and shown
+done, another site's form and `fetch` in the same browser adding nothing, sign-out. The Docker image
+built (782 MB, two compile jobs) and ran: signed out 401, signed in, a download added through
+remote control finished whole into the `/downloads` volume.
+
+## 2026-12-11 — AI models from Hugging Face; portable mode (0.14.0)
+
+**Context.** The owner asked for all the other projects' features. Prism downloads models from
+Hugging Face by name; all three have a portable build.
+
+**Models** (`hf.rs`). The Hub's `/api/models/<repo>/tree/<rev>?recursive=true`, every page (it
+pages with a `Link` header), gives each file's size and, for large files, the SHA-256 Git LFS
+keeps. The pick is what a person would take: one GGUF quantization (Q4_K_M, then the nearest
+common ones, else the smallest; a split model whole), else the weights in the first format of
+safetensors, bin, pt… with everything that isn't weights. Patterns override it, and a link to one
+file is that file. Each is a plain reIDM download — so many connections, resume, the queue — with
+the SHA-256 as its checksum, which reIDM already checks: a mismatch fails the file and keeps it.
+A gated model's token became a new `Request::authorization`, sent as `Authorization` (reqwest
+drops it on the redirect to the CDN's other host) and hidden from every API answer like the
+cookies. The token is read from `HF_TOKEN`, never taken on the command line, where other users
+could see it. The window lists the files with the pick ticked; the CLI's `--list` marks them.
+
+**Portable.** A `portable` file beside the programs: `default_data_dir` is `data/` there and the
+default download folder `Downloads/` (reidm-host follows the same rule, and the test keeping the
+two equal still holds), sign-in start is unavailable, and the service registers no browser helpers
+— a USB copy leaves nothing on the computer. A marker file rather than a command-line switch: a
+switch would have to be passed by every way reIDM is started (the browser's helper starts the
+service too). The Windows release gains a portable zip.
+
+**Evidence.** Unit tests: names and links, the pick (GGUF quantizations, split models, weight
+formats, patterns in folders), addresses encoded per segment, the portable marker. `tests/hf.rs`
+against a stand-in Hub: a two-page list, one quantization downloaded byte for byte and checked
+(`checksum_ok`), the token on every request; a file whose published SHA-256 is wrong fails; a gated
+model's error names `HF_TOKEN`. Portable by hand: a copy with the marker, started with an empty
+HOME that has a Chrome profile, kept `data/` beside itself and wrote nothing to HOME.
+
+## 2026-12-11 — FTP and FTPS; archives extracted (0.13.0)
+
+**Context.** Items 6 and 7 of the review. reIDM's README listed "No FTP" among its limits; Prism and
+Mister both download over FTP. Mister extracts archives after downloading them.
+
+**FTP.** `ftp.rs`, on `suppaftp` 13 (MIT/Apache, tokio and rustls with ring, as reIDM already
+uses): one connection, `TYPE I`, `REST` to resume. Not split: FTP servers rarely allow several
+logins from one client, and the ones that do gain little over one stream on a local line. FTP has
+no `ETag`, so `SIZE` and `MDTM` stand in: recorded on the first run, checked on every resume, and
+a difference is `ChangedOnServer` — never continued, as for HTTP. Progress is recorded only once
+it is on disk, as everywhere else, and *before* the server is asked how the transfer ended: the
+test server's `426` after a cut-off made the first version drop the bytes it had (caught by the
+resume test). A captured FTP download is checked by signing in and asking its size, as an HTTP one
+is probed. `ftps://` is explicit FTPS with the web's certificate roots; credentials come from the
+address, `anonymous` otherwise. Prism's and Mister's translators and aria2's `addUri` take FTP
+addresses now; tests that used `ftp://` as an unsupported example use `gopher://`.
+
+**Archives.** `extract.rs`: ZIP (the `zip` crate, deflate only) and tar.gz (`tar` + flate2) by
+reIDM, everything else by 7-Zip when it is on the system (`-p` with no password so an encrypted
+archive fails rather than waits; `-snl-`; `--` before the name; links it made are removed after).
+Into a new folder beside the archive, which is kept: deleting a user's download is not something
+an extractor should do. Entries are placed through `safe_path` (no `..`, roots or drive letters),
+links skipped, the declared size checked against the free space less what Options keeps free, and
+a failed extraction's folder renamed `(incomplete)` so half an archive doesn't pass for all of it.
+Automatic after a download when *Extract archives when they finish* is on; by hand from
+Properties, `reidm extract`, or `POST /api/downloads/{id}/extract`. The item's `extracted` says
+how it went.
+
+**Evidence.** FTP, against a small FTP server in `tests/ftp.rs`: a signed-in download byte for
+byte (and a wrong password failing with its reason); a transfer cut off at 300 kB failing with its
+bytes kept, then resumed with `REST` to the exact file; a file replaced on the server between the
+two refused. Extraction: unit tests for names, volumes, hostile paths, ZIP (with `../evil.txt`),
+tar.gz with a symlink to `/etc/passwd`, the free-space refusal, and 7-Zip's arguments with a
+stand-in; an engine test downloads a ZIP with the setting on and finds it extracted beside it,
+the escape entry skipped and the archive byte for byte. Not tested: FTPS against a real server
+(the test server is plain), and real 7-Zip (none on this machine; its arguments are checked).
+
+## 2026-12-11 — Servers' connection limits remembered; subtitles, SponsorBlock, FLAC; Mister's quality menu (0.12.0)
+
+**Context.** Items 4, 5 and 8 of the review: Prism and Mister both remember a server's connection
+limit; Prism saves subtitles and cuts sponsors; Mister's extension has a quality menu over videos
+that 0.9 answered with "use the window".
+
+**Decisions.**
+
+- **Connection limits** (`hosts.rs`). A connection refused with 429/503 while others work was
+  already handed back; now the number still working is learnt for that host, only ever lowered,
+  kept two weeks in `hosts.json` (then the server is asked for the full number again, in case it
+  allows more), and a run opens no more than that. Only refusals teach: a broken line says nothing
+  about a server's limit. The learning happens outside the plan's lock, since it writes a file.
+- **Subtitles and SponsorBlock** are settings for every video, not per-download fields: no stored
+  request changes shape, and they are what people set once. Languages are filtered to language
+  codes before they reach yt-dlp (`--exec` typed into the field is dropped, not passed). Subtitles
+  go beside the video rather than embedded, so no ffmpeg is needed for them; SponsorBlock cuts need
+  ffmpeg, so a YouTube video with it on fetches ffmpeg as merging does, and without one it is
+  skipped rather than failing the video. The Advanced grid gained a text kind for the languages.
+- **Mister's quality menu** is three messages — look up, poll, pick — each a separate start of the
+  host, so the look-up lives in the service (`lookups.rs`): yt-dlp runs in the background, the
+  choices are kept with the request's cookies and referrer, a pick adds the download. Two at a
+  time and ten minutes, as that extension expects; tokens are hex, checked by the host before they
+  become part of a path.
+
+**Evidence.** Engine test: a server allowing two connections refuses the first download's extra
+ones, the limit is learnt, and the second download from it is refused **zero** times. Media test
+with the stand-in yt-dlp: `--sub-langs en,pt-BR,x`, `--write-auto-subs`, no `--exec`, SponsorBlock
+exactly when ffmpeg is there, none of it once off. Real browser, Mister's extension: look-up, poll,
+pick, and the chosen 720p downloads through a stand-in yt-dlp in the service's tools folder —
+the three extensions now pass **29/29**.
+
+Imitated machines (`tools/profile-test.mjs`, potato and laptop only: the desktop profile is
+unlimited and this host runs other work), every file byte for byte and the SIGKILLed one intact:
+
+| | potato (half a core, 256 MB) | laptop (two cores, 1 GB) |
+|---|---|---|
+| big 1024 MiB: MiB/s | 332 | 955 |
+| big: CPU s per GiB | 0.9 | 0.7 |
+| big: peak memory (resident) MiB | 16.9 | 16.3 |
+| crash 512 MiB: transfer lost to SIGKILL, seconds | 2.4 | 4.2 |
+| small 300×2 MiB: files/s | 116 | 231 |
+| list 20000: seconds to add | 3.9 | 1.8 |
+| list: memory (resident) MiB | 73.5 | 89.0 |
+| list: one full rows fetch, ms | 60.0 | 51.0 |
+
+Adding the 20,000-item list took longer than the table above this one records (0.9 s and 0.4 s).
+`main` built and measured back to back on the same host under the same load took **4.1 s** on
+potato, this branch 4.0 s: the machine's load, not this change.
+
+## 2026-12-11 — reIDM for AI agents: `reidm mcp` (0.11.0)
+
+**Context.** Prism and Mister Download Manager both serve AI agents over the Model Context
+Protocol; third on the review's list. reIDM's API already had every call needed.
+
+**Decision.** `reidm mcp`: an MCP server on stdio (newline-delimited JSON-RPC), protocol versions
+2025-06-18, 2025-03-26 and 2024-11-05, ten tools in `mcp.rs` mapped onto the same API calls the
+command line makes, with the token the command line reads. It starts the service when needed, as
+an agent can't be expected to. Answers are one plain line per download plus `structuredContent`;
+a link that can't be added is a tool error with the service's reason. Video sites' pages get yt-dlp
+by default, a `quality` of `best`, `audio` or a height picks the format.
+
+- **No deletion.** *remove* never purges: an agent that misunderstands must not cost a file.
+  Prism made the same choice.
+- **No extra switch.** Prism asks the user to allow agents in its settings. `reidm mcp` is a
+  program the user adds to their agent themselves, with the same rights as the `reidm` command
+  they could run; a second switch would add nothing but a step.
+- **Speeds** come from progress between two looks, kept for the session, as in aria2 RPC.
+- **stdout.** The command line's log lines went to stdout; under MCP that would corrupt the
+  protocol, so they go to stderr for every command (where logs belong anyway).
+
+**Evidence.** 4 unit tests (handshake and version choice, the tools' schemas, adding files and
+videos and refusals, listing/waiting/acting, rates). `tools/mcp-test.mjs`: **14/14** against a real
+service it has to start itself — files byte for byte, a paused and resumed slow download, the
+limit and status, remove keeping the file, nothing on stdout but protocol. Its `--sdk` check (the
+official MCP TypeScript client) was not run here: running that downloaded package was refused by
+this session's safety rules.
+
+## 2026-12-11 — aria2 RPC and Click'n'Load (0.10.0)
+
+**Context.** The two ways Mister Download Manager takes downloads from software that isn't its own
+extension, and the first two items of the review's list: every add-on made for aria2, AriaNg and
+NAS tools speak aria2's JSON-RPC; link sites speak Click'n'Load. MDM is GPL-3.0, so both were
+written from aria2's manual and the Click'n'Load form posts, not from its code.
+
+**Decision.** Both listen on `127.0.0.1`, off by default, started and stopped by `listeners.rs` as
+their settings change. aria2: the manual's methods mapped onto the `Manager`, over HTTP (POST,
+GET without JSONP) and WebSocket with the notifications; GIDs are download numbers in hex; every
+call needs a secret, made when the feature is first turned on, compared in constant time; extension
+origins may read answers, web pages only with *Let web pages use it* (AriaNg in a tab), and a
+rebound host name is refused. Click'n'Load: `/flash/add` and `/flash/addcrypted2`; the key
+"function" is parsed for its hex literal and never run; the links become a list in *Links from the
+browser*, because any page can post them — the picker 0.9 added is what makes Click'n'Load safe to
+offer at all.
+
+Points that needed a decision:
+
+- **Speeds.** The engine counts bytes, not rates; aria2 front-ends ask about once a second. The
+  speed is worked out from progress between two calls (≥ 0.5 s apart, nothing after 10 s unasked),
+  which costs nothing while nobody asks.
+- **Turning a listener off** must stop it for connections already open (a WebSocket, a keep-alive
+  connection holding the old secret): each listener has an `alive` flag its handlers check, and the
+  task is aborted and awaited so a restart can take the same port.
+- **A taken port** (aria2 itself on 6800, JDownloader on 9666) is not an error of the service: it
+  is reported in `/api/status`, `reidm aria2` and the integration window.
+- **Destructive calls.** `remove` keeps the file, as aria2 does; `purgeDownloadResult` takes
+  finished and failed downloads off the list (AriaNg's *Clear stopped*), files kept; `shutdown`
+  is refused.
+- **A download that starts and finishes between two looks** still sends `onDownloadStart` before
+  `onDownloadComplete`, as aria2 always does (the browser test caught its absence).
+
+**Alternatives rejected.** Bundling aria2 (another engine, another download list). Running the key
+function in a JavaScript engine (it is code from any web page; every site seen uses a literal).
+Click'n'Load starting its downloads, or putting them in *Download Later* (a page could fill the list).
+
+**Evidence.** 9 unit tests (secret, options and headers, multicall and batches, refusals, rates,
+every listed method answers; key parsing, AES, offers), 2 web tests over real HTTP (settings turn it
+on and off, origins, rebinding, the GET form, a short secret refused, a taken port reported).
+`tools/aria2-cnl-test.mjs`: **21/21** — the CLI, aria2 over WebSocket and HTTP with byte-for-byte
+files and the cookie, notifications, pause/unpause/remove/purge, multicall, the GET form; and
+Click'n'Load from a real page in Chromium, encrypted and plain, waiting until picked. The
+`--ariang` check (the real AriaNg in a tab) was not run here: running that downloaded web app was
+refused by this session's safety rules; it is left for a person to run.
+
+## 2026-12-11 — Other download managers' extensions work with reIDM (0.9.0)
+
+**Context.** The owner asked for features from three open-source download managers — Prism (MIT),
+Mister Download Manager (GPL-3.0) and Awesome Downloader (MIT) — and for reIDM to work with their
+browser extensions. All three extensions reach their app through a native-messaging host of the
+app's own name, which makes them answerable by any program registered under that name for their
+IDs. This is not the compatibility layer 0.8.0 removed: that one was built from a closed product's
+decompiled extension; these protocols are open — Prism documents its own — and were implemented
+from their message formats, with no code of those projects in reIDM (MDM's GPL forbids copying
+into MIT code; talking to its extension is interoperability). The full comparison is in
+`docs/reviews/2026-12/other-download-managers.md`.
+
+**Decision.** `reidm-host` gains `compat/`: the browser names the caller, `compat::caller` maps it to
+a protocol, and each message is translated into the requests reIDM's own extension makes
+(`/ext/add` with `verify`), plus three token-guarded ones (`/api/media/info`, `/api/offers`,
+`/api/window/show`). The service registers the three host names at every start **only where the
+app isn't installed** — the rule MDM itself follows: a manifest naming an existing other program,
+in the user's folder or the system's (HKCU or HKLM, both views, on Windows), wins; one naming a
+program that is gone is replaced and kept as `.before-reidm`. A user who has both keeps the other
+app's extension with that app.
+
+Three things the protocols forced:
+
+- **Prism waits 5 s** for a captured download's answer, then lets the browser download it. reIDM's
+  check can take 12 s, so a slow server could end up downloaded twice. `/ext/add` takes
+  `within_ms`: the service drops its own check and refuses before the caller gives up (4 s for
+  Prism, 19 s for Mister's 30 s).
+- **A page's links are not downloads.** Prism's `batch` and MDM's `links` carry every link of a
+  page; their apps show a picker. They now wait in the service (`offers.rs`, in memory, bounded,
+  an hour) and the window's new *Links from the browser* shows them, files ticked. The same
+  window will serve Click'n'Load, which any web page can call: nothing reaches the download list
+  without the user's click.
+- **Awesome Downloader's YouTube** sends the player's own stream addresses or a SABR session. Both
+  expire and SABR is the player's private protocol, so its choice becomes a yt-dlp download of
+  the same video (from the page's address, or the session's video ID) by the same format numbers.
+
+The window has to come forward for the picker and for *Open Prism*: it marks its `rows` polls with
+`X-Reidm-Window`, the service counts show requests in `/api/status`, and the host starts
+`reidm-gui` when no window polled in 15 s. Mister's video button downloads the best quality: its
+quality menu needs the look-up to live in the service across one-shot host processes, which is a
+follow-up. yt-dlp now gets `--referer` from the request, which all three extensions' streams need.
+
+**Alternatives rejected.** One host binary per protocol (three more programs to sign, package and
+keep registered; the caller already says who it is). Deciding the protocol from the message's shape
+(an unknown extension admitted under one name could then speak another's protocol). Starting a
+page's links at once, or as *Download later* (hundreds of web pages in the list). Building Prism's
+extension for the tests (its build runs its own npm scripts; the published zip is used instead).
+
+**Evidence.** Unit tests: 34 in `reidm-host` (each protocol against a stand-in service, the caller
+rules, the 1 MiB answer limit), 6 new in `reidm` (registration: another app's working manifest kept,
+a stale one replaced and backed up, an app installed for everyone wins, Awesome's unpacked ID found
+in a profile; offers bounded and cookie-free), 4 new web tests (deadline, offers, window, setting),
+2 in the window. Real browser, `tools/other-extensions-test.mjs` in Chromium 160 with Prism's
+published extension 1.3.1, MDM's and Awesome Downloader's unpacked extensions: **25/25** — each
+extension's downloads reach reIDM byte for byte with the page's cookie and the browser keeps
+nothing, a web page named like a file stays with the browser, Prism's and MDM's hellos name them in
+the status, links wait until picked, Awesome's ordinary downloads stay with the browser, and a
+stopped reIDM is started by the first message.
+
+**Follow-ups.** aria2 JSON-RPC and Click'n'Load (MDM's; from aria2's manual and the CNL description,
+not MDM's code), an MCP server, MDM's quality menu, per-host connection memory; see the review.
+
 ## 2026-10-26 — The third-party extension support leaves, and the review's 15 findings are fixed (0.8.0)
 
 **Context.** The owner asked for the decompiled reference material to leave the working tree

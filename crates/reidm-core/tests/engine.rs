@@ -81,6 +81,8 @@ struct Cfg {
     throttle: Option<usize>,
     /// Refuse (`503`) a request while this many bodies are already being sent.
     max_conns: Option<usize>,
+    /// How many requests `max_conns` refused.
+    refused: AtomicUsize,
     active: AtomicUsize,
     /// Paths that answer `404` now.
     gone: Mutex<HashSet<String>>,
@@ -197,6 +199,7 @@ fn handle(mut s: TcpStream, cfg: &Cfg) {
         let range = range.filter(|_| !cfg.no_ranges);
         if let Some(max) = cfg.max_conns {
             if cfg.active.load(Ordering::SeqCst) >= max {
+                cfg.refused.fetch_add(1, Ordering::SeqCst);
                 reply(&mut s, "503 Service Unavailable");
                 continue;
             }
@@ -266,13 +269,17 @@ fn handle(mut s: TcpStream, cfg: &Cfg) {
                 }
             }
             Some(bps) => {
-                // 20 writes a second at the requested rate.
+                // 20 writes a second at the requested rate, pausing between writes only: a
+                // response that has been sent in full no longer holds one of `max_conns`, as on
+                // a real server.
                 let chunk = (bps / 20).max(512);
-                for c in slice.chunks(chunk) {
+                for (i, c) in slice.chunks(chunk).enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     if s.write_all(c).is_err() || s.flush().is_err() {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(50));
                 }
             }
         }
@@ -342,6 +349,65 @@ async fn more_connections_than_the_server_allows_still_finishes() {
     wait_until("download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
     assert_eq!(state(&m, id), Status::Done);
     assert_eq!(std::fs::read(dl.join("capped.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_connection_limit_is_learnt_and_the_next_download_keeps_to_it() {
+    let srv = serve(Cfg { max_conns: Some(2), throttle: Some(2 << 20), ..Default::default() });
+    let (a, b) = (body(3 << 20, 5), body(3 << 20, 6));
+    srv.cfg.files.lock().unwrap().insert("/first.bin".into(), a.clone());
+    srv.cfg.files.lock().unwrap().insert("/second.bin".into(), b.clone());
+    let (m, dl, _dir) = manager("learn-cap", 8);
+
+    let id = m.add(Request { url: srv.url("/first.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("first download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
+    assert_eq!(state(&m, id), Status::Done);
+    let refused = srv.cfg.refused.load(Ordering::SeqCst);
+    assert!(refused > 0, "eight connections asked of a server that allows two");
+    let learnt = m.host_limits();
+    assert_eq!(learnt.len(), 1);
+    assert!(learnt[0].1.connections <= 2, "{learnt:?}");
+    // A range split away from a connection leaves the server still sending what that request
+    // asked for, for a moment after the download is done: the second download starts once the
+    // server has nothing in flight, so only its own connections count against the limit.
+    wait_until("the server is idle", || srv.cfg.active.load(Ordering::SeqCst) == 0);
+    let refused = srv.cfg.refused.load(Ordering::SeqCst);
+
+    let id = m.add(Request { url: srv.url("/second.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("second download ends", || matches!(state(&m, id), Status::Done | Status::Failed(_)));
+    assert_eq!(state(&m, id), Status::Done);
+    assert_eq!(std::fs::read(dl.join("second.bin")).unwrap(), b, "bytes must be exactly the file");
+    assert_eq!(srv.cfg.refused.load(Ordering::SeqCst), refused, "the second download asked for no more than the server allows");
+    assert_eq!(m.forget_host_limit(None), 1);
+    assert!(m.host_limits().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_archive_is_extracted_beside_it_when_asked_and_the_archive_kept() {
+    use std::io::Write;
+    let mut zipped = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut zipped));
+        z.start_file("docs/readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"read me").unwrap();
+        z.start_file("../escape.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"no").unwrap();
+        z.finish().unwrap();
+    }
+    let srv = serve(Cfg::default());
+    srv.cfg.files.lock().unwrap().insert("/bundle.zip".into(), zipped.clone());
+    let (m, dl, _dir) = manager("extract", 4);
+    m.update_settings(SettingsPatch { extract_archives: Some(true), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: srv.url("/bundle.zip"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("downloaded and extracted", || matches!(m.get(id).unwrap().extracted, Some(reidm_core::extract::Extraction::Done { .. } | reidm_core::extract::Extraction::Failed { .. })));
+    let it = m.get(id).unwrap();
+    let Some(reidm_core::extract::Extraction::Done { folder, files }) = it.extracted.clone() else { panic!("{:?}", it.extracted) };
+    assert_eq!((folder.clone(), files), (dl.join("bundle"), 1));
+    assert_eq!(std::fs::read(folder.join("docs/readme.txt")).unwrap(), b"read me");
+    assert!(!dl.join("escape.txt").exists(), "nothing outside its folder");
+    assert_eq!(std::fs::read(dl.join("bundle.zip")).unwrap(), zipped, "the archive is kept, whole");
+    // Asked by hand: refused for what isn't a finished archive.
+    assert!(m.extract(9999).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -522,6 +588,116 @@ async fn stop_queue_pauses_only_scheduled_downloads() {
     wait_until("queue stopped", || state(&m, q) == Status::Paused);
     assert_eq!(state(&m, now), Status::Running, "a download outside the queue keeps going");
     m.pause(now);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_queue_keeps_to_its_own_limits_and_leaves_the_others_alone() {
+    let srv = serve(Cfg::default());
+    {
+        let mut f = srv.cfg.files.lock().unwrap();
+        f.insert("/n1.bin".into(), body(384 << 10, 21));
+        f.insert("/n2.bin".into(), body(384 << 10, 22));
+        f.insert("/later.bin".into(), body(64 << 10, 23));
+        f.insert("/n3.bin".into(), body(64 << 10, 24));
+    }
+    let (m, dl, _dir) = manager("named", 2);
+    let night = reidm_core::QueueDef { id: 2, name: "Night".into(), schedule: Default::default(), speed_limit: 256 << 10, max_concurrent: 1 };
+    m.update_settings(SettingsPatch { max_concurrent: Some(4), queues: Some(vec![night]), ..Default::default() }).unwrap();
+    let into = |path: &str, queue: Option<u32>| m.add_with(Request { url: srv.url(path), dir: Some(dl.clone()), ..Default::default() }, AddOptions { queue, ..Default::default() }).unwrap().id;
+    let a = into("/n1.bin", Some(2));
+    let b = into("/n2.bin", Some(2));
+    let later = into("/later.bin", Some(1));
+    std::thread::sleep(Duration::from_millis(300));
+    for id in [a, b, later] {
+        assert_eq!(state(&m, id), Status::Paused, "a download added into a queue waits for it");
+    }
+    assert_eq!(m.get(a).unwrap().queue, Some(2));
+    assert_eq!(m.get(later).unwrap().queue, None, "queue 1 is Download Later");
+
+    // Starting Night starts only Night, one at a time, sharing its 256 KiB/s.
+    let t0 = Instant::now();
+    assert_eq!(m.start_queue_id(2), 2);
+    let mut both = false;
+    wait_until("Night finishes", || {
+        both |= state(&m, a) == Status::Running && state(&m, b) == Status::Running;
+        state(&m, a) == Status::Done && state(&m, b) == Status::Done
+    });
+    assert!(!both, "Night runs one download at a time");
+    // 768 KiB at 256 KiB/s, less the half-second burst, is at least 2.5 s.
+    assert!(t0.elapsed() >= Duration::from_millis(2300), "Night's limit was not kept: {:?}", t0.elapsed());
+    assert_eq!(state(&m, later), Status::Paused, "Download Later was not started with Night");
+
+    // A queue that is deleted hands its downloads to Download Later.
+    assert_eq!(m.get(a).unwrap().queue, None, "a finished download leaves its queue");
+    let c = into("/n3.bin", Some(2));
+    assert!(m.set_queue(c, Some(7)).is_err(), "there is no queue 7");
+    m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
+    let it = m.get(c).unwrap();
+    assert!(it.scheduled && it.queue.is_none(), "{it:?}");
+    assert_eq!(m.start_queue(), 2, "Download Later now holds both");
+    wait_until("Download Later finishes", || state(&m, c) == Status::Done && state(&m, later) == Status::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queues_that_clash_are_refused() {
+    let (m, _, _dir) = manager("queues", 1);
+    let q = |id: u32, name: &str| reidm_core::QueueDef { id, name: name.into(), schedule: Default::default(), speed_limit: 0, max_concurrent: 0 };
+    for bad in [vec![q(1, "Mine")], vec![q(2, "A"), q(3, "a")], vec![q(2, "A"), q(2, "B")], vec![q(2, " ")], vec![q(2, "Download later")]] {
+        assert!(m.update_settings(SettingsPatch { queues: Some(bad.clone()), ..Default::default() }).is_err(), "{bad:?}");
+    }
+    let bad_time = reidm_core::QueueDef { schedule: reidm_core::schedule::Schedule { enabled: true, start: Some("25:00".into()), ..Default::default() }, ..q(2, "Night") };
+    assert!(m.update_settings(SettingsPatch { queues: Some(vec![bad_time]), ..Default::default() }).is_err());
+    m.update_settings(SettingsPatch { queues: Some(vec![q(2, "Night"), q(5, "Work")]), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().queues.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_used_up_data_quota_holds_downloads_until_it_is_raised() {
+    let data = body(3 << 20, 41);
+    // One connection at 256 KiB/s: twelve seconds, so the quota holds it part way.
+    let srv = serve(Cfg { throttle: Some(256 << 10), ..Default::default() });
+    srv.cfg.files.lock().unwrap().insert("/big.bin".into(), data.clone());
+    let (m, dl, _dir) = manager("quota", 1);
+    m.spawn_scheduler();
+    m.update_settings(SettingsPatch { data_quota_mib: Some(1), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: srv.url("/big.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("the quota holds it", || m.hold().is_some_and(|w| w.contains("data quota")));
+    wait_until("it waits", || state(&m, id) == Status::Queued);
+    let got = m.get(id).unwrap().downloaded;
+    assert!(((1 << 20)..(3 << 20)).contains(&got), "held part way: {got}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&m, id), Status::Queued, "nothing starts while held");
+    let other = m.add(Request { url: srv.url("/big.bin?again"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(state(&m, other), Status::Queued, "a new download waits too");
+    m.remove(other, true);
+
+    // A larger quota lets it carry on from where it was.
+    m.update_settings(SettingsPatch { data_quota_mib: Some(0), ..Default::default() }).unwrap();
+    wait_until("it finishes", || state(&m, id) == Status::Done);
+    assert!(m.hold().is_none());
+    assert_eq!(std::fs::read(dl.join("big.bin")).unwrap(), data);
+    let st = m.statistics();
+    // All days together: a run that crosses midnight counts on both sides of it (it failed once
+    // on CI at 00:00).
+    let all = st.total();
+    assert_eq!(all.files, 1);
+    assert!(all.bytes >= 3 << 20, "every byte counted: {}", all.bytes);
+    assert_eq!(st.top_hosts(1)[0].0, "127.0.0.1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_cookies_go_only_to_the_sites_allowed() {
+    let (m, dl, _dir) = manager("cookies", 1);
+    let policy = reidm_core::CookiePolicy { mode: reidm_core::CookieMode::Only, sites: vec!["example.com".into()] };
+    m.update_settings(SettingsPatch { browser_cookies: Some(policy), ..Default::default() }).unwrap();
+    let later = AddOptions { later: true, ..Default::default() };
+    let a = m.add_with(Request { url: "https://dl.example.com/a.zip".into(), cookie: Some("s=1".into()), dir: Some(dl.clone()), ..Default::default() }, later).unwrap().id;
+    let b = m.add_with(Request { url: "https://other.org/b.zip".into(), cookie: Some("s=2".into()), dir: Some(dl.clone()), ..Default::default() }, later).unwrap().id;
+    assert_eq!(m.get(a).unwrap().request.cookie.as_deref(), Some("s=1"), "a subdomain of a listed site");
+    assert_eq!(m.get(b).unwrap().request.cookie, None, "not listed: dropped before anything is asked");
+    let out = m.add_many_with(vec![Request { url: "https://other.org/c.zip".into(), cookie: Some("s=3".into()), dir: Some(dl), ..Default::default() }], later);
+    assert_eq!(m.get(out[0].1.as_ref().unwrap().id).unwrap().request.cookie, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,277 @@
 # Changelog
 
+## 0.24.0
+
+### Added
+
+* **reIDM on a phone's home screen.** The remote-control page has a web-app manifest and icon:
+  *Add to Home screen* on Android or iPhone gives reIDM its own icon, opening without the browser's
+  bars. (There is no separate phone app: the phone controls the reIDM on your computer or server.)
+* **Ready for the browser stores**: [docs/STORES.md](docs/STORES.md) has the listing text, every
+  permission's justification, the privacy answers, the steps for the Chrome Web Store, Edge and
+  Firefox Add-ons, and where to add the store's extension ID; [docs/PRIVACY.md](docs/PRIVACY.md) is
+  the privacy policy they ask for. Publishing needs the project's own developer accounts.
+* **Windows 7 and 8, experimental**: `.github/workflows/win7.yml` builds the service and command
+  line with Rust's `x86_64-win7-windows-msvc` target (the window doesn't build for it yet); see
+  BUILDING.md. Not tested on Windows 7, not in releases.
+
+## 0.23.0
+
+### Added
+
+* **The window in 13 languages**: English, Czech, German, Spanish, French, Indonesian, Italian,
+  Japanese, Brazilian Portuguese, Russian, Turkish, Vietnamese and Simplified Chinese — the
+  system's language, or View › Language. The menus, toolbar, sidebar, columns, statuses, the
+  right-click menu, the status bar and the common buttons are translated; dialogs' longer
+  explanations are still in English. Japanese and Chinese use the system's CJK font (Noto Sans CJK on
+  Linux, Yu Gothic or Microsoft YaHei on Windows, Hiragino or PingFang on macOS). Arabic and Persian
+  aren't offered: the window's toolkit can't yet shape Arabic script or lay out right-to-left text.
+
+### Fixed
+
+* The toolbar's search box gives way when the tools need the room (longer labels in other
+  languages ran under it).
+
+## 0.22.0
+
+### Added
+
+* **FTP over several connections.** An FTP or FTPS file of 1 MiB or more downloads over as many
+  connections as a web download (Options › Connections), each a session of its own fetching one
+  range (`REST` at its start); a range whose connection breaks is taken up again in the same run.
+  A server that lets in fewer sessions gets the rest of the ranges through those, and its limit is
+  remembered, as for web servers. A server without `REST` gets one plain connection.
+
+### Fixed
+
+* Resuming an FTP download from a server that can't restart a transfer part way failed instead of
+  starting again from the beginning: whether the server takes `REST` is now asked outright.
+
+## 0.21.0
+
+### Added
+
+* **Statistics** (Tasks › Statistics…, `reidm stats`, `GET /api/stats`): what was downloaded today,
+  this month and in all, a bar a day for the last 30 days, and the sites most downloaded from.
+  Counted as bytes arrive, for every kind of download.
+* **A data quota** (Options › Advanced, `reidm quota 5G [--per month]`): once that much was
+  downloaded today or this month, downloads wait, and carry on by themselves the next day or month,
+  or when the quota is raised.
+* **Wait while the connection is metered** (Options › Advanced, `reidm metered on`): on a phone's
+  hotspot or a capped plan, as Windows or NetworkManager on Linux marks it, downloads wait and carry
+  on by themselves on another connection. A bar across the window says why they wait.
+* **Which sites the browser's sign-in cookies are for** (Options › Advanced, `reidm cookies only
+  example.com`): every site (as before), only some, every site but some, or none. A download from
+  another site arrives without the browser's cookies, from any extension, aria2 or the picker.
+
+## 0.20.0
+
+### Added
+
+* **Mini window** (View › Mini window): a small window, always on top, with the download speed and
+  what is downloading, each with its progress; *Open* brings back the main window.
+* **Each download's speed graph** in its Properties: the last five minutes, with the peak.
+* **Columns your way** (View › Columns…): show or hide any column but File Name, and put them in
+  any order.
+* **Sidebar sections** (View › Sidebar): hide the categories, the queues or the grabber, or the
+  whole sidebar.
+* **Accent colour and sounds** (View › Colours and sounds…): seven accents or any colour —
+  adjusted just enough to stay readable in both themes — and a sound when a download finishes or
+  fails: reIDM's chime or a sound file of yours, played by the system's own player.
+
+### Fixed
+
+* A torrent's upload rate in the list showed a box for its arrow (the window's font has none): it
+  now reads "up …".
+
+## 0.19.0
+
+### Added
+
+* **Debrid accounts**: Real-Debrid, AllDebrid, Premiumize and TorBox. A link of a file host the
+  account supports (1fichier, Rapidgator and hundreds more) downloads at full speed through your
+  own account: each time such a download starts or resumes, the account gives a direct link on its
+  servers, which reIDM fetches over many connections; the list keeps the host's link, so a
+  download resumed tomorrow gets a fresh one. Tasks › *Debrid accounts…* (also in Options),
+  `reidm debrid set|on|off|remove|check|test`, `GET /api/debrid`, `POST /api/debrid/check`,
+  `POST /api/debrid/unrestrict` and the `debrid` setting. Tokens are kept in the settings file
+  (readable by you only) and never sent back by the API or shown in the window.
+
+## 0.18.0
+
+### Added
+
+* **Image galleries.** A gallery's, album's or profile's page on Imgur, Reddit, Pixiv, DeviantArt,
+  Flickr, Tumblr and the many other sites [gallery-dl](https://github.com/mikf/gallery-dl) knows
+  becomes a list of its files — all ticked, untick what you don't want — each then an ordinary
+  download (many connections, resumable, in the list) into `Images/<site>/<gallery>/`. Videos in a
+  gallery go through yt-dlp. Tasks › *Add image gallery…*, `reidm gallery URL [--list] [--only
+  1,3-9]`, the MCP tool `add_gallery`, and `POST /api/galleries`. reIDM fetches gallery-dl's own
+  standalone build on first use (Windows, Linux x64, macOS), checks it against the SHA-256 GitHub
+  records for the file, and looks for a newer one once a day; elsewhere it uses the gallery-dl on
+  the `PATH`.
+
+## 0.17.0
+
+### Added
+
+* **RSS and Atom feeds.** reIDM watches a feed (a podcast, a release page, a torrent site's feed)
+  and downloads each new entry whose title matches — every word of *Titles with* (`a|b` for
+  either), none of *But not* — into a queue, *Download Later*, or started at once. The first check
+  only remembers what is already there, unless asked to take it. Tasks › *RSS feeds…* (with
+  *Preview*, which ticks what the filter takes), `reidm feed add|set|remove|check|preview`, and
+  `GET /api/feeds`, `POST /api/feeds/{id}/check`, `POST /api/feeds/preview` and the `feeds` setting.
+  An entry's enclosure, magnet link or media link is preferred to its page; magnet and `.torrent`
+  links become torrents.
+
+## 0.16.0
+
+### Added
+
+* **Queues of your own**, besides *Download Later*: each with its own schedule (start and stop
+  times, days), a speed limit its running downloads share, and how many of them run at once.
+  Make them in *Queues and schedules…* (the sidebar, Tasks or the toolbar's Scheduler), add into
+  one with *Download later…*, move downloads between them with a right-click; each has its own
+  entry in the sidebar. A deleted queue's downloads move to *Download Later*. From the command
+  line: `reidm queue new|set|delete|move|start|stop` and `reidm add --queue NAME`; for AI agents,
+  `add_download`'s `queue`; in the API, `GET /api/queues`, `POST /api/queues/{id}/start|stop`,
+  `POST /api/downloads/{id}/queue` and `queue` when adding.
+
+### Fixed
+
+* Two tests that failed now and then on CI: the test server held a connection slot for 50 ms after
+  a response was sent in full (the connection-limit test), and the torrent restart test read the
+  list before the finished path was saved.
+
+## 0.15.0
+
+### Added
+
+* **Remote control from a phone** or another computer on the local network: sign in with a
+  password at `http://<this computer>:61080/` and add links (web, FTP, magnet), watch the list,
+  pause, resume and remove downloads. Off by default: Options › Advanced and Help › Browser
+  integration, or `reidm remote password` and `reidm remote on`. It answers local-network
+  addresses only (private, link-local, Tailscale), keeps the password only as a salted PBKDF2
+  hash, makes a guesser wait, and can't open or delete files, change settings or stop reIDM.
+* **reIDM on a server, and in Docker**: `packaging/docker/Dockerfile` builds the service alone,
+  with ffmpeg, as an unprivileged user, downloading into `/downloads`; `REIDM_REMOTE`,
+  `REIDM_REMOTE_PORT` and `REIDM_REMOTE_PASSWORD` set remote control at start-up. See
+  [docs/SERVER.md](docs/SERVER.md).
+
+## 0.14.0
+
+### Added
+
+* **AI models from Hugging Face.** Tasks › *Add AI model…*, `reidm model <org/name>`, the MCP tool
+  `add_model` or `POST /api/models/huggingface`: a model by name or link, with reIDM's pick — one
+  GGUF quantization (Q4_K_M first), or the weights in one format (safetensors first) with the
+  configuration and tokenizer — or the files you tick or name with patterns. Each file is an
+  ordinary download over many connections, into `Models/<org>/<name>/` (or LM Studio's model
+  folder), checked against the SHA-256 the Hub publishes. Gated models use `HF_TOKEN`; mirrors
+  (hf-mirror.com) via `--endpoint` or `HF_ENDPOINT`.
+* **Portable mode.** A file named `portable` beside reIDM's programs makes that copy keep its list,
+  settings and downloads in its own folder (`data/`, `Downloads/`) and register nothing with the
+  computer (no start at login, no browser helpers), for a USB stick. Releases include
+  `reIDM-<version>-windows-x64-portable.zip`.
+
+## 0.13.0
+
+### Added
+
+* **FTP and FTPS.** `ftp://` and `ftps://` addresses download like any other — from Add URL, the
+  browser (Prism's and Mister's extensions send them too), aria2 RPC, the command line or an AI
+  agent — over one connection, resumed with `REST` where they stopped. The server's size and date
+  are recorded and checked on every resume, so a file that changed is never continued onto the
+  old one. The address's user name and password sign in; without them, `anonymous`. `ftps://` is
+  explicit FTPS (`AUTH TLS`), checked against the usual certificate roots. Taken from the browser,
+  an FTP address is checked first (signing in and asking its size), as an HTTP one is.
+* **Archives are extracted** into a folder beside them, named after them; the archive is kept.
+  Options › Advanced › *Extract archives when they finish* (off by default), or *Extract* in a
+  finished archive's Properties, or `reidm extract <id>`. ZIP and tar.gz by reIDM itself; 7z, RAR
+  and other formats with 7-Zip when it is installed. Nothing lands outside the folder (`..`,
+  absolute paths and links are skipped), and what an archive holds is checked against the free
+  space first. Split archives are extracted from their first volume.
+
+## 0.12.0
+
+### Added
+
+* **reIDM remembers how many connections each server allows.** When a server refuses extra
+  connections (429 or 503), the next download from it opens only as many as worked, instead of
+  being refused all over again. Kept two weeks; `reidm hosts` lists what was learnt and
+  `reidm hosts forget <host>` forgets it.
+* **Subtitles and SponsorBlock for videos** (Options › Advanced): subtitles in the languages you
+  list (`en, de`) saved beside each video, optionally the site's automatic ones too; sponsor
+  segments cut out of YouTube videos (needs ffmpeg). Both off by default.
+* **FLAC** as a sound-only format, in the playlist window and for other extensions' menus.
+* **Mister Download Manager's quality menu**: its extension's button over a video now lists the
+  qualities reIDM's yt-dlp finds, and downloads the one picked. Look-ups run in the service
+  (`/api/media/lookup`), two at a time, kept ten minutes.
+
+## 0.11.0
+
+### Added
+
+* **reIDM for AI agents.** `reidm mcp` is a Model Context Protocol server: Claude, Cursor, VS Code
+  and other agents add downloads (files, video pages, magnet links), follow them, wait until they
+  finish, pause, resume and remove them (their files kept) and set the speed limit. It starts
+  reIDM's service when needed. `claude mcp add reidm -- reidm mcp`; see
+  [docs/AI_AGENTS.md](docs/AI_AGENTS.md).
+
+### Changed
+
+* The command line's log lines go to standard error, never standard output.
+
+## 0.10.0
+
+### Added
+
+* **aria2 RPC.** Options › Advanced › *Answer aria2 RPC calls* (off by default), or `reidm aria2 on`:
+  reIDM answers aria2's JSON-RPC on `http://127.0.0.1:6800/jsonrpc`, over HTTP and WebSocket, so
+  AriaNg, browser add-ons made for aria2, NAS tools and scripts send their downloads to reIDM —
+  give them reIDM's address and secret instead of aria2's. The methods of aria2's manual are
+  answered (adding by address or `.torrent`, status, pause, resume, remove, the lists, global and
+  per-download speed limits, `system.multicall`) with the WebSocket notifications. Every call needs
+  the secret, made when it is first turned on; browser add-ons may call it, web pages only when
+  *Let web pages use aria2 RPC* is on (AriaNg in a tab).
+* **Click'n'Load.** Options › Advanced › *Answer Click'n'Load* (off by default), or
+  `reidm click-n-load on`: link sites' Click'n'Load buttons send their links to reIDM on port
+  9666, plain or encrypted. Since any web page can do this, the links only ever wait in *Links
+  from the browser* for you to pick.
+* `reidm aria2 [on|off|new-secret]`, `reidm click-n-load [on|off]`; Help › Browser integration
+  shows the aria2 address and secret with *Copy* buttons; `/api/status` reports both listeners,
+  and a port another program holds is said there instead of failing.
+
+## 0.9.0
+
+### Added
+
+* **Other download managers' browser extensions work with reIDM.** Prism's, Mister Download
+  Manager's and Awesome Downloader's extensions hand their downloads to reIDM where their own app
+  isn't installed — nothing to change in the browser. reIDM registers its helper under each app's
+  native-messaging host name at every start, and leaves alone any working registration of the
+  app itself (for the user or for every user, and in the Windows registry's HKCU and HKLM, both
+  views). Downloads taken from the browser are tried with its cookies first and stay with the
+  browser if reIDM can't take them within the few seconds the extension waits. Prism's video
+  button lists the video's qualities from reIDM's yt-dlp; Awesome Downloader's YouTube choices are
+  downloaded through yt-dlp by the same format numbers; Mister's popup settings are kept. Options ›
+  Advanced › *Take downloads from other managers' extensions* (on by default) turns it off and
+  removes reIDM's registrations. Tested in Chromium with the three real extensions (25 checks).
+* **Links from the browser**: a page's links that another extension sends (*Download all links*,
+  a selection's) wait in this new window, files ticked, until you choose Download, Download later
+  or Dismiss. Nothing is downloaded before; their cookies stay in the service.
+* `reidm install-host --dir <folder>` registers every host into one folder, for a browser profile
+  reIDM doesn't know.
+* API: `/api/offers` (list, add, take, dismiss), `/api/window/show`, `show` and `offers` in
+  `/api/status`, `other_extensions` in the settings, `within_ms` on `/ext/add`.
+* A review of Prism, Mister Download Manager and Awesome Downloader next to reIDM, with what to port
+  next: [docs/reviews/2026-12/other-download-managers.md](docs/reviews/2026-12/other-download-managers.md).
+
+### Fixed
+
+* **Videos from a page's stream** are fetched with the page as Referer: yt-dlp was sent none, and
+  many sites refuse a stream's pieces without it.
+
 ## 0.8.0
 
 ### Changed

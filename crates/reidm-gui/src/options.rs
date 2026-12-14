@@ -204,6 +204,25 @@ pub struct OptionsForm {
     pub min_free_mib: Option<u64>,
     pub keep_awake: Option<bool>,
     pub keep_awake_seeding: Option<bool>,
+    pub other_extensions: Option<bool>,
+    pub aria2_rpc: Option<bool>,
+    pub aria2_port: Option<u16>,
+    pub aria2_web_pages: Option<bool>,
+    pub click_n_load: Option<bool>,
+    pub video_subtitles: Option<String>,
+    pub video_auto_subtitles: Option<bool>,
+    pub video_sponsorblock: Option<bool>,
+    pub extract_archives: Option<bool>,
+    pub remote_access: Option<bool>,
+    pub remote_port: Option<u16>,
+    pub pause_when_metered: Option<bool>,
+    pub quota_mib: Option<u64>,
+    /// The quota counts per month, not per day.
+    pub quota_monthly: Option<bool>,
+    /// The sites whose cookies may be used, comma-separated; empty for every site.
+    pub cookie_sites: Option<String>,
+    /// … every site but those.
+    pub cookie_except: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -245,6 +264,22 @@ impl OptionsForm {
             min_free_mib: s.min_free_space_mib,
             keep_awake: s.keep_awake,
             keep_awake_seeding: s.keep_awake_seeding,
+            other_extensions: s.other_extensions,
+            aria2_rpc: s.aria2_rpc,
+            aria2_port: s.aria2_port,
+            aria2_web_pages: s.aria2_web_pages,
+            click_n_load: s.click_n_load,
+            video_subtitles: s.video_subtitles.clone(),
+            video_auto_subtitles: s.video_auto_subtitles,
+            video_sponsorblock: s.video_sponsorblock,
+            extract_archives: s.extract_archives,
+            remote_access: s.remote_access,
+            remote_port: s.remote_port,
+            pause_when_metered: s.pause_when_metered,
+            quota_mib: s.data_quota_mib,
+            quota_monthly: s.data_quota_per.map(|p| p == reidm_core::QuotaPer::Month),
+            cookie_sites: s.browser_cookies.as_ref().map(|c| c.sites.join(", ")),
+            cookie_except: s.browser_cookies.as_ref().map(|c| c.mode == reidm_core::CookieMode::Except),
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -327,6 +362,29 @@ impl OptionsForm {
         put("min_free_space_mib", opt(self.min_free_mib, base.min_free_mib), self.min_free_mib.into());
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
+        put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
+        put("aria2_rpc", self.aria2_rpc.is_some() && self.aria2_rpc != base.aria2_rpc, self.aria2_rpc.into());
+        put("aria2_port", self.aria2_port.is_some() && self.aria2_port != base.aria2_port, self.aria2_port.into());
+        put("aria2_web_pages", self.aria2_web_pages.is_some() && self.aria2_web_pages != base.aria2_web_pages, self.aria2_web_pages.into());
+        put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
+        put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
+        put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
+        put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
+        put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
+        put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
+        put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
+        put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
+        put("data_quota_mib", opt(self.quota_mib, base.quota_mib), self.quota_mib.into());
+        put("data_quota_per", self.quota_monthly.is_some() && self.quota_monthly != base.quota_monthly, (if self.quota_monthly == Some(true) { "month" } else { "day" }).into());
+        if self.cookie_sites.is_some() && (self.cookie_sites != base.cookie_sites || self.cookie_except != base.cookie_except) {
+            let sites: Vec<String> = self.cookie_sites.as_deref().unwrap_or("").split([',', ' ', '\n']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let mode = match (sites.is_empty(), self.cookie_except == Some(true)) {
+                (true, _) => "all",
+                (false, true) => "except",
+                (false, false) => "only",
+            };
+            put("browser_cookies", true, serde_json::json!({ "mode": mode, "sites": sites }));
+        }
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -335,16 +393,19 @@ impl OptionsForm {
 }
 
 /// What one row of the *Advanced* grid holds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AdvValue {
     Num(u64),
     Flag(bool),
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     Num { min: u64, max: u64, default: u64 },
     Flag { default: bool },
+    /// A short line of text; `hint` shows while it is empty.
+    Text { default: &'static str, hint: &'static str },
 }
 
 /// One row of the *Advanced* grid: a name, its value, a unit and a reset to the default. A row
@@ -382,6 +443,7 @@ impl Advanced {
         match self.kind {
             Kind::Num { default, .. } => AdvValue::Num(default),
             Kind::Flag { default } => AdvValue::Flag(default),
+            Kind::Text { default, .. } => AdvValue::Text(default.to_string()),
         }
     }
 
@@ -394,6 +456,15 @@ fn num(v: AdvValue) -> u64 {
     match v {
         AdvValue::Num(n) => n,
         AdvValue::Flag(b) => b as u64,
+        AdvValue::Text(t) => t.trim().parse().unwrap_or(0),
+    }
+}
+
+fn text(v: AdvValue) -> String {
+    match v {
+        AdvValue::Text(t) => t,
+        AdvValue::Num(n) => n.to_string(),
+        AdvValue::Flag(b) => b.to_string(),
     }
 }
 
@@ -401,6 +472,7 @@ fn flag(v: AdvValue) -> bool {
     match v {
         AdvValue::Flag(b) => b,
         AdvValue::Num(n) => n != 0,
+        AdvValue::Text(t) => !t.trim().is_empty(),
     }
 }
 
@@ -502,6 +574,166 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.keep_awake != Some(false),
     },
     Advanced {
+        key: "other_extensions",
+        label: "Take downloads from other managers' extensions",
+        unit: "",
+        hint: "Prism's, Mister Download Manager's and Awesome Downloader's extensions send their downloads to reIDM when that app isn't installed. An installed one keeps its extension.",
+        kind: Kind::Flag { default: true },
+        get: |f| f.other_extensions.map(AdvValue::Flag),
+        set: |f, v| f.other_extensions = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "remote_access",
+        label: "Remote control from the local network",
+        unit: "",
+        hint: "A phone or another computer at home signs in with a password and adds, pauses or removes downloads. Help › Browser integration sets the password and shows the address to open.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.remote_access.map(AdvValue::Flag),
+        set: |f, v| f.remote_access = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "remote_port",
+        label: "Remote control's port",
+        unit: "",
+        hint: "Where devices on the local network reach reIDM.",
+        kind: Kind::Num { min: 1024, max: 65535, default: 61080 },
+        get: |f| f.remote_port.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.remote_port = Some(num(v) as u16),
+        applies: |f| f.remote_access == Some(true),
+    },
+    Advanced {
+        key: "pause_when_metered",
+        label: "Wait while the connection is metered",
+        unit: "",
+        hint: "On a phone's hotspot or a capped plan, as the system marks it (Linux with NetworkManager, Windows), downloads wait and carry on by themselves on another connection.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.pause_when_metered.map(AdvValue::Flag),
+        set: |f, v| f.pause_when_metered = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "data_quota_mib",
+        label: "Data quota",
+        unit: "MiB",
+        hint: "Once this much was downloaded today (or this month), downloads wait until the next day (or month), or until the quota is raised. 0 for none. Tasks › Statistics shows what was used.",
+        kind: Kind::Num { min: 0, max: 1 << 40, default: 0 },
+        get: |f| f.quota_mib.map(AdvValue::Num),
+        set: |f, v| f.quota_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "data_quota_per",
+        label: "Count the quota per month",
+        unit: "",
+        hint: "Off: per day.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.quota_monthly.map(AdvValue::Flag),
+        set: |f, v| f.quota_monthly = Some(flag(v)),
+        applies: |f| f.quota_mib.is_some_and(|q| q > 0),
+    },
+    Advanced {
+        key: "browser_cookies",
+        label: "Use the browser's sign-in cookies only for",
+        unit: "",
+        hint: "Sites, separated by commas (example.com covers its subdomains). Empty: every site, as usual. A download from another site arrives without the browser's cookies.",
+        kind: Kind::Text { default: "", hint: "every site" },
+        get: |f| f.cookie_sites.clone().map(AdvValue::Text),
+        set: |f, v| f.cookie_sites = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "browser_cookies_except",
+        label: "… for every site except those instead",
+        unit: "",
+        hint: "Turns the list above around: the browser's cookies for every site but these.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.cookie_except.map(AdvValue::Flag),
+        set: |f, v| f.cookie_except = Some(flag(v)),
+        applies: |f| f.cookie_sites.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
+        key: "extract_archives",
+        label: "Extract archives when they finish",
+        unit: "",
+        hint: "ZIP and tar.gz into a folder beside the archive, which is kept; 7z and RAR too when 7-Zip is installed. Properties has Extract for any finished archive.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.extract_archives.map(AdvValue::Flag),
+        set: |f, v| f.extract_archives = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "video_subtitles",
+        label: "Save videos' subtitles in these languages",
+        unit: "",
+        hint: "Language codes, separated by commas: en, de, pt-BR. Saved beside the video. Empty for none.",
+        kind: Kind::Text { default: "", hint: "en, de" },
+        get: |f| f.video_subtitles.clone().map(AdvValue::Text),
+        set: |f, v| f.video_subtitles = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "video_auto_subtitles",
+        label: "… and automatic subtitles where there are none",
+        unit: "",
+        hint: "The site's own machine-made captions (YouTube's automatic subtitles), when a video has none in those languages.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_auto_subtitles.map(AdvValue::Flag),
+        set: |f, v| f.video_auto_subtitles = Some(flag(v)),
+        applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
+        key: "video_sponsorblock",
+        label: "Cut sponsor segments out of YouTube videos",
+        unit: "",
+        hint: "SponsorBlock's community-marked sponsor, self-promotion and interaction reminders are removed. Needs ffmpeg.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_sponsorblock.map(AdvValue::Flag),
+        set: |f, v| f.video_sponsorblock = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "aria2_rpc",
+        label: "Answer aria2 RPC calls",
+        unit: "",
+        hint: "AriaNg, browser add-ons made for aria2 and scripts send their downloads to reIDM. Help › Browser integration shows the address and secret to give them.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.aria2_rpc.map(AdvValue::Flag),
+        set: |f, v| f.aria2_rpc = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "aria2_port",
+        label: "aria2 RPC port",
+        unit: "",
+        hint: "aria2's own is 6800, the one its programs try first. Choose another if aria2 itself runs here.",
+        kind: Kind::Num { min: 1024, max: 65535, default: 6800 },
+        get: |f| f.aria2_port.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.aria2_port = Some(num(v) as u16),
+        applies: |f| f.aria2_rpc == Some(true),
+    },
+    Advanced {
+        key: "aria2_web_pages",
+        label: "Let web pages use aria2 RPC (AriaNg in a tab)",
+        unit: "",
+        hint: "Programs and browser add-ons can whether or not. Every call still needs the secret.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.aria2_web_pages.map(AdvValue::Flag),
+        set: |f, v| f.aria2_web_pages = Some(flag(v)),
+        applies: |f| f.aria2_rpc == Some(true),
+    },
+    Advanced {
+        key: "click_n_load",
+        label: "Answer Click'n'Load (port 9666)",
+        unit: "",
+        hint: "Link sites' Click'n'Load buttons send their links to reIDM. They wait in Links from the browser: nothing is downloaded before you pick.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.click_n_load.map(AdvValue::Flag),
+        set: |f, v| f.click_n_load = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "torrent_port",
         label: "Torrent listening port (requires restart)",
         unit: "0 = any free port",
@@ -579,7 +811,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The same settings from a 0.8 service, with everything phase 2 adds.
+    /// The same settings from a current service: everything phase 2 adds, 0.9's switch for
+    /// other download managers' extensions, and aria2 RPC and Click'n'Load.
     fn loaded_08() -> Settings {
         serde_json::from_value(json!({
             "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4,
@@ -588,7 +821,11 @@ mod tests {
             "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true,
             "performance": "balanced", "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3,
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
-            "min_free_space_mib": 200,
+            "min_free_space_mib": 200, "other_extensions": true,
+            "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "extract_archives": false,
+            "remote_access": false, "remote_port": 61080, "remote_password_set": false,
+            "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
@@ -760,10 +997,27 @@ mod tests {
     }
 
     #[test]
+    fn the_cookie_rows_become_one_setting() {
+        let base = OptionsForm::from_settings(&loaded_08());
+        let mut f = base.clone();
+        f.cookie_sites = Some("a.com, b.org".into());
+        assert_eq!(f.changes(&base)["browser_cookies"], json!({ "mode": "only", "sites": ["a.com", "b.org"] }));
+        f.cookie_except = Some(true);
+        assert_eq!(f.changes(&base)["browser_cookies"]["mode"], "except");
+        f.cookie_sites = Some("  ".into());
+        assert_eq!(f.changes(&base)["browser_cookies"], json!({ "mode": "all", "sites": [] }), "empty is every site");
+        let mut q = base.clone();
+        q.quota_mib = Some(5120);
+        q.quota_monthly = Some(true);
+        let c = q.changes(&base);
+        assert_eq!((c["data_quota_mib"].as_u64(), c["data_quota_per"].as_str()), (Some(5120), Some("month")));
+    }
+
+    #[test]
     fn advanced_rows_reset_to_the_services_defaults() {
         let mut f = OptionsForm::from_settings(&loaded_08());
         for a in ADVANCED {
-            assert!(a.get(&f).is_some(), "{} is reported by a 0.8 service", a.key);
+            assert!(a.get(&f).is_some(), "{} is reported by a current service", a.key);
             if let Kind::Num { min, max, default } = a.kind {
                 assert!(min <= default && default <= max, "{}", a.key);
             }

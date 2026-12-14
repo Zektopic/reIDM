@@ -82,6 +82,14 @@ pub struct Service {
     pub when_done: Option<crate::when_done::WhenDone>,
     /// The service is stopping (*When done › Exit*): the window closes too.
     pub exiting: bool,
+    /// Goes up each time something asks the window to come forward.
+    pub show: u64,
+    /// Lists of links from the browser waiting to be picked from.
+    pub offers: usize,
+    /// aria2 RPC's and Click'n'Load's state (`/api/status`'s `listeners`).
+    pub listeners: serde_json::Value,
+    /// Why downloads are waiting (a metered connection, a used-up data quota), if they are.
+    pub hold: Option<String>,
 }
 
 /// One line of a batch add's reply.
@@ -465,6 +473,10 @@ impl Client {
             free_space: serde_json::from_value(v["free_space"].clone()).ok(),
             when_done: serde_json::from_value(v["when_done"].clone()).ok(),
             exiting: v["exiting"].as_bool().unwrap_or(false),
+            show: v["show"].as_u64().unwrap_or(0),
+            offers: v["offers"].as_u64().unwrap_or(0) as usize,
+            listeners: v["listeners"].clone(),
+            hold: v["hold"].as_str().map(str::to_string),
             settings: self.settings().ok(),
         })
     }
@@ -768,7 +780,9 @@ fn poll_loop(client: Client, tx: Sender<Snapshot>, pace: Pace, poked: Receiver<(
             Some(c) => format!("/api/downloads/rows?since={c}"),
             None => "/api/downloads/rows".to_string(),
         };
-        match client.request("GET", &path, None, &[]) {
+        // Says that a window is open: the service then brings this one forward rather than
+        // having another started.
+        match client.request("GET", &path, None, &[("X-Reidm-Window", "1")]) {
             Ok(r) if r.status == 304 => {
                 if !snap.connected {
                     snap.connected = true;
@@ -930,7 +944,8 @@ mod tests {
         let c = client(service("x"), std::path::Path::new("/nonexistent/api-token"));
         let t = Instant::now();
         let e = c.get("/x").unwrap_err();
-        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        // Not a request's timeout (seconds). 50 ms was once too little for a busy CI machine.
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         assert!(e.contains("not running"), "{e}");
     }
 

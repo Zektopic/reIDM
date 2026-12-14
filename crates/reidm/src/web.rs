@@ -14,7 +14,7 @@ use reidm_core::checksum::Algo;
 use reidm_core::{AddOptions, Category, Checksum, Manager, Media, Move, Performance, Proxy, Request, SettingsPatch, WhenDone};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,16 @@ pub struct App {
     /// Answers to `/ext/add` by `request_id`, so a repeat (the extension retrying after a
     /// timeout) gets the first answer instead of a second download.
     ext_answers: Arc<Mutex<HashMap<String, (Instant, Answer1)>>>,
+    /// Links another download manager's extension sent, waiting for the user to pick from.
+    offers: Arc<Mutex<crate::offers::Offers>>,
+    /// When the desktop window last asked for the list: whether one is open.
+    window_seen: Arc<Mutex<Option<Instant>>>,
+    /// Counts the requests to bring the window up; a window that sees it go up comes forward.
+    show: Arc<AtomicU64>,
+    /// aria2 RPC and Click'n'Load, as the settings have them.
+    listeners: Arc<crate::listeners::Listeners>,
+    /// Video look-ups a quality menu asks for, polls and picks from.
+    lookups: crate::lookups::Lookups,
 }
 
 impl App {
@@ -85,7 +95,9 @@ impl App {
         // Its own random value rather than part of the token: the boot id is sent in every
         // `ETag`, and nothing about the token should ever be.
         let boot = u64::from_str_radix(&random_token()[..16], 16).unwrap_or(0);
+        let offers: Arc<Mutex<crate::offers::Offers>> = Arc::default();
         App {
+            listeners: crate::listeners::Listeners::new(mgr.clone(), offers.clone()),
             mgr,
             token: Arc::new(random_token()),
             port,
@@ -96,7 +108,17 @@ impl App {
             exiting: Arc::default(),
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
+            offers,
+            lookups: Default::default(),
+            window_seen: Arc::default(),
+            show: Arc::default(),
         }
+    }
+
+    /// The listeners the settings switch on: started from the service's start, and again after
+    /// a change of their settings.
+    pub fn listeners(&self) -> Arc<crate::listeners::Listeners> {
+        self.listeners.clone()
     }
 
     /// Stop the service because everything is done: the status says `exiting` for a moment (a
@@ -127,6 +149,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
+}
+
+/// `n` (up to 64) random hex digits from the OS source: the aria2 secret, its session id.
+pub(crate) fn random_hex(n: usize) -> String {
+    random_token()[..n.min(64)].to_string()
 }
 
 fn random_token() -> String {
@@ -182,7 +209,7 @@ fn our_host(h: &HeaderMap, port: u16) -> Option<&str> {
 
 /// Compare a secret without stopping at the first difference, so how long a wrong guess takes
 /// says nothing about how much of it was right.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y))) == 0
 }
 
@@ -264,6 +291,7 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Response {
         let mut items = mgr.list();
         for i in &mut items {
             i.request.cookie = None; // never expose session cookies to the page
+            i.request.authorization = None;
         }
         serde_json::to_vec(&items).unwrap_or_default()
     })
@@ -283,6 +311,10 @@ struct RowsQuery {
 async fn rows(State(app): State<App>, h: HeaderMap, Query(q): Query<RowsQuery>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
+    }
+    // The desktop window says so; the command line and scripts don't.
+    if h.contains_key("x-reidm-window") {
+        *app.window_seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
     }
     let since = q.since.or_else(|| h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string));
     let (mgr, cache) = (app.mgr.clone(), app.rows.clone());
@@ -316,6 +348,7 @@ async fn get_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> R
     match blocking(move || mgr.get(id)).await {
         Some(mut it) => {
             it.request.cookie = None;
+            it.request.authorization = None;
             Json(it).into_response()
         }
         None => not_found(id),
@@ -338,6 +371,9 @@ struct AddBody {
     /// *Download Later*: list it in the scheduled queue without starting it.
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it (1 is *Download Later*).
+    #[serde(default)]
+    queue: Option<u32>,
     /// Fetch the video on the page `url` through yt-dlp, in this format.
     #[serde(default)]
     media: Option<Media>,
@@ -391,9 +427,15 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         media: b.media,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), ..Default::default() }),
         checksum: b.checksum,
+        authorization: None,
     };
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    match blocking(move || mgr.add_with(req, AddOptions { later, ..Default::default() })).await {
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
+    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    match blocking(move || mgr.add_with(req, AddOptions { later, queue, ..Default::default() })).await {
         Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -416,7 +458,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 10] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture"];
+const ACTIONS: [&str; 11] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -458,6 +500,8 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
         }
         // Take the next link the browser hands over as this download's new address.
         "refresh-capture" => blocking(move || m.arm_refresh(id)).await,
+        // Extract a finished archive beside it, in the background.
+        "extract" => m.extract(id),
         other => return Err(format!("unknown action {other:?}")),
     };
     r.map_err(|e| format!("{e:#}"))
@@ -629,6 +673,288 @@ async fn set_limit(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Js
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct QueueBody {
+    /// 1 is *Download Later*; `null` takes it out of every queue.
+    queue: Option<u32>,
+}
+
+/// Move a download into a queue, or out of every queue.
+async fn set_queue(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<QueueBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.set_queue(id, b.queue)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+/// The queues: *Download Later* first (its schedule is the `schedule` setting), then each named
+/// one, with how many downloads each holds and how many of those are running.
+async fn queues(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    Json(blocking(move || queue_list(&mgr)).await).into_response()
+}
+
+pub(crate) fn queue_list(mgr: &Manager) -> serde_json::Value {
+    let s = mgr.settings();
+    let mut counts: std::collections::HashMap<u32, (usize, usize)> = std::collections::HashMap::new();
+    for it in mgr.list().iter().filter(|it| it.scheduled) {
+        let c = counts.entry(it.queue.unwrap_or(reidm_core::DEFAULT_QUEUE)).or_default();
+        c.0 += 1;
+        c.1 += usize::from(it.status == reidm_core::Status::Running);
+    }
+    let count = |id: u32| counts.get(&id).copied().unwrap_or_default();
+    let mut out = vec![serde_json::json!({ "id": reidm_core::DEFAULT_QUEUE, "name": "Download Later", "schedule": s.schedule, "speed_limit": 0, "max_concurrent": 0, "downloads": count(1).0, "running": count(1).1 })];
+    for q in &s.queues {
+        let (n, r) = count(q.id);
+        out.push(serde_json::json!({ "id": q.id, "name": q.name, "schedule": q.schedule, "speed_limit": q.speed_limit, "max_concurrent": q.max_concurrent, "downloads": n, "running": r }));
+    }
+    serde_json::Value::Array(out)
+}
+
+#[derive(Deserialize)]
+struct GalleryBody {
+    url: String,
+    /// List the gallery's files instead of adding them.
+    #[serde(default)]
+    list: bool,
+    /// Only these files, by their place in the list; all when missing.
+    #[serde(default)]
+    indices: Option<Vec<usize>>,
+    /// The folder, instead of `<Images>/<site>/<gallery>`.
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    queue: Option<u32>,
+    /// The browser's cookies for the site, for galleries behind a sign-in.
+    #[serde(default)]
+    cookie: Option<String>,
+}
+
+/// An image gallery through gallery-dl: its files listed, or added as downloads.
+async fn gallery(State(app): State<App>, h: HeaderMap, Json(b): Json<GalleryBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if let Some(q) = b.queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+        return (StatusCode::BAD_REQUEST, "the folder must be a full path").into_response();
+    }
+    if b.list {
+        return match app.mgr.gallery(&b.url, b.cookie.as_deref()).await {
+            Ok(g) => Json(g).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+        };
+    }
+    let how = reidm_core::gallery::GalleryAdd { indices: b.indices, dir, opts: AddOptions { later: b.later, queue: b.queue, ..Default::default() }, cookie: b.cookie };
+    match app.mgr.add_gallery(&b.url, how).await {
+        Ok((g, results)) => {
+            let results: Vec<serde_json::Value> = results
+                .into_iter()
+                .map(|(name, r)| match r {
+                    Ok(o) => serde_json::json!({ "name": name, "id": o.id, "outcome": o.outcome }),
+                    Err(e) => serde_json::json!({ "name": name, "error": format!("{e:#}") }),
+                })
+                .collect();
+            Json(serde_json::json!({ "title": g.title, "folder": g.folder, "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Every debrid service reIDM knows, and whether there is an account for it (never its token).
+async fn debrid(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    let saved = app.mgr.settings().debrid;
+    let out: Vec<serde_json::Value> = reidm_core::debrid::Service::ALL
+        .iter()
+        .map(|s| {
+            let a = saved.iter().find(|a| a.service == *s);
+            serde_json::json!({ "service": s, "name": s.name(), "token_page": s.token_page(), "configured": a.is_some(), "enabled": a.is_some_and(|a| a.enabled), "endpoint": a.and_then(|a| a.endpoint.clone()) })
+        })
+        .collect();
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct DebridCheckBody {
+    service: reidm_core::debrid::Service,
+}
+
+/// Ask a service about its account: does the token work, is it premium, until when.
+async fn debrid_check(State(app): State<App>, h: HeaderMap, Json(b): Json<DebridCheckBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.mgr.debrid_check(b.service).await {
+        Ok(i) => Json(i).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnrestrictBody {
+    url: String,
+}
+
+/// A file host's link made direct by the account that supports it: to try an account on a link.
+async fn debrid_unrestrict(State(app): State<App>, h: HeaderMap, Json(b): Json<UnrestrictBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match url::Url::parse(b.url.trim()) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
+        _ => return (StatusCode::BAD_REQUEST, "give an http(s) link").into_response(),
+    }
+    match app.mgr.debrid_unrestrict(b.url.trim()).await {
+        Ok(Some(d)) => Json(d).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no debrid account supports that link's host").into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+/// What was downloaded: today, this month, in all; the last 30 days; the sites most downloaded
+/// from. `DELETE` clears it.
+async fn stats(State(app): State<App>, h: HeaderMap, method: axum::http::Method) -> Response {
+    let change = method == axum::http::Method::DELETE;
+    if let Err(c) = guard(&app, &h, change) {
+        return c.into_response();
+    }
+    if change {
+        let mgr = app.mgr.clone();
+        blocking(move || mgr.clear_statistics()).await;
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    Json(stats_json(&app.mgr)).into_response()
+}
+
+pub(crate) fn stats_json(mgr: &Manager) -> serde_json::Value {
+    serde_json::to_value(mgr.statistics().summary(30, 10)).unwrap_or_default()
+}
+
+/// The feeds, each with what it last did.
+async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    Json(feed_list(&app.mgr)).into_response()
+}
+
+pub(crate) fn feed_list(mgr: &Manager) -> serde_json::Value {
+    let states = mgr.feed_states();
+    let out: Vec<serde_json::Value> = mgr
+        .settings()
+        .feeds
+        .iter()
+        .map(|f| {
+            let st = states.get(&f.id).cloned().unwrap_or_default();
+            let mut v = serde_json::to_value(f).unwrap_or_default();
+            v["title"] = st.title.into();
+            v["checked"] = st.checked.into();
+            v["error"] = st.error.into();
+            v["taken"] = serde_json::to_value(&st.taken).unwrap_or_default();
+            v
+        })
+        .collect();
+    serde_json::Value::Array(out)
+}
+
+/// Check one feed now, or (`all`) every enabled one.
+async fn feed_check(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let ids: Vec<u32> = match id.as_str() {
+        "all" => app.mgr.settings().feeds.iter().filter(|f| f.enabled).map(|f| f.id).collect(),
+        n => match n.parse() {
+            Ok(n) => vec![n],
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    if id != "all" && !app.mgr.settings().feeds.iter().any(|f| Some(f.id) == ids.first().copied()) {
+        return (StatusCode::NOT_FOUND, format!("there is no feed {id}")).into_response();
+    }
+    let mut out = Vec::new();
+    for n in ids {
+        out.push(match app.mgr.check_feed(n).await {
+            Ok(c) => serde_json::json!({ "id": n, "entries": c.entries, "new": c.new, "added": c.added, "first": c.first }),
+            Err(e) => serde_json::json!({ "id": n, "error": format!("{e:#}") }),
+        });
+    }
+    if id == "all" {
+        Json(serde_json::Value::Array(out)).into_response()
+    } else {
+        let one = out.pop().unwrap_or_default();
+        match one["error"].as_str() {
+            Some(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+            None => Json(one).into_response(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    url: String,
+    #[serde(default)]
+    include: String,
+    #[serde(default)]
+    exclude: String,
+}
+
+/// A feed's entries, and which the filter would take: to try a filter before saving it.
+async fn feed_preview(State(app): State<App>, h: HeaderMap, Json(b): Json<PreviewBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match url::Url::parse(b.url.trim()) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
+        _ => return (StatusCode::BAD_REQUEST, "give the feed's http(s) address").into_response(),
+    }
+    match app.mgr.preview_feed(&b.url, &b.include, &b.exclude).await {
+        Ok((title, mut entries)) => {
+            entries.truncate(200);
+            Json(serde_json::json!({ "title": title, "entries": entries })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Start or stop one queue by number.
+async fn queue_by_id(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u32, String)>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if id != reidm_core::DEFAULT_QUEUE && !app.mgr.settings().queues.iter().any(|q| q.id == id) {
+        return (StatusCode::NOT_FOUND, format!("there is no queue {id}")).into_response();
+    }
+    let start = match what.as_str() {
+        "start" => true,
+        "stop" => false,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mgr = app.mgr.clone();
+    let n = blocking(move || if start { mgr.start_queue_id(id) } else { mgr.stop_queue_id(id) }).await;
+    Json(serde_json::json!({ "count": n })).into_response()
 }
 
 /// *Start queue* / *Stop queue* for the scheduled downloads.
@@ -837,6 +1163,10 @@ struct ExtAdd {
     /// address, which stays waiting.
     #[serde(default)]
     no_refresh: bool,
+    /// With `verify`: give up the check after this long and refuse, rather than take the
+    /// download after the caller stopped waiting (the browser would then download it too).
+    #[serde(default)]
+    within_ms: Option<u64>,
 }
 
 fn ext_error(e: anyhow::Error) -> Response {
@@ -891,6 +1221,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         media: b.media,
         torrent: None,
         checksum: b.checksum,
+        authorization: None,
     };
     let refreshed = |id: u64| (StatusCode::OK, serde_json::json!({ "ok": true, "id": id, "outcome": "refreshed" }));
 
@@ -926,9 +1257,15 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html };
+    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, ..Default::default() };
     let r = if b.verify {
-        app.mgr.add_checked(req, opts).await
+        match b.within_ms.map(|ms| Duration::from_millis(ms.clamp(500, 120_000))) {
+            Some(limit) => match tokio::time::timeout(limit, app.mgr.add_checked(req, opts)).await {
+                Ok(r) => r,
+                Err(_) => Err(anyhow::anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64())),
+            },
+            None => app.mgr.add_checked(req, opts).await,
+        }
     } else {
         let mgr = app.mgr.clone();
         blocking(move || mgr.add_with(req, opts)).await
@@ -980,6 +1317,7 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             media: None,
             torrent: None,
             checksum: None,
+            authorization: None,
         })
         .collect();
     let (mgr, later) = (app.mgr.clone(), b.later);
@@ -1011,6 +1349,9 @@ struct BatchBody {
     /// *Download Later* for the whole batch.
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it (1 is *Download Later*).
+    #[serde(default)]
+    queue: Option<u32>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1036,8 +1377,13 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             ..Default::default()
         })
         .collect();
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
+    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
         .await
         .into_iter()
         .map(|(url, r)| match r {
@@ -1172,6 +1518,67 @@ struct SettingsBody {
     keep_awake_seeding: Option<bool>,
     #[serde(default)]
     min_free_space_mib: Option<u64>,
+    /// Serve other download managers' extensions (registers or removes their hosts).
+    #[serde(default)]
+    other_extensions: Option<bool>,
+    #[serde(default)]
+    aria2_rpc: Option<bool>,
+    #[serde(default)]
+    aria2_port: Option<u16>,
+    #[serde(default)]
+    aria2_secret: Option<String>,
+    #[serde(default)]
+    aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    click_n_load: Option<bool>,
+    #[serde(default)]
+    video_subtitles: Option<String>,
+    #[serde(default)]
+    video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    extract_archives: Option<bool>,
+    #[serde(default)]
+    remote_access: Option<bool>,
+    #[serde(default)]
+    remote_port: Option<u16>,
+    /// A new password for remote control: at least 8 characters. Stored only as a hash.
+    #[serde(default)]
+    remote_password: Option<String>,
+    /// Every named queue besides *Download Later*: one left out is deleted.
+    #[serde(default)]
+    queues: Option<Vec<reidm_core::QueueDef>>,
+    /// Every RSS feed: one left out is deleted.
+    #[serde(default)]
+    feeds: Option<Vec<reidm_core::feeds::FeedDef>>,
+    /// Every debrid account: one left out is deleted. A `token` left out or empty keeps the one
+    /// saved for that service, since tokens are never sent back.
+    #[serde(default)]
+    debrid: Option<Vec<DebridBody>>,
+    #[serde(default)]
+    browser_cookies: Option<reidm_core::CookiePolicy>,
+    #[serde(default)]
+    pause_when_metered: Option<bool>,
+    #[serde(default)]
+    data_quota_mib: Option<u64>,
+    #[serde(default)]
+    data_quota_per: Option<reidm_core::QuotaPer>,
+}
+
+#[derive(Deserialize)]
+struct DebridBody {
+    service: reidm_core::debrid::Service,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default = "reidm_yes")]
+    enabled: bool,
+    #[serde(default)]
+    endpoint: Option<String>,
+}
+
+fn reidm_yes() -> bool {
+    true
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1225,6 +1632,14 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         "when_done": when_done_json(&app.mgr),
         // The service is stopping because everything is done: a window should quit too.
         "exiting": app.exiting.load(Ordering::SeqCst),
+        // Goes up each time something asks for the window: the window comes forward.
+        "show": app.show.load(Ordering::SeqCst),
+        // Lists of links waiting in *Links from the browser*.
+        "offers": app.offers.lock().unwrap_or_else(|p| p.into_inner()).count(),
+        // aria2 RPC and Click'n'Load: on or off, and why not when they should be on.
+        "listeners": app.listeners.status(),
+        // Why downloads are held (a metered connection, a used-up data quota), if they are.
+        "hold": app.mgr.hold(),
     }))
     .into_response()
 }
@@ -1274,7 +1689,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         return c.into_response();
     }
     let s = app.mgr.settings();
-    Json(serde_json::json!({
+    let debrid_shown: Vec<serde_json::Value> = s.debrid.iter().map(|a| serde_json::json!({ "service": a.service, "enabled": a.enabled, "endpoint": a.endpoint, "token_set": !a.token.is_empty() })).collect();
+    let mut out = serde_json::json!({
         "default_dir": s.default_dir.to_string_lossy(),
         "connections": s.connections,
         "max_concurrent": s.max_concurrent,
@@ -1298,8 +1714,34 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "keep_awake": s.keep_awake,
         "keep_awake_seeding": s.keep_awake_seeding,
         "min_free_space_mib": s.min_free_space_mib,
-    }))
-    .into_response()
+        "other_extensions": s.other_extensions,
+        "aria2_rpc": s.aria2_rpc,
+        "aria2_port": s.aria2_port,
+        // The token the window shows to copy into a front-end; this API needs the token anyway.
+        "aria2_secret": s.aria2_secret,
+        "aria2_web_pages": s.aria2_web_pages,
+        "click_n_load": s.click_n_load,
+        "video_subtitles": s.video_subtitles,
+        "video_auto_subtitles": s.video_auto_subtitles,
+        "video_sponsorblock": s.video_sponsorblock,
+        "extract_archives": s.extract_archives,
+        "remote_access": s.remote_access,
+        "remote_port": s.remote_port,
+        // Whether a password is set: never the password, nor its hash.
+        "remote_password_set": !s.remote_password_hash.is_empty(),
+        "queues": s.queues,
+        "feeds": s.feeds,
+        // The accounts without their tokens: only whether one is saved.
+        "debrid": debrid_shown,
+        // Whether 7z and RAR can be extracted here.
+        "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
+    });
+    // Beyond what one `json!` can nest.
+    out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
+    out["pause_when_metered"] = s.pause_when_metered.into();
+    out["data_quota_mib"] = s.data_quota_mib.into();
+    out["data_quota_per"] = serde_json::to_value(s.data_quota_per).unwrap_or_default();
+    Json(out).into_response()
 }
 
 /// The proxy as the API shows it: the password is never sent back, only whether there is one.
@@ -1329,6 +1771,14 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         return c.into_response();
     }
     let dir = b.default_dir.map(std::path::PathBuf::from).filter(|d| !d.as_os_str().is_empty());
+    let remote_password_hash = match b.remote_password.as_deref().map(str::trim) {
+        Some(p) if p.chars().count() < 8 => return (StatusCode::BAD_REQUEST, "a remote control password is at least 8 characters").into_response(),
+        Some(p) => {
+            let p = p.to_string();
+            Some(blocking(move || crate::remote::hash_password(&p)).await)
+        }
+        None => None,
+    };
     let patch = SettingsPatch {
         default_dir: dir,
         connections: b.connections,
@@ -1353,7 +1803,56 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
+        other_extensions: b.other_extensions,
+        aria2_rpc: b.aria2_rpc,
+        aria2_port: b.aria2_port,
+        aria2_secret: b.aria2_secret,
+        aria2_web_pages: b.aria2_web_pages,
+        click_n_load: b.click_n_load,
+        video_subtitles: b.video_subtitles,
+        video_auto_subtitles: b.video_auto_subtitles,
+        video_sponsorblock: b.video_sponsorblock,
+        extract_archives: b.extract_archives,
+        remote_access: b.remote_access,
+        remote_port: b.remote_port,
+        remote_password_hash,
+        queues: b.queues,
+        feeds: b.feeds,
+        debrid: match b.debrid {
+            None => None,
+            Some(list) => {
+                let saved = app.mgr.settings().debrid;
+                let mut out = Vec::new();
+                for d in list {
+                    let token = match d.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+                        Some(t) => t,
+                        None => match saved.iter().find(|a| a.service == d.service) {
+                            Some(a) => a.token.clone(),
+                            None => return (StatusCode::BAD_REQUEST, format!("give the {} token", d.service.name())).into_response(),
+                        },
+                    };
+                    out.push(reidm_core::debrid::Account { service: d.service, token, enabled: d.enabled, endpoint: d.endpoint.filter(|e| !e.trim().is_empty()) });
+                }
+                Some(out)
+            }
+        },
+        browser_cookies: b.browser_cookies,
+        pause_when_metered: b.pause_when_metered,
+        data_quota_mib: b.data_quota_mib,
+        data_quota_per: b.data_quota_per,
     };
+    let other = b.other_extensions;
+    let listening = [
+        patch.aria2_rpc.is_some(),
+        patch.aria2_port.is_some(),
+        patch.aria2_secret.is_some(),
+        patch.aria2_web_pages.is_some(),
+        patch.click_n_load.is_some(),
+        patch.remote_access.is_some(),
+        patch.remote_port.is_some(),
+        patch.remote_password_hash.is_some(),
+    ]
+    .contains(&true);
     let mgr = app.mgr.clone();
     let (r, applied) = blocking(move || {
         let before = serde_json::to_value(mgr.settings()).ok();
@@ -1362,6 +1861,14 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         (r, applied)
     })
     .await;
+    if listening && (r.is_ok() || applied) {
+        // Before answering: whoever turned a listener on can use it as soon as this returns.
+        app.listeners.apply().await;
+    }
+    if let (Some(on), true) = (other, r.is_ok() || applied) {
+        // Off the request: the registration writes files and, on Windows, runs `reg`.
+        std::thread::spawn(move || crate::install::log_changes(crate::install::ensure_other_hosts(on)));
+    }
     match r {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         // In effect, but not on disk (a full disk, say): not a refusal of the request, so not a
@@ -1388,6 +1895,264 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+// ── AI models from Hugging Face ─────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct ModelBody {
+    /// `org/name`, or the model's (or one file's) address.
+    model: String,
+    /// Shell-style patterns for the files to take; none for reIDM's pick.
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    folder: Option<String>,
+    /// Into LM Studio's model folder.
+    #[serde(default)]
+    lm_studio: bool,
+    /// A mirror instead of huggingface.co.
+    #[serde(default)]
+    endpoint: Option<String>,
+    /// For a gated or private model.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    later: bool,
+    /// Only say what would be downloaded.
+    #[serde(default)]
+    list: bool,
+}
+
+/// Download a model's files from the Hub (or a mirror), or list what would be.
+async fn add_model(State(app): State<App>, h: HeaderMap, Json(b): Json<ModelBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let endpoint = b.endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    if endpoint.is_some_and(|e| !(e.starts_with("https://") || e.starts_with("http://"))) {
+        return (StatusCode::BAD_REQUEST, "the endpoint is an http(s) address").into_response();
+    }
+    let token = b.token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if b.list {
+        let r = async {
+            let m = reidm_core::hf::parse(&b.model)?;
+            let files = app.mgr.hf_files(endpoint.unwrap_or(reidm_core::hf::HUB), &m, token).await?;
+            let include = if b.include.is_empty() { m.file.clone().into_iter().collect() } else { b.include.clone() };
+            let picked: std::collections::HashSet<String> = reidm_core::hf::pick(&files, &include).into_iter().map(|f| f.path.clone()).collect();
+            anyhow::Ok(serde_json::json!({ "model": m.repo, "revision": m.revision, "files": files.iter().map(|f| serde_json::json!({ "path": f.path, "size": f.size, "sha256": f.sha256, "picked": picked.contains(&f.path) })).collect::<Vec<_>>() }))
+        }
+        .await;
+        return match r {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+        };
+    }
+    let folder = if b.lm_studio {
+        match reidm_core::hf::lm_studio_dir() {
+            Some(d) => Some(d),
+            None => return (StatusCode::BAD_REQUEST, "LM Studio's folder can't be found here").into_response(),
+        }
+    } else {
+        b.folder.filter(|f| !f.trim().is_empty()).map(std::path::PathBuf::from)
+    };
+    match app.mgr.add_hf_model(&b.model, &b.include, folder, endpoint, token, b.later).await {
+        Ok(results) => {
+            let results: Vec<serde_json::Value> = results
+                .into_iter()
+                .map(|(url, r)| match r {
+                    Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+                    Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+                })
+                .collect();
+            Json(serde_json::json!({ "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+// ── look-ups for a quality menu ──────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct LookupBody {
+    url: String,
+    #[serde(default)]
+    referer: Option<String>,
+    #[serde(default)]
+    cookie: Option<String>,
+    #[serde(default)]
+    user_agent: Option<String>,
+}
+
+/// Start looking a video up; answers its token (or `busy`: two are running already).
+async fn start_lookup(State(app): State<App>, h: HeaderMap, Json(b): Json<LookupBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let url = b.url.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return (StatusCode::BAD_REQUEST, "a look-up needs an http(s) address").into_response();
+    }
+    let req = Request { url, referer: b.referer.filter(|r| !r.is_empty()), cookie: b.cookie.filter(|c| !c.is_empty()), user_agent: b.user_agent.filter(|u| !u.is_empty()), ..Default::default() };
+    match app.lookups.start(app.mgr.clone(), req) {
+        Some(token) => Json(serde_json::json!({ "state": "pending", "token": token })).into_response(),
+        None => Json(serde_json::json!({ "state": "busy" })).into_response(),
+    }
+}
+
+/// Where a look-up is.
+async fn lookup_state(State(app): State<App>, h: HeaderMap, Path(token): Path<String>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.lookups.get(&token) {
+        Some(v) => Json(v).into_response(),
+        None => Json(serde_json::json!({ "state": "gone" })).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PickBody {
+    index: usize,
+    #[serde(default)]
+    later: bool,
+}
+
+/// Download one of a look-up's choices.
+async fn pick_lookup(State(app): State<App>, h: HeaderMap, Path(token): Path<String>, Json(b): Json<PickBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let (lookups, mgr) = (app.lookups.clone(), app.mgr.clone());
+    match blocking(move || lookups.pick(&mgr, &token, b.index, b.later)).await {
+        Ok(o) => Json(serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+// ── what reIDM learnt about servers ─────────────────────────────────────
+
+/// How many connections each server allows, as learnt from its refusals.
+async fn host_limits(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let hosts: Vec<serde_json::Value> = app.mgr.host_limits().into_iter().map(|(host, l)| serde_json::json!({ "host": host, "connections": l.connections, "learnt": l.learnt })).collect();
+    Json(serde_json::json!({ "hosts": hosts })).into_response()
+}
+
+/// Forget one server's learnt limit, or every server's.
+async fn forget_hosts(State(app): State<App>, h: HeaderMap, Query(q): Query<ForgetHost>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let n = app.mgr.forget_host_limit(q.host.as_deref());
+    Json(serde_json::json!({ "forgotten": n })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ForgetHost {
+    #[serde(default)]
+    host: Option<String>,
+}
+
+// ── links to pick from, and the window ──────────────────────────────────
+
+/// Keep a list of links for the user to pick from in the window (sent by `reidm-host` for
+/// another download manager's extension). Nothing is downloaded yet.
+async fn add_offer(State(app): State<App>, h: HeaderMap, Json(b): Json<crate::offers::New>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let n = b.items.len();
+    let r = app.offers.lock().unwrap_or_else(|p| p.into_inner()).add(b);
+    match r {
+        Ok(id) => {
+            tracing::info!("{n} links wait in Links from the browser");
+            Json(serde_json::json!({ "ok": true, "id": id, "count": n })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+/// The lists waiting, without their cookies.
+async fn list_offers(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let lists = app.offers.lock().unwrap_or_else(|p| p.into_inner()).list();
+    Json(serde_json::json!({ "offers": lists })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TakeBody {
+    /// The links to download, by their place in the list; all of them when missing.
+    #[serde(default)]
+    indices: Option<Vec<usize>>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+/// Download the chosen links of one list, each with the cookies and referrer it came with.
+/// The list is gone afterwards, whatever was chosen.
+async fn take_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<TakeBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let taken = app.offers.lock().unwrap_or_else(|p| p.into_inner()).take(id, b.indices.as_deref());
+    let Some((items, user_agent)) = taken else {
+        return (StatusCode::NOT_FOUND, format!("list {id} is no longer waiting")).into_response();
+    };
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    let reqs: Vec<Request> = items
+        .into_iter()
+        .map(|i| Request {
+            url: i.url.trim().to_string(),
+            filename: i.filename.filter(|f| !f.trim().is_empty()),
+            referer: i.referer.filter(|r| !r.is_empty()),
+            cookie: i.cookie.filter(|c| !c.is_empty()),
+            user_agent: user_agent.clone(),
+            dir: dir.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let (mgr, later) = (app.mgr.clone(), b.later);
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+        .await
+        .into_iter()
+        .map(|(url, r)| match r {
+            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+        })
+        .collect();
+    Json(serde_json::json!({ "results": results })).into_response()
+}
+
+async fn drop_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.offers.lock().unwrap_or_else(|p| p.into_inner()).take(id, Some(&[])) {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => (StatusCode::NOT_FOUND, format!("list {id} is no longer waiting")).into_response(),
+    }
+}
+
+/// How recently a window must have asked for the list to count as open: it asks every few
+/// seconds even when hidden in the tray.
+const WINDOW_GONE_AFTER: Duration = Duration::from_secs(15);
+
+/// Ask the window to come forward. Answers whether one is open; if none is, starting one is
+/// the caller's to do.
+async fn show_window(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    app.show.fetch_add(1, Ordering::SeqCst);
+    let open = app.window_seen.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|t| t.elapsed() < WINDOW_GONE_AFTER);
+    Json(serde_json::json!({ "ok": true, "window": open })).into_response()
 }
 
 /// Publish the API token so a *local, same-user* client (the desktop GUI) can authenticate without
@@ -1440,6 +2205,17 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/limit", post(set_limit))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
+        .route("/api/queues", get(queues))
+        .route("/api/galleries", post(gallery))
+        .route("/api/stats", get(stats).delete(stats))
+        .route("/api/debrid", get(debrid))
+        .route("/api/debrid/check", post(debrid_check))
+        .route("/api/debrid/unrestrict", post(debrid_unrestrict))
+        .route("/api/feeds", get(feeds))
+        .route("/api/feeds/preview", post(feed_preview))
+        .route("/api/feeds/:id/check", post(feed_check))
+        .route("/api/queues/:id/:what", post(queue_by_id))
+        .route("/api/downloads/:id/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
         .route("/api/export", get(export))
         .route("/api/settings", get(settings).post(set_settings))
@@ -1449,8 +2225,17 @@ pub fn router(app: App) -> Router {
         .route("/api/when-done/cancel", post(cancel_when_done))
         .route("/api/media/playlist", post(media_playlist))
         .route("/api/media/info", post(media_info))
+        .route("/api/media/lookup", post(start_lookup))
+        .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
+        .route("/api/media/lookup/:token/pick", post(pick_lookup))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
+        .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
+        .route("/api/offers/:id", axum::routing::delete(drop_offer))
+        .route("/api/offers/:id/take", post(take_offer))
+        .route("/api/window/show", post(show_window))
+        .route("/api/hosts", get(host_limits).delete(forget_hosts))
+        .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))
@@ -1563,6 +2348,9 @@ mod tests {
     impl Server {
         fn get(&self, path: &str) -> reqwest::RequestBuilder {
             reqwest::Client::new().get(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token)
+        }
+        fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+            reqwest::Client::new().request(method, format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token)
         }
         fn post(&self, path: &str, body: serde_json::Value) -> reqwest::RequestBuilder {
             reqwest::Client::new().post(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token).json(&body)
@@ -1909,7 +2697,7 @@ mod tests {
         let c: serde_json::Value = ext(&s, body.clone()).send().await.unwrap().json().await.unwrap();
         assert_eq!(c, a);
         // A refusal is an answer, repeated as such.
-        let bad = serde_json::json!({ "url": "ftp://nowhere/x", "request_id": "dl-42" });
+        let bad = serde_json::json!({ "url": "gopher://nowhere/x", "request_id": "dl-42" });
         let r1 = ext(&s, bad.clone()).send().await.unwrap();
         assert_eq!(r1.status(), 400);
         let r1 = r1.text().await.unwrap();
@@ -1926,8 +2714,308 @@ mod tests {
                 m.insert(format!("old-{i}"), (Instant::now(), Answer1::default()));
             }
         }
-        ext(&s, serde_json::json!({ "url": "ftp://x/y", "request_id": "newest" })).send().await.unwrap();
+        ext(&s, serde_json::json!({ "url": "gopher://x/y", "request_id": "newest" })).send().await.unwrap();
         assert!(s.app.ext_answers.lock().unwrap().len() <= MAX_REQUEST_IDS);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_that_outlasts_its_deadline_is_refused_and_adds_nothing() {
+        let s = server("within", 0).await;
+        let (port, _) = files(Duration::from_millis(1500));
+        let body = serde_json::json!({ "url": format!("http://127.0.0.1:{port}/a.bin"), "verify": true, "later": true, "within_ms": 500 });
+        let r = ext(&s, body).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert!(r.text().await.unwrap().contains("browser keeps the download"));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(s.mgr.list().is_empty(), "the caller stopped waiting, so nothing was taken");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn offered_links_wait_for_the_user_and_keep_their_cookies() {
+        let s = server("offers", 0).await;
+        let (port, _) = files(Duration::ZERO);
+        let items: Vec<serde_json::Value> = ["a.bin", "b.bin", "c.bin"]
+            .iter()
+            .map(|f| serde_json::json!({ "url": format!("http://127.0.0.1:{port}/{f}"), "cookie": "session=secret", "referer": "https://site/page", "kind": "link" }))
+            .collect();
+        let r: serde_json::Value = s.post("/api/offers", serde_json::json!({ "source": "Prism", "page": "https://site/page", "items": items })).send().await.unwrap().json().await.unwrap();
+        let id = r["id"].as_u64().unwrap();
+        assert_eq!(r["count"], 3);
+        assert!(s.mgr.list().is_empty(), "nothing is downloaded until the user picks");
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["offers"], 1);
+        let shown = s.get("/api/offers").send().await.unwrap().text().await.unwrap();
+        assert!(shown.contains("b.bin") && !shown.contains("session=secret"), "the window sees the links, never the cookies");
+        // Without the token, nothing.
+        let r = reqwest::Client::new().post(format!("{}/api/offers", s.base)).json(&serde_json::json!({ "source": "x", "items": [{ "url": "http://x/y" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+
+        let r: serde_json::Value = s.post(&format!("/api/offers/{id}/take"), serde_json::json!({ "indices": [0, 2], "later": true })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["results"].as_array().unwrap().len(), 2);
+        let list = s.mgr.list();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|i| i.request.cookie.as_deref() == Some("session=secret") && i.request.referer.as_deref() == Some("https://site/page")));
+        assert_eq!(s.post(&format!("/api/offers/{id}/take"), serde_json::json!({})).send().await.unwrap().status(), 404, "taken once");
+
+        // Dismissed, a list downloads nothing.
+        let r: serde_json::Value = s.post("/api/offers", serde_json::json!({ "source": "Prism", "items": [{ "url": format!("http://127.0.0.1:{port}/d.bin") }] })).send().await.unwrap().json().await.unwrap();
+        let del = reqwest::Client::new().delete(format!("{}/api/offers/{}", s.base, r["id"])).header("X-Reidm-Token", &s.token).send().await.unwrap();
+        assert_eq!(del.status(), 204);
+        assert_eq!(s.mgr.list().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn showing_the_window_says_whether_one_is_open() {
+        let s = server("show", 0).await;
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], false, "no window has asked for the list");
+        // The command line's list doesn't count as a window; the window's does.
+        s.get("/api/downloads/rows").send().await.unwrap();
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], false);
+        s.get("/api/downloads/rows").header("X-Reidm-Window", "1").send().await.unwrap();
+        let r: serde_json::Value = s.post("/api/window/show", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["window"], true);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["show"], 3, "each request moves the counter the window watches");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_extensions_setting_is_shown_and_changed() {
+        let s = server("other-ext", 0).await;
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["other_extensions"], true, "on by default");
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "other_extensions": false })).send().await.unwrap().status(), 204);
+        assert!(!s.mgr.settings().other_extensions);
+        assert!(reidm_core::other_extensions_on(std::path::Path::new("/nonexistent")), "no saved settings: on");
+        let saved = std::fs::read_to_string(s.dir.join("settings.json")).unwrap();
+        assert!(saved.contains("\"other_extensions\": false") || saved.contains("\"other_extensions\":false"));
+        assert!(!reidm_core::other_extensions_on(&s.dir));
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aria2_rpc_follows_its_settings_and_answers_only_its_own_callers() {
+        let s = server("aria2", 0).await;
+        let port = free_port();
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": true, "aria2_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["listeners"]["aria2"]["on"], true, "{st}");
+        let secret = s.mgr.settings().aria2_secret;
+        assert!(secret.len() >= 16, "turning it on made a secret");
+        let url = format!("http://127.0.0.1:{port}/jsonrpc");
+        let call = |body: serde_json::Value| reqwest::Client::new().post(&url).json(&body);
+        let v: serde_json::Value = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getVersion", "params": [format!("token:{secret}")] })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["result"]["reidm"], env!("CARGO_PKG_VERSION"));
+        // A browser add-on may read the answers; a web page of another site may not, until allowed.
+        let r = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getVersion", "params": [] })).header("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop").send().await.unwrap();
+        assert_eq!(r.headers()["access-control-allow-origin"], "chrome-extension://abcdefghijklmnopabcdefghijklmnop");
+        assert_eq!(call(serde_json::json!({})).header("Origin", "https://evil.example").send().await.unwrap().status(), 403);
+        // A page that rebinds its host name to 127.0.0.1 is refused by name.
+        assert_eq!(call(serde_json::json!({})).header("Host", format!("evil.example:{port}")).send().await.unwrap().status(), 403);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_web_pages": true })).send().await.unwrap().status(), 204);
+        let r = call(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "system.listMethods" })).header("Origin", "http://127.0.0.1:6880").send().await.unwrap();
+        assert_eq!(r.status(), 200, "AriaNg in a tab, once allowed");
+        // The GET form, as old front-ends use it.
+        use base64::Engine;
+        let p = base64::engine::general_purpose::STANDARD.encode(serde_json::json!([format!("token:{secret}")]).to_string());
+        let v: serde_json::Value = reqwest::get(format!("{url}?method=aria2.getGlobalStat&id=7&params={p}")).await.unwrap().json().await.unwrap();
+        assert_eq!(v["id"], "7");
+        assert_eq!(v["result"]["numActive"], "0");
+        // A short secret is refused, and turning it off closes the port.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_secret": "short" })).send().await.unwrap().status(), 400);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": false })).send().await.unwrap().status(), 204);
+        assert!(reqwest::Client::new().post(&url).json(&serde_json::json!({})).send().await.is_err(), "nothing listens any more");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_control_signs_in_with_a_password_and_refuses_what_another_page_sends() {
+        let s = server("remote", 0).await;
+        let port = free_port();
+        // On without a password: it says so, and nothing listens.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert!(st["listeners"]["remote"]["error"].as_str().unwrap().contains("no password"), "{st}");
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_password": "short" })).send().await.unwrap().status(), 400);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_password": "correct horse battery" })).send().await.unwrap().status(), 204);
+        let shown = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(shown.contains("\"remote_password_set\":true") && !shown.contains("pbkdf2") && !shown.contains("horse"), "never the password nor its hash");
+        assert!(!std::fs::read_to_string(s.dir.join("settings.json")).unwrap().contains("horse"), "kept only as a hash");
+
+        let base = format!("http://127.0.0.1:{port}");
+        let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let page = c.get(format!("{base}/")).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("type=\"password\""), "signed out: the sign-in page");
+        assert_eq!(c.get(format!("{base}/api/downloads")).send().await.unwrap().status(), 401);
+        // What a phone needs to put reIDM on its home screen, before signing in.
+        assert!(page.contains("rel=\"manifest\""), "the sign-in page links the manifest");
+        let m: serde_json::Value = c.get(format!("{base}/manifest.webmanifest")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((m["display"].as_str(), m["start_url"].as_str(), m["icons"][0]["src"].as_str()), (Some("standalone"), Some("/"), Some("/icon.png")));
+        let icon = c.get(format!("{base}/icon.png")).send().await.unwrap().bytes().await.unwrap();
+        assert_eq!(&icon[1..4], b"PNG");
+        let wrong = c.post(format!("{base}/login")).form(&[("password", "nope")]).send().await.unwrap();
+        assert!(wrong.headers().get(header::SET_COOKIE).is_none());
+        let ok = c.post(format!("{base}/login")).form(&[("password", "correct horse battery")]).send().await.unwrap();
+        let cookie = ok.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        let session = cookie.split(';').next().unwrap().to_string();
+        let list = c.get(format!("{base}/api/downloads")).header(header::COOKIE, &session).send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        // A change without the page's header — a form from another site — is refused.
+        let forged = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).json(&serde_json::json!({ "url": "https://example.com/a.zip", "later": true })).send().await.unwrap();
+        assert_eq!(forged.status(), 403);
+        let added: serde_json::Value = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).header("X-Reidm-Remote", "1")
+            .json(&serde_json::json!({ "url": "https://example.com/a.zip", "later": true })).send().await.unwrap().json().await.unwrap();
+        assert!(added["id"].as_u64().is_some(), "{added}");
+        let bad = c.post(format!("{base}/api/downloads")).header(header::COOKIE, &session).header("X-Reidm-Remote", "1").json(&serde_json::json!({ "url": "file:///etc/passwd" })).send().await.unwrap();
+        assert_eq!(bad.status(), 400);
+        // Nothing that reaches this computer's files: no open, no delete.
+        let open = c.post(format!("{base}/api/downloads/{}/open", added["id"])).header(header::COOKIE, &session).header("X-Reidm-Remote", "1").send().await.unwrap();
+        assert_eq!(open.status(), 400);
+        // Guessing is made to wait.
+        for _ in 0..5 {
+            c.post(format!("{base}/login")).form(&[("password", "guess")]).send().await.unwrap();
+        }
+        assert_eq!(c.post(format!("{base}/login")).form(&[("password", "correct horse battery")]).send().await.unwrap().status(), 429);
+        // Off: a connection already open is answered no more, and the port closes.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": false })).send().await.unwrap().status(), 204);
+        let kept = c.get(format!("{base}/api/downloads")).header(header::COOKIE, &session).send().await;
+        assert!(kept.as_ref().map_or(true, |r| r.status() == 503), "{kept:?}");
+        assert!(reqwest::Client::new().get(format!("{base}/")).send().await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_taken_port_is_reported_not_fatal() {
+        let s = server("aria2-taken", 0).await;
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "aria2_rpc": true, "aria2_port": port })).send().await.unwrap().status(), 204);
+        let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["listeners"]["aria2"]["on"], false);
+        assert!(st["listeners"]["aria2"]["error"].as_str().unwrap().contains("taken"), "{st}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn named_queues_are_made_listed_filled_and_deleted() {
+        let s = server("queues", 0).await;
+        let night = serde_json::json!({ "id": 2, "name": "Night", "schedule": { "enabled": true, "start": "01:00", "stop": "06:30", "days": [0, 1, 2, 3, 4] }, "speed_limit": 524288, "max_concurrent": 2 });
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [night] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [{ "id": 1, "name": "Mine" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "queue 1 is Download Later");
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["queues"][0]["name"], "Night");
+
+        // Added into Night: it waits for Night.
+        let r = s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/n.bin", "queue": 2 })).send().await.unwrap();
+        let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_u64().unwrap();
+        let r = s.post("/api/downloads/batch", serde_json::json!({ "urls": ["http://127.0.0.1:9/b1.bin", "http://127.0.0.1:9/b2.bin"], "queue": 2 })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let r = s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/x.bin", "queue": 9 })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "there is no queue 9");
+        let q: serde_json::Value = s.get("/api/queues").send().await.unwrap().json().await.unwrap();
+        assert_eq!(q[0]["name"], "Download Later");
+        assert_eq!((q[1]["id"].as_u64(), q[1]["downloads"].as_u64(), q[1]["speed_limit"].as_u64()), (Some(2), Some(3), Some(524288)), "{q}");
+        let rows: serde_json::Value = s.get("/api/downloads/rows").send().await.unwrap().json().await.unwrap();
+        let row = rows["rows"].as_array().unwrap().iter().find(|r| r["id"].as_u64() == Some(id)).unwrap().clone();
+        assert_eq!((row["scheduled"].as_bool(), row["queue"].as_u64(), row["status"]["state"].as_str()), (Some(true), Some(2), Some("Paused")), "{row}");
+
+        // Moved to Download Later, then out of every queue.
+        let r = s.post(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": 1 })).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        assert_eq!(s.mgr.get(id).unwrap().queue, None);
+        assert!(s.mgr.get(id).unwrap().scheduled);
+        let r = s.post(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": null })).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+        assert!(!s.mgr.get(id).unwrap().scheduled);
+
+        // Starting and stopping Night by number; a queue that isn't there is a 404.
+        let r = s.post("/api/queues/2/stop", serde_json::json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(s.post("/api/queues/9/start", serde_json::json!({})).send().await.unwrap().status(), 404);
+
+        // Deleting Night hands its two downloads to Download Later.
+        let r = s.post("/api/settings", serde_json::json!({ "queues": [] })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let q: serde_json::Value = s.get("/api/queues").send().await.unwrap().json().await.unwrap();
+        assert_eq!(q.as_array().unwrap().len(), 1);
+        assert_eq!(q[0]["downloads"].as_u64(), Some(2), "{q}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn feeds_are_saved_listed_checked_and_previewed() {
+        let s = server("feeds", 0).await;
+        let f = serde_json::json!({ "id": 1, "name": "Podcast", "url": "http://127.0.0.1:9/feed.xml", "include": "episode", "every_mins": 60 });
+        let r = s.post("/api/settings", serde_json::json!({ "feeds": [f] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let r = s.post("/api/settings", serde_json::json!({ "feeds": [{ "id": 1, "name": "x", "url": "file:///etc/passwd" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "only http(s) feeds");
+        let list: serde_json::Value = s.get("/api/feeds").send().await.unwrap().json().await.unwrap();
+        assert_eq!((list[0]["name"].as_str(), list[0]["enabled"].as_bool(), list[0]["checked"].is_null()), (Some("Podcast"), Some(true), true), "{list}");
+
+        // A feed that can't be reached: 502, and the list says why.
+        let r = s.post("/api/feeds/1/check", serde_json::json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 502);
+        let list: serde_json::Value = s.get("/api/feeds").send().await.unwrap().json().await.unwrap();
+        assert!(list[0]["error"].as_str().unwrap().contains("cannot reach the feed"), "{list}");
+        assert!(list[0]["checked"].as_u64().is_some());
+        assert_eq!(s.post("/api/feeds/7/check", serde_json::json!({})).send().await.unwrap().status(), 404);
+        let all: serde_json::Value = s.post("/api/feeds/all/check", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert!(all[0]["error"].is_string(), "{all}");
+
+        let r = s.post("/api/feeds/preview", serde_json::json!({ "url": "ftp://example.com/feed" })).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["feeds"][0]["include"], "episode");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn debrid_tokens_are_kept_but_never_shown() {
+        let s = server("debrid", 0).await;
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "real-debrid", "token": "SECRETTOKEN123" }] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let shown = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(!shown.contains("SECRETTOKEN123"), "the token never comes back");
+        assert!(shown.contains("\"token_set\":true"), "{shown}");
+        // Turned off without giving the token again: the saved one stays.
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "real-debrid", "enabled": false }] })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let saved = s.mgr.settings().debrid;
+        assert_eq!((saved[0].token.as_str(), saved[0].enabled), ("SECRETTOKEN123", false));
+        // A new service needs its token.
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "torbox" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let list: serde_json::Value = s.get("/api/debrid").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 4);
+        assert_eq!((list[0]["name"].as_str(), list[0]["configured"].as_bool(), list[0]["enabled"].as_bool()), (Some("Real-Debrid"), Some(true), Some(false)));
+        assert!(!list.to_string().contains("SECRETTOKEN123"));
+        // Nothing enabled handles a link: 404.
+        let r = s.post("/api/debrid/unrestrict", serde_json::json!({ "url": "https://1fichier.com/?x" })).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        assert_eq!(s.post("/api/debrid/check", serde_json::json!({ "service": "alldebrid" })).send().await.unwrap().status(), 502, "no such account");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn statistics_quota_metered_and_cookie_sites_round_trip() {
+        let s = server("stats", 0).await;
+        let body = serde_json::json!({ "browser_cookies": { "mode": "only", "sites": [" example.com ", ""] }, "pause_when_metered": true, "data_quota_mib": 2048, "data_quota_per": "month" });
+        let r = s.post("/api/settings", body).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["browser_cookies"], serde_json::json!({ "mode": "only", "sites": ["example.com"] }), "trimmed, empties dropped");
+        assert_eq!((shown["pause_when_metered"].as_bool(), shown["data_quota_mib"].as_u64(), shown["data_quota_per"].as_str()), (Some(true), Some(2048), Some("month")));
+        let r = s.post("/api/settings", serde_json::json!({ "browser_cookies": { "mode": "sometimes" } })).send().await.unwrap();
+        assert_eq!(r.status(), 422, "an unknown mode is refused");
+
+        let st: serde_json::Value = s.get("/api/stats").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["days"].as_array().unwrap().len(), 30);
+        assert!(st["today"]["bytes"].is_u64() && st["total"]["files"].is_u64() && st["hosts"].is_array(), "{st}");
+        assert_eq!(s.request(reqwest::Method::DELETE, "/api/stats").send().await.unwrap().status(), 204);
+        let status: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert!(status["hold"].is_null(), "nothing held: {}", status["hold"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

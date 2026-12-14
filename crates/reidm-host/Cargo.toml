@@ -3,7 +3,7 @@ name = "reidm-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Native-messaging host (com.zektopic.reidm) that starts reIDM for its browser extension"
+description = "Native-messaging host that starts reIDM for its browser extension and serves other download managers' extensions"
 
 [[bin]]
 name = "reidm-host"
@@ -11,5 +11,14 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+url.workspace = true
+directories.workspace = true
+# The same small blocking client the window uses, for the service's local API.
+ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+# Only to check that the host finds the service's data folder where the service keeps it.
+reidm-core = { path = "../reidm-core" }

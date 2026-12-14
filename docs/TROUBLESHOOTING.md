@@ -67,6 +67,47 @@ use reIDM without the extension (paste links into *Add URL*).
 when it starts, and the browser reads it again when the browser restarts — or immediately if you
 press the reload arrow on the extension's card.
 
+### Prism's, Mister's or Awesome Downloader's extension doesn't reach reIDM
+
+reIDM answers those extensions only where their own app isn't installed (see [Browser
+integration](BROWSER_INTEGRATION.md#other-download-managers-extensions)). Check, in order:
+
+1. **Is that app still installed?** Then its extension talks to it, as it should. Uninstall the
+   app if you want reIDM to take its place, then restart reIDM.
+2. **Is the option on?** Options › Advanced › *Take downloads from other managers' extensions*.
+3. **Is the browser one reIDM knows?** Run `reidm install-host`: it prints what it registered. A
+   browser with a profile of its own needs `reidm install-host --dir <profile>/NativeMessagingHosts`.
+4. **Awesome Downloader loaded unpacked:** its ID follows its folder. reIDM looks for it at every
+   start; after loading it, restart reIDM (or run `reidm install-host`).
+5. **Restart the browser** after any of these: an extension that found no host waits a while
+   before asking again.
+
+The status bar then says *Browser: Prism 1.3.1 · Chrome 141* (or *MDM …*) once the extension has
+said hello.
+
+### An FTP download or an extraction fails
+
+- *the server refused to sign in*: put the user name and password in the address
+  (`ftp://me:password@host/file`); without them reIDM signs in as `anonymous`.
+- *the file changed on the server*: it was replaced since the download began; restart it.
+- An FTP download that stalls at 0 % behind a router: the server may name an address the data
+  connection can't reach; reIDM already uses the server's own address instead, so ask the
+  server's administrator, or try `ftps://` / `ftp://` the other way round.
+- *7z and RAR archives need 7-Zip*: install it (on Linux the `7zip` or `p7zip` package), then
+  choose Extract again. A password-protected archive is left to you.
+- *more than the drive has to spare*: free some space; reIDM keeps the space Options keeps free.
+
+### aria2 RPC or Click'n'Load doesn't answer
+
+- `reidm aria2` and `reidm click-n-load` say whether each answers, and why not. *Port 6800 is
+  taken* means aria2 itself (or another program) listens there: stop it, or move reIDM's with
+  `reidm aria2 on --port 6801` and give programs that address. Port 9666 is fixed by
+  Click'n'Load; JDownloader running holds it.
+- *Unauthorized*: the program has an old secret. `reidm aria2` prints the current one.
+- AriaNg in a browser tab gets nothing: turn on *Let web pages use aria2 RPC*.
+- Click'n'Load links don't appear: they wait in *Links from the browser*, which opens in reIDM's
+  window — is the window open?
+
 ## Downloads
 
 **"The file changed on the server since this download began".** The server now has a different

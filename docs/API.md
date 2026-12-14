@@ -184,7 +184,8 @@ files. `404` if there is no such download.
 ```
 
 Only `url` is required. `filename` overrides the server's name; `dir` the download folder;
-`later: true` puts it in the scheduled queue without starting it.
+`later: true` puts it in the scheduled queue without starting it, and `"queue": 2` in
+[queue 2](#get-apiqueues) (`400` when there is no such queue).
 
 `"checksum": { "algo": "sha256", "value": "9f86d0…" }` (`md5`, `sha1`, `sha256` or `sha512`; hex,
 any case) is checked once the file is in place. A file that differs is **kept** and the download
@@ -224,7 +225,8 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 }
 ```
 
-`filename` is honoured only when the batch holds a single address.
+`filename` is honoured only when the batch holds a single address; `queue` works as for one
+address.
 
 ```json
 {
@@ -246,6 +248,7 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |
 | `POST /api/downloads/{id}/open` | open the file, on the machine running reIDM |
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
+| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13) |
 | `DELETE /api/downloads/{id}` | remove it from the list |
 | `DELETE /api/downloads/{id}?purge=true` | remove it and delete the file (finished, or the partial `.reidm`) |
 
@@ -361,12 +364,39 @@ top of the global limit — the lower one wins. `204`.
 
 #### `POST /api/queue/start` · `POST /api/queue/stop`
 
-Start every stopped download in the scheduled queue, or stop every one that runs. Downloads
-still start only as slots free up (*downloads at the same time*).
+Start every stopped download in the scheduled queue (*Download Later*), or stop every one that
+runs. Downloads still start only as slots free up (*downloads at the same time*).
 
 ```json
 { "count": 3 }
 ```
+
+#### `GET /api/queues`
+
+Every queue: *Download Later* first (number 1; its schedule is the `schedule` setting), then each
+named queue, with how many unfinished downloads it holds and how many of those run.
+
+```json
+[
+  { "id": 1, "name": "Download Later", "schedule": { "enabled": false, "start": null, "stop": null, "days": [] }, "speed_limit": 0, "max_concurrent": 0, "downloads": 0, "running": 0 },
+  { "id": 2, "name": "Night", "schedule": { "enabled": true, "start": "01:00", "stop": "07:00", "days": [0, 1, 2, 3, 4] }, "speed_limit": 2097152, "max_concurrent": 2, "downloads": 4, "running": 0 }
+]
+```
+
+Named queues are made, changed and deleted with the `queues` [setting](#settings), all at once.
+
+#### `POST /api/queues/{id}/start` · `POST /api/queues/{id}/stop`
+
+As above, for one queue. `404` for a queue that isn't there.
+
+#### `POST /api/downloads/{id}/queue`
+
+```json
+{ "queue": 2 }
+```
+
+Move a download into queue 2 (`1`: *Download Later*; `null`: out of every queue). `400` for a
+finished download or a queue that isn't there; `204` when done.
 
 ## Settings
 
@@ -398,7 +428,8 @@ still start only as slots free up (*downloads at the same time*).
   "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3, "idle_timeout_secs": 60, "connect_timeout_secs": 30,
   "proxy": { "mode": "manual", "kind": "socks5", "host": "proxy.lan", "port": 1080, "username": "me",
              "bypass": ["*.lan", "10.0.0.0/8"], "remote_dns": true, "torrents": false, "videos": true, "password_set": true },
-  "keep_awake": true, "keep_awake_seeding": false, "min_free_space_mib": 200
+  "keep_awake": true, "keep_awake_seeding": false, "min_free_space_mib": 200,
+  "other_extensions": true
 }
 ```
 
@@ -435,6 +466,18 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
+| `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `browser_cookies` | which sites the browser's sign-in cookies are used for (from 0.21): `{ "mode": "all" \| "only" \| "except" \| "none", "sites": ["example.com"] }` (a site covers its subdomains). Others' downloads arrive without the browser's cookies |
+| `pause_when_metered` | wait while the connection is metered (Windows; Linux with NetworkManager) (from 0.21; off) |
+| `data_quota_mib`, `data_quota_per` | downloads wait once this many MiB were downloaded per `day` or `month` (from 0.21; 0 for none) |
+| `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
+| `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
+| `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
+| `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
+| `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
+| `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
 
@@ -480,7 +523,9 @@ What the service is able to do right now.
   "warnings": [],
   "free_space": [ { "path": "/home/me/Downloads", "free": 41234567168 }, { "path": "/home/me/.local/share/reidm/parts", "free": 41234567168 } ],
   "when_done": { "action": "shutdown", "fires_at": 1792020123 },
-  "exiting": false
+  "exiting": false,
+  "show": 0,
+  "offers": 0
 }
 ```
 
@@ -493,6 +538,9 @@ What the service is able to do right now.
 | `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and the temporary folder's, for the status bar |
 | `when_done` | as [`GET /api/when-done`](#get-apiwhen-done) |
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
+| `show` | goes up by one each time something asks for the window ([`POST /api/window/show`](#post-apiwindowshow)); a window that sees it go up comes forward (from 0.9) |
+| `offers` | how many lists of links wait in *Links from the browser* ([Links to pick from](#links-to-pick-from)) (from 0.9) |
+| `listeners` | `{ "aria2": { "on", "address", "error" }, "click_n_load": { "on", "error" }, "remote": { "on", "addresses", "error" } }`: whether each answers, and why not when it should (a port another program holds) (from 0.10) |
 
 ## When everything is done
 
@@ -680,6 +728,7 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `request_id` | a string of 1–64 characters that makes the request safe to send again. A repeat with the same id within ten minutes gets the first request's answer — refusals included — and one that arrives while the first is still being checked waits for its answer instead of checking again. At most 4,096 answers are kept |
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
+| `within_ms` | with `verify`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
 #### `POST /ext/add-batch`
 
@@ -693,6 +742,183 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## Statistics
+
+#### `GET /api/stats` · `DELETE /api/stats`
+
+From 0.21. `{ "today", "month", "total": { "bytes", "files", "failed" }, "days": [{ "date":
+"2026-12-12", "bytes", "files", "failed" }] (the last 30, oldest first), "hosts": [{ "host",
+"bytes" }] (the top 10) }`. `DELETE` forgets it all (`204`). `/api/status`'s `hold` says why
+downloads are waiting (a metered connection, a used-up data quota), or is `null`.
+
+## Debrid accounts
+
+From 0.19. Accounts are set with the `debrid` [setting](#settings).
+
+#### `GET /api/debrid`
+
+Every service reIDM knows: `[{ "service": "real-debrid", "name": "Real-Debrid", "token_page",
+"configured", "enabled", "endpoint" }]`. Never a token.
+
+#### `POST /api/debrid/check`
+
+`{ "service": "alldebrid" }` → `{ "service", "user", "premium", "expires" }` as the service says;
+`502` with its reason (a refused token, no such account).
+
+#### `POST /api/debrid/unrestrict`
+
+`{ "url": "https://1fichier.com/?abc" }` → `{ "link", "filename", "size", "service" }` from the
+first enabled account whose service supports the host; `404` when none does, `502` when it
+refuses.
+
+## Image galleries
+
+#### `POST /api/galleries`
+
+From 0.18. `{ "url": "https://imgur.com/a/abc", "list": true }` lists a gallery through
+gallery-dl: `{ "url", "site", "title", "folder": "imgur/Holiday", "files": [{ "url", "name",
+"video", "referer", "user_agent" }] }`. Without `list`, adds them: `indices` (places in that list;
+all when missing), `dir` (a full path, instead of `<Images>/<site>/<gallery>`), `later`, `queue`,
+and `cookie` (the browser's, for a site behind a sign-in) →
+`{ "title", "folder", "results": [{ "name", "id", "outcome" } | { "name", "error" }] }`. `502` when
+gallery-dl can't read the page, with its reason. Listing a big profile can take minutes.
+
+## RSS feeds
+
+From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once.
+
+#### `GET /api/feeds`
+
+Each feed as set, with what it last did: `title` (the feed's own), `checked` (Unix seconds, or
+`null`), `error` (why the last check failed, or `null`) and `taken` (the last 20 entries it added,
+newest first: `title`, `url`, `id`, `error`, `at`).
+
+#### `POST /api/feeds/{id}/check` · `POST /api/feeds/all/check`
+
+Check now. `{ "id": 1, "entries": 12, "new": 1, "added": 1, "first": false }`; `first: true` is the
+first check, which only remembers. `all` answers a list, one per enabled feed, with `error` for
+those that failed; one feed that fails answers `502` with why. `404` for a feed that isn't there.
+
+#### `POST /api/feeds/preview`
+
+`{ "url": "https://…/feed.xml", "include": "episode, 1080p|720p", "exclude": "trailer" }` →
+`{ "title": "…", "entries": [{ "title", "link", "key", "date", "matches" }] }`, at most 200
+entries, nothing saved.
+
+## AI models
+
+#### `POST /api/models/huggingface`
+
+From 0.14. `{ "model": "org/name" (or an address), "include": ["*Q4_K_M*"], "folder": null,
+"lm_studio": false, "endpoint": null, "token": null, "later": false, "list": false }`. With
+`list`, the files and which reIDM would take:
+`{ "model", "revision", "files": [ { "path", "size", "sha256", "picked" } ] }`. Otherwise it adds the
+picked files (or `include`'s), each with the Hub's SHA-256 as its checksum and the token as its
+`Authorization` header (kept like cookies, never shown back): the answer is per file, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch). `400` with the reason for a model that doesn't
+exist, or a gated one without a token.
+
+## Servers' connection limits
+
+From 0.12. `GET /api/hosts` → `{ "hosts": [ { "host": "dl.example.com", "connections": 2, "learnt": 1797000000 } ] }`:
+servers that refused extra connections (429/503), with how many worked; a download from one of
+them opens no more. Kept two weeks. `DELETE /api/hosts?host=<host>` forgets one,
+`DELETE /api/hosts` all: `{ "forgotten": 1 }`.
+
+## Video look-ups
+
+From 0.12, for a quality menu that asks, polls and picks (Mister Download Manager's extension,
+through `reidm-host`). `POST /api/media/lookup` `{ "url", "referer", "cookie", "user_agent" }` →
+`{ "state": "pending", "token" }` (or `{ "state": "busy" }`: two run at once at most).
+`GET` or `POST /api/media/lookup/{token}` → `pending`, `ready` with `title` and `choices`
+(`label`, `height`, `size`, `audio`, `ext`), `failed` with `message`, or `gone` (look-ups are
+kept ten minutes). `POST /api/media/lookup/{token}/pick` `{ "index", "later" }` adds that choice
+with the look-up's cookies and referrer: `{ "ok": true, "id", "outcome" }`.
+
+## Links to pick from
+
+From 0.9. Lists of links that another download manager's extension sent (*Download all links*,
+a selection's links) wait here, in memory, until the window takes or dismisses them: nothing is
+downloaded before the user picks. `reidm-host` posts them; the window shows them in *Links from
+the browser*. All need the token. At most 20 lists of 5,000 links wait; the oldest goes first,
+and a list is dropped an hour after it arrived.
+
+#### `POST /api/offers`
+
+```json
+{
+  "source": "Prism",
+  "page": "https://example.com/files",
+  "title": "Files",
+  "user_agent": "Mozilla/5.0 …",
+  "items": [ { "url": "https://example.com/a.zip", "referer": "https://example.com/files", "cookie": "k=v", "kind": "link", "filename": null, "text": "A" } ]
+}
+```
+
+→ `{ "ok": true, "id": 3, "count": 1 }`.
+
+#### `GET /api/offers`
+
+The lists waiting, oldest first, **without** their cookies and referrers:
+`{ "offers": [ { "id": 3, "source": "Prism", "page": …, "title": …, "items": [ { "url", "filename", "kind", "text" } ] } ] }`.
+
+#### `POST /api/offers/{id}/take`
+
+`{ "indices": [0, 2], "later": false, "dir": null }` downloads those links (all of them without
+`indices`), each with the cookie and referrer it came with; the answer is per link, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch). The list is gone afterwards. `404` if it is no
+longer waiting.
+
+#### `DELETE /api/offers/{id}`
+
+Dismiss a list: `204`, or `404`.
+
+## aria2 RPC
+
+From 0.10, with `aria2_rpc` on: aria2's JSON-RPC on `http://127.0.0.1:<aria2_port>/jsonrpc` (and
+`/rpc`), as aria2's manual describes it — `POST` with a request or a batch, `GET` with
+`method`, `id` and base64 `params` (no JSONP), and the WebSocket form on the same address with
+`aria2.onDownloadStart/Pause/Stop/Complete/Error` and `aria2.onBtDownloadComplete`. Every method
+but `system.listMethods` and `system.listNotifications` takes `"token:<aria2_secret>"` first.
+GIDs are reIDM's download numbers as 16 hex digits; numbers are strings, as in aria2.
+`getVersion` answers `"version": "1.37.0"` (what the answered methods match) and `"reidm"`.
+
+Callers with an extension `Origin` (`chrome-extension://…`, `moz-extension://…`) or none may read
+the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host` other than
+`127.0.0.1`, `localhost` or `[::1]` with the port is refused.
+
+| Answered | |
+|---|---|
+| `addUri` | the first http(s) or magnet address of the list; options `dir`, `out` (a name, never a path), `referer`, `user-agent`, `header` (`Cookie`, `User-Agent`, `Referer`), `pause`, `max-download-limit`, `checksum` (`sha-256=…`) |
+| `addTorrent` | the file, base64; `select-file`, `pause` |
+| `remove`, `forceRemove` | off the list; the file stays |
+| `pause`, `forcePause`, `pauseAll`, `forcePauseAll`, `unpause`, `unpauseAll` | |
+| `tellStatus`, `tellActive`, `tellWaiting`, `tellStopped`, `getFiles`, `getUris` | with `keys`; a negative offset counts from the end. Speeds are worked out from progress between calls |
+| `getPeers`, `getServers` | empty lists |
+| `changePosition` | `POS_SET` 0 = top, `POS_END` = bottom, `POS_CUR` ± = up/down one |
+| `getOption`, `changeOption` | `dir`, `out`, `max-download-limit` |
+| `getGlobalOption`, `changeGlobalOption` | `max-overall-download-limit`, `max-overall-upload-limit`, `max-concurrent-downloads`; others accepted and ignored |
+| `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished and failed downloads off the list (files kept) |
+| refused | `addMetalink`, `changeUri`, `shutdown`, `forceShutdown` |
+
+## Click'n'Load
+
+From 0.10, with `click_n_load` on, `127.0.0.1:9666` answers `GET /jdcheck.js`,
+`/crossdomain.xml` and `/flash/`, and takes `POST /flash/add` (`urls`, one per line) and
+`/flash/addcrypted2` (`crypted`, base64 AES-128-CBC; `jk`, a function returning the hex key —
+read as a literal, never run) with `source` and `package`. The links become a list in
+[Links to pick from](#links-to-pick-from) with `"source": "Click'n'Load"`; nothing is
+downloaded. The answer is `success` or `failed: <why>`. `/flash/addcrypted` (DLC) is refused.
+
+## The window
+
+#### `POST /api/window/show`
+
+Ask the window to come forward (from 0.9): `{ "ok": true, "window": true }`. `window` says whether
+a window has asked for the list in the last 15 seconds; when it is `false`, starting one is the
+caller's to do (`reidm-host` starts `reidm-gui`). The window says it is one by sending
+`X-Reidm-Window: 1` with `GET /api/downloads/rows`.
 
 ## Errors
 

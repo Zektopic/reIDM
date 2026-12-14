@@ -1,0 +1,419 @@
+//! Extracting downloaded archives: ZIP and `.tar.gz` by reIDM itself, 7z and RAR (and anything
+//! else 7-Zip reads) by 7-Zip when it is installed.
+//!
+//! An archive is extracted into a folder of its own beside it, named after it (`photos.zip` →
+//! `photos/`, or `photos (2)/` when that exists). The archive itself is kept. Nothing is written
+//! outside that folder: entries with absolute paths, `..`, drive letters or links are skipped,
+//! and what an archive says it holds is checked against the free space first.
+//!
+//! Split archives are extracted from their first volume (`.part1.rar`, `.7z.001`, `.zip.001`)
+//! once it is complete; the later volumes are left alone.
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+/// What became of extracting a download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Extraction {
+    Running,
+    Done { folder: PathBuf, files: usize },
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Zip,
+    TarGz,
+    Tar,
+    /// 7z, RAR and the rest: 7-Zip's to read.
+    SevenZip,
+}
+
+/// What kind of archive `path` is, by its name; `None` for anything else, and for the second and
+/// later volumes of a split archive.
+pub fn kind_of(path: &Path) -> Option<Kind> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    // `x.7z.001`, `x.zip.001`: the first volume only.
+    if let Some((stem, vol)) = name.rsplit_once('.') {
+        if vol.len() == 3 && vol.chars().all(|c| c.is_ascii_digit()) {
+            return (vol == "001" && (stem.ends_with(".7z") || stem.ends_with(".zip") || stem.ends_with(".rar"))).then_some(Kind::SevenZip);
+        }
+    }
+    if name.ends_with(".rar") {
+        // `x.part2.rar` and later are volumes of `x.part1.rar`.
+        if let Some(p) = name.strip_suffix(".rar").and_then(|s| s.rsplit_once(".part")).map(|(_, n)| n) {
+            if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() {
+                return (p.trim_start_matches('0') == "1").then_some(Kind::SevenZip);
+            }
+        }
+        return Some(Kind::SevenZip);
+    }
+    if name.ends_with(".zip") {
+        return Some(Kind::Zip);
+    }
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        return Some(Kind::TarGz);
+    }
+    if name.ends_with(".tar") {
+        return Some(Kind::Tar);
+    }
+    if [".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".cab", ".iso"].iter().any(|e| name.ends_with(e)) {
+        // An ISO is a disc image people burn or mount more often than unpack: not by itself.
+        return (!name.ends_with(".iso")).then_some(Kind::SevenZip);
+    }
+    None
+}
+
+/// The folder an archive is extracted into: beside it, named after it, not one that exists.
+pub fn folder_for(archive: &Path) -> PathBuf {
+    let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
+    let lower = name.to_ascii_lowercase();
+    let mut stem = name.to_string();
+    for suffix in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".7z.001", ".zip.001", ".rar.001", ".tgz", ".txz", ".tbz2", ".tar", ".zip", ".7z", ".rar", ".cab"] {
+        if lower.ends_with(suffix) {
+            stem.truncate(name.len() - suffix.len());
+            break;
+        }
+    }
+    // `x.part1` of `x.part1.rar`.
+    if let Some((s, n)) = stem.rsplit_once(".part") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            stem = s.to_string();
+        }
+    }
+    if stem.is_empty() {
+        stem = "archive".into();
+    }
+    let dir = archive.parent().unwrap_or(Path::new("."));
+    let first = dir.join(&stem);
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{stem} ({n})"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Where an entry called `name` goes under `root`, if it stays under it.
+pub fn safe_path(root: &Path, name: &str) -> Option<PathBuf> {
+    let name = name.replace('\\', "/");
+    let rel = Path::new(&name);
+    let mut out = root.to_path_buf();
+    let mut any = false;
+    for c in rel.components() {
+        match c {
+            Component::Normal(p) => {
+                out.push(p);
+                any = true;
+            }
+            Component::CurDir => {}
+            // `..`, `/`, `C:` — never.
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+/// Extract `archive` into a new folder beside it. `free` is the space the folder's drive may use
+/// (what is free less what reIDM keeps free); `seven_zip` is 7-Zip's program, when there is one.
+pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>) -> Result<(PathBuf, usize)> {
+    let kind = kind_of(archive).context("not an archive reIDM extracts")?;
+    let dest = folder_for(archive);
+    let r = match (kind, seven_zip) {
+        (Kind::Zip, _) => zip(archive, &dest, free),
+        (Kind::TarGz, _) => tar(archive, &dest, free, true),
+        (Kind::Tar, _) => tar(archive, &dest, free, false),
+        (Kind::SevenZip, Some(sz)) => seven(sz, archive, &dest),
+        (Kind::SevenZip, None) => bail!("7z and RAR archives need 7-Zip (7-zip.org; on Linux the 7zip or p7zip package): install it, then choose Extract again"),
+    };
+    match r {
+        Ok(files) => Ok((dest, files)),
+        Err(e) => {
+            // Half an archive in a folder named after it would look like all of it.
+            if dest.exists() {
+                let _ = std::fs::rename(&dest, dest.with_file_name(format!("{} (incomplete)", dest.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))));
+            }
+            Err(e)
+        }
+    }
+}
+
+fn room(needed: u64, free: Option<u64>) -> Result<()> {
+    if let Some(f) = free {
+        if needed > f {
+            bail!("the archive holds {} MiB, more than the {} MiB the drive has to spare", needed >> 20, f >> 20);
+        }
+    }
+    Ok(())
+}
+
+fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
+    let f = std::fs::File::open(archive)?;
+    let mut z = ::zip::ZipArchive::new(f).context("not a ZIP archive, or a damaged one")?;
+    let total: u64 = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|e| e.size())).sum();
+    room(total, free)?;
+    std::fs::create_dir_all(dest)?;
+    let mut files = 0;
+    for i in 0..z.len() {
+        let mut e = z.by_index(i)?;
+        let Some(out) = safe_path(dest, e.name()) else {
+            tracing::warn!("{}: skipped {:?}, which would land outside its folder", archive.display(), e.name());
+            continue;
+        };
+        if e.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        if e.is_symlink() {
+            continue;
+        }
+        if e.encrypted() {
+            bail!("the archive is protected by a password; extract it with 7-Zip or another archiver");
+        }
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mut w = std::fs::File::create(&out).with_context(|| format!("cannot create {}", out.display()))?;
+        // Never more than the entry said: a lying header doesn't fill the disk.
+        let size = e.size();
+        let copied = std::io::copy(&mut (&mut e).take(size.saturating_add(1)), &mut w)?;
+        if copied > size {
+            bail!("{} is larger than the archive says; the archive is damaged", e.name());
+        }
+        files += 1;
+    }
+    Ok(files)
+}
+
+use std::io::Read;
+
+fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize> {
+    let open = || -> Result<::tar::Archive<Box<dyn Read>>> {
+        let f = std::fs::File::open(archive)?;
+        let r: Box<dyn Read> = if gz { Box::new(flate2::read::GzDecoder::new(f)) } else { Box::new(f) };
+        Ok(::tar::Archive::new(r))
+    };
+    // A first pass for the sizes: the headers say what each file holds.
+    let total: u64 = open()?.entries()?.filter_map(|e| e.ok().map(|e| e.header().size().unwrap_or(0))).sum();
+    room(total, free)?;
+    std::fs::create_dir_all(dest)?;
+    let mut a = open()?;
+    let mut files = 0;
+    for e in a.entries()? {
+        let mut e = e?;
+        let name = e.path()?.to_string_lossy().into_owned();
+        let Some(out) = safe_path(dest, &name) else {
+            tracing::warn!("{}: skipped {name:?}, which would land outside its folder", archive.display());
+            continue;
+        };
+        match e.header().entry_type() {
+            ::tar::EntryType::Directory => std::fs::create_dir_all(&out)?,
+            ::tar::EntryType::Regular | ::tar::EntryType::Continuous => {
+                if let Some(p) = out.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let mut w = std::fs::File::create(&out).with_context(|| format!("cannot create {}", out.display()))?;
+                std::io::copy(&mut e, &mut w)?;
+                files += 1;
+            }
+            // Links, devices, FIFOs: never.
+            _ => {}
+        }
+    }
+    Ok(files)
+}
+
+/// 7-Zip on this computer: `7zz`, `7z` or `7za` on the PATH, or where its Windows installer
+/// puts it.
+pub fn find_seven_zip() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["7zz", "7z", "7za"] {
+        for d in std::env::split_paths(&path) {
+            let p = d.join(format!("{name}{exe}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+            if let Some(pf) = std::env::var_os(var) {
+                let p = PathBuf::from(pf).join("7-Zip").join("7z.exe");
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn seven(sz: &Path, archive: &Path, dest: &Path) -> Result<usize> {
+    std::fs::create_dir_all(dest)?;
+    let mut c = std::process::Command::new(sz);
+    // `-p` with no password: an encrypted archive fails at once instead of waiting for one.
+    // `-snl-` stores no links; `--` so an archive's name can never be read as a switch.
+    c.args(["x", "-y", "-bd", "-p", "-snl-"]).arg(format!("-o{}", dest.display())).arg("--").arg(archive);
+    c.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let out = c.output().with_context(|| format!("cannot run {}", sz.display()))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        if err.contains("Wrong password") || err.contains("password") {
+            bail!("the archive is protected by a password; extract it with 7-Zip yourself");
+        }
+        bail!("7-Zip could not extract it{}", if line.is_empty() { String::new() } else { format!(": {line}") });
+    }
+    // What landed there: and nothing that leads outside.
+    let mut files = 0;
+    let mut stack = vec![dest.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
+            let t = e.file_type()?;
+            if t.is_symlink() {
+                let _ = std::fs::remove_file(e.path());
+            } else if t.is_dir() {
+                stack.push(e.path());
+            } else {
+                files += 1;
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("reidm-extract-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn archives_are_known_by_their_names_and_only_first_volumes_count() {
+        let k = |n: &str| kind_of(Path::new(n));
+        assert_eq!(k("a.zip"), Some(Kind::Zip));
+        assert_eq!(k("a.TAR.GZ"), Some(Kind::TarGz));
+        assert_eq!(k("a.tgz"), Some(Kind::TarGz));
+        assert_eq!(k("a.7z"), Some(Kind::SevenZip));
+        assert_eq!(k("a.rar"), Some(Kind::SevenZip));
+        assert_eq!(k("a.part1.rar"), Some(Kind::SevenZip));
+        assert_eq!(k("a.part01.rar"), Some(Kind::SevenZip));
+        assert_eq!(k("a.part2.rar"), None);
+        assert_eq!(k("a.7z.001"), Some(Kind::SevenZip));
+        assert_eq!(k("a.7z.002"), None);
+        assert_eq!(k("a.iso"), None);
+        assert_eq!(k("a.exe"), None);
+        assert_eq!(folder_for(Path::new("/x/photos.tar.gz")), PathBuf::from("/x/photos"));
+        assert_eq!(folder_for(Path::new("/x/film.part1.rar")), PathBuf::from("/x/film"));
+    }
+
+    #[test]
+    fn nothing_lands_outside_the_folder() {
+        let root = Path::new("/out");
+        assert_eq!(safe_path(root, "a/b.txt"), Some(PathBuf::from("/out/a/b.txt")));
+        assert_eq!(safe_path(root, "./a.txt"), Some(PathBuf::from("/out/a.txt")));
+        for bad in ["../x", "a/../../x", "/etc/passwd", "..\\x", ""] {
+            assert_eq!(safe_path(root, bad), None, "{bad}");
+        }
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut z = ::zip::ZipWriter::new(f);
+        for (name, data) in entries {
+            z.start_file(*name, ::zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_zip_is_extracted_beside_it_and_a_hostile_entry_is_skipped() {
+        let d = dir("zip");
+        let a = d.join("photos.zip");
+        make_zip(&a, &[("one.txt", b"1"), ("sub/two.txt", b"22"), ("../evil.txt", b"x")]);
+        let (folder, n) = extract(&a, None, None).unwrap();
+        assert_eq!(folder, d.join("photos"));
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read(folder.join("sub/two.txt")).unwrap(), b"22");
+        assert!(!d.join("evil.txt").exists(), "nothing outside the folder");
+        assert!(a.exists(), "the archive is kept");
+        // Again: a folder of its own, not over the first.
+        let (again, _) = extract(&a, None, None).unwrap();
+        assert_eq!(again, d.join("photos (2)"));
+        // Too big for the space there is: nothing written.
+        let err = extract(&a, Some(1), None).unwrap_err().to_string();
+        assert!(err.contains("more than"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_tar_gz_is_extracted_and_links_are_not() {
+        let d = dir("tgz");
+        let a = d.join("src.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(std::fs::File::create(&a).unwrap(), flate2::Compression::fast());
+            let mut t = ::tar::Builder::new(gz);
+            let mut h = ::tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_cksum();
+            t.append_data(&mut h, "pkg/readme.md", &b"hello"[..]).unwrap();
+            let mut l = ::tar::Header::new_gnu();
+            l.set_entry_type(::tar::EntryType::Symlink);
+            l.set_size(0);
+            t.append_link(&mut l, "pkg/passwd", "/etc/passwd").unwrap();
+            t.into_inner().unwrap().finish().unwrap();
+        }
+        let (folder, n) = extract(&a, None, None).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read(folder.join("pkg/readme.md")).unwrap(), b"hello");
+        assert!(std::fs::symlink_metadata(folder.join("pkg/passwd")).is_err(), "links are not made");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn seven_and_rar_need_7zip_and_say_so() {
+        let d = dir("7z");
+        let a = d.join("x.7z");
+        std::fs::write(&a, b"7z").unwrap();
+        let err = extract(&a, None, None).unwrap_err().to_string();
+        assert!(err.contains("need 7-Zip"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn seven_zip_is_run_with_safe_arguments_and_its_links_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("7zrun");
+        let a = d.join("film.part1.rar");
+        std::fs::write(&a, b"rar").unwrap();
+        // A stand-in 7-Zip: records its arguments, makes a file and a link to outside.
+        let sz = d.join("7z");
+        std::fs::write(&sz, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\nfor a in \"$@\"; do case \"$a\" in -o*) o=\"${a#-o}\" ;; esac; done\nmkdir -p \"$o/sub\"; printf ok > \"$o/sub/f.txt\"; ln -s /etc/passwd \"$o/link\"\n").unwrap();
+        std::fs::set_permissions(&sz, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (folder, n) = extract(&a, None, Some(&sz)).unwrap();
+        assert_eq!(folder, d.join("film"));
+        assert_eq!(n, 1);
+        assert!(std::fs::symlink_metadata(folder.join("link")).is_err(), "a link 7-Zip made is taken away");
+        let args = std::fs::read_to_string(d.join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(&args[..5], ["x", "-y", "-bd", "-p", "-snl-"]);
+        assert_eq!(args[args.len() - 2], "--", "the archive's name after `--`");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

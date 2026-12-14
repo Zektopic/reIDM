@@ -337,6 +337,148 @@ pub struct Settings {
     /// Stop a download before it would leave less than this much free space, in MiB.
     #[serde(default = "default_min_free_space")]
     pub min_free_space_mib: u64,
+    /// Take downloads from other download managers' browser extensions (Prism, Mister Download
+    /// Manager, Awesome Downloader) where that manager isn't installed: their native hosts are
+    /// registered as reIDM's.
+    #[serde(default = "yes")]
+    pub other_extensions: bool,
+    /// Answer aria2's JSON-RPC (AriaNg, browser add-ons made for aria2, scripts) on
+    /// `127.0.0.1:aria2_port`, for callers that know `aria2_secret`.
+    #[serde(default)]
+    pub aria2_rpc: bool,
+    #[serde(default = "default_aria2_port")]
+    pub aria2_port: u16,
+    /// What every call must carry (`token:<secret>`). Made the first time aria2 RPC is turned
+    /// on; never empty while it is on.
+    #[serde(default)]
+    pub aria2_secret: String,
+    /// Let web pages of other sites call it (AriaNg opened in a browser tab). Programs and
+    /// browser add-ons can whether or not.
+    #[serde(default)]
+    pub aria2_web_pages: bool,
+    /// Answer Click'n'Load on `127.0.0.1:9666`: links a web page sends wait in *Links from the
+    /// browser*, never downloaded before the user picks them.
+    #[serde(default)]
+    pub click_n_load: bool,
+    /// Subtitle languages to save beside each video ("en, de"); none when empty.
+    #[serde(default)]
+    pub video_subtitles: String,
+    /// With `video_subtitles`: the site's automatic subtitles too, where there are no others.
+    #[serde(default)]
+    pub video_auto_subtitles: bool,
+    /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
+    #[serde(default)]
+    pub video_sponsorblock: bool,
+    /// Extract a downloaded archive into a folder beside it when it is done.
+    #[serde(default)]
+    pub extract_archives: bool,
+    /// Answer devices on the local network (a phone) on `remote_port`, after a password.
+    #[serde(default)]
+    pub remote_access: bool,
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    /// The password's salted hash (`pbkdf2-sha256$…`); empty until one is set. Never the password.
+    #[serde(default)]
+    pub remote_password_hash: String,
+    /// Named queues besides *Download Later*.
+    #[serde(default)]
+    pub queues: Vec<QueueDef>,
+    /// RSS and Atom feeds to watch.
+    #[serde(default)]
+    pub feeds: Vec<crate::feeds::FeedDef>,
+    /// Debrid accounts, for file hosts' links.
+    #[serde(default)]
+    pub debrid: Vec<crate::debrid::Account>,
+    /// Which sites the browser's sign-in cookies may be used for.
+    #[serde(default)]
+    pub browser_cookies: CookiePolicy,
+    /// Hold downloads while the connection is metered.
+    #[serde(default)]
+    pub pause_when_metered: bool,
+    /// Hold downloads once this much was downloaded in the period; 0 for no quota.
+    #[serde(default)]
+    pub data_quota_mib: u64,
+    #[serde(default)]
+    pub data_quota_per: QuotaPer,
+}
+
+/// A named queue besides *Download Later* (queue 1): its own schedule, a speed limit its running
+/// downloads share, and how many of them run at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueDef {
+    /// 2 and up; 1 is *Download Later*.
+    pub id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub schedule: schedule::Schedule,
+    /// Bytes per second shared by the queue's running downloads; 0 for none.
+    #[serde(default)]
+    pub speed_limit: u64,
+    /// How many of its downloads run at once; 0 for no limit of its own.
+    #[serde(default)]
+    pub max_concurrent: usize,
+}
+
+/// Which sites the browser's sign-in cookies may be used for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookiePolicy {
+    #[serde(default)]
+    pub mode: CookieMode,
+    /// Sites (`example.com` also means its subdomains).
+    #[serde(default)]
+    pub sites: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CookieMode {
+    /// Every site's (as before).
+    #[default]
+    All,
+    /// Only these sites'.
+    Only,
+    /// Every site's but these.
+    Except,
+    /// No site's.
+    None,
+}
+
+impl CookiePolicy {
+    fn listed(&self, host: &str) -> bool {
+        let h = host.trim_start_matches("www.").to_ascii_lowercase();
+        self.sites.iter().map(|s| s.trim().trim_start_matches("www.").trim_start_matches("*.").to_ascii_lowercase()).filter(|s| !s.is_empty()).any(|s| h == s || h.ends_with(&format!(".{s}")))
+    }
+
+    /// Whether a download from `url` may carry the browser's cookies.
+    pub fn allows(&self, url: &str) -> bool {
+        let host = crate::hosts::host_of(url).unwrap_or_default();
+        match self.mode {
+            CookieMode::All => true,
+            CookieMode::None => false,
+            CookieMode::Only => self.listed(&host),
+            CookieMode::Except => !self.listed(&host),
+        }
+    }
+}
+
+/// What a data quota counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotaPer {
+    #[default]
+    Day,
+    Month,
+}
+
+/// The default queue's id: *Download Later*, whose schedule is `Settings::schedule`.
+pub const DEFAULT_QUEUE: u32 = 1;
+
+fn default_remote_port() -> u16 {
+    61080
+}
+
+fn default_aria2_port() -> u16 {
+    6800
 }
 
 impl Settings {
@@ -366,6 +508,26 @@ impl Settings {
             keep_awake: true,
             keep_awake_seeding: false,
             min_free_space_mib: default_min_free_space(),
+            other_extensions: true,
+            aria2_rpc: false,
+            aria2_port: default_aria2_port(),
+            aria2_secret: String::new(),
+            aria2_web_pages: false,
+            click_n_load: false,
+            video_subtitles: String::new(),
+            video_auto_subtitles: false,
+            video_sponsorblock: false,
+            extract_archives: false,
+            remote_access: false,
+            remote_port: default_remote_port(),
+            remote_password_hash: String::new(),
+            queues: Vec::new(),
+            feeds: Vec::new(),
+            debrid: Vec::new(),
+            browser_cookies: CookiePolicy::default(),
+            pause_when_metered: false,
+            data_quota_mib: 0,
+            data_quota_per: QuotaPer::Day,
         };
         s.normalize();
         s
@@ -446,6 +608,41 @@ impl Settings {
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
+        if let Some(s) = &patch.aria2_secret {
+            let s = s.trim();
+            if s.len() < 16 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                bail!("an aria2 secret is at least 16 characters, without spaces");
+            }
+        }
+        if patch.aria2_port.is_some_and(|p| p < 1024) {
+            bail!("the aria2 port must be 1024 or above");
+        }
+        if patch.remote_port.is_some_and(|p| p < 1024) {
+            bail!("the remote control's port must be 1024 or above");
+        }
+        if let Some(qs) = &patch.queues {
+            let mut ids = std::collections::HashSet::new();
+            let mut names = std::collections::HashSet::new();
+            for q in qs {
+                if q.id <= DEFAULT_QUEUE {
+                    bail!("queue {} can't be changed here: queues besides Download Later are numbered from 2", q.id);
+                }
+                let name = q.name.trim();
+                if name.is_empty() || name.chars().count() > 60 {
+                    bail!("a queue's name is 1 to 60 characters");
+                }
+                if !ids.insert(q.id) || !names.insert(name.to_lowercase()) || name.eq_ignore_ascii_case("Download Later") {
+                    bail!("two queues can't share a number or a name ({name})");
+                }
+                q.schedule.validate().map_err(|e| anyhow::anyhow!("queue {name}: {e:#}"))?;
+            }
+        }
+        if let Some(d) = &patch.debrid {
+            crate::debrid::validate(d)?;
+        }
+        if let Some(fs) = &patch.feeds {
+            crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
+        }
         let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
         // The preset first: numbers given in the same change are the user's own and win.
         if let Some(p) = patch.performance {
@@ -522,6 +719,72 @@ impl Settings {
         if let Some(v) = patch.min_free_space_mib {
             self.min_free_space_mib = v;
         }
+        if let Some(v) = patch.other_extensions {
+            self.other_extensions = v;
+        }
+        if let Some(s) = &patch.aria2_secret {
+            self.aria2_secret = s.trim().to_string();
+        }
+        if let Some(v) = patch.aria2_port {
+            self.aria2_port = v;
+        }
+        if let Some(v) = patch.aria2_web_pages {
+            self.aria2_web_pages = v;
+        }
+        if let Some(v) = patch.aria2_rpc {
+            self.aria2_rpc = v;
+        }
+        if let Some(v) = patch.click_n_load {
+            self.click_n_load = v;
+        }
+        if let Some(v) = &patch.video_subtitles {
+            self.video_subtitles = crate::media::subtitle_languages(v).join(", ");
+        }
+        if let Some(v) = patch.video_auto_subtitles {
+            self.video_auto_subtitles = v;
+        }
+        if let Some(v) = patch.video_sponsorblock {
+            self.video_sponsorblock = v;
+        }
+        if let Some(v) = patch.extract_archives {
+            self.extract_archives = v;
+        }
+        if let Some(v) = patch.remote_access {
+            self.remote_access = v;
+        }
+        if let Some(v) = patch.remote_port {
+            self.remote_port = v;
+        }
+        if let Some(v) = patch.remote_password_hash {
+            self.remote_password_hash = v;
+        }
+        if let Some(q) = patch.queues {
+            self.queues = q;
+        }
+        if let Some(f) = patch.feeds {
+            self.feeds = f;
+        }
+        if let Some(d) = patch.debrid {
+            self.debrid = d;
+        }
+        if let Some(c) = patch.browser_cookies {
+            self.browser_cookies = CookiePolicy { mode: c.mode, sites: c.sites.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
+        }
+        if let Some(v) = patch.pause_when_metered {
+            self.pause_when_metered = v;
+        }
+        if let Some(v) = patch.data_quota_mib {
+            self.data_quota_mib = v;
+        }
+        if let Some(v) = patch.data_quota_per {
+            self.data_quota_per = v;
+        }
+        // A feed whose queue was deleted fills Download Later instead.
+        for f in &mut self.feeds {
+            if f.queue.is_some_and(|q| q != DEFAULT_QUEUE && !self.queues.iter().any(|d| d.id == q)) {
+                f.queue = Some(DEFAULT_QUEUE);
+            }
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -589,6 +852,52 @@ pub struct SettingsPatch {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    #[serde(default)]
+    pub other_extensions: Option<bool>,
+    #[serde(default)]
+    pub aria2_rpc: Option<bool>,
+    #[serde(default)]
+    pub aria2_port: Option<u16>,
+    /// A new secret; at least 16 characters, no spaces.
+    #[serde(default)]
+    pub aria2_secret: Option<String>,
+    #[serde(default)]
+    pub aria2_web_pages: Option<bool>,
+    #[serde(default)]
+    pub click_n_load: Option<bool>,
+    #[serde(default)]
+    pub video_subtitles: Option<String>,
+    #[serde(default)]
+    pub video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    pub video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    pub extract_archives: Option<bool>,
+    #[serde(default)]
+    pub remote_access: Option<bool>,
+    #[serde(default)]
+    pub remote_port: Option<u16>,
+    /// Already hashed (see the service's `remote::hash_password`).
+    #[serde(default)]
+    pub remote_password_hash: Option<String>,
+    /// Every named queue besides *Download Later*, all at once; one left out is deleted (its
+    /// downloads move to *Download Later*).
+    #[serde(default)]
+    pub queues: Option<Vec<QueueDef>>,
+    /// Every feed, all at once; one left out is deleted.
+    #[serde(default)]
+    pub feeds: Option<Vec<crate::feeds::FeedDef>>,
+    /// Every debrid account, all at once; one left out is deleted.
+    #[serde(default)]
+    pub debrid: Option<Vec<crate::debrid::Account>>,
+    #[serde(default)]
+    pub browser_cookies: Option<CookiePolicy>,
+    #[serde(default)]
+    pub pause_when_metered: Option<bool>,
+    #[serde(default)]
+    pub data_quota_mib: Option<u64>,
+    #[serde(default)]
+    pub data_quota_per: Option<QuotaPer>,
 }
 
 #[cfg(test)]

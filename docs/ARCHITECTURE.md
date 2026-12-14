@@ -29,7 +29,8 @@ flowchart LR
   GR --> SW
   SW -- "HTTP 61002 /ext/*" --> D
   SW -- "native messaging: launch" --> H
-  H -- "starts" --> D
+  OX[Prism / Mister / Awesome<br>extensions] -- "native messaging:<br>their own protocols" --> H
+  H -- "starts; /ext/add, /api/offers" --> D
   G -- "HTTP 61002 /api/* + token" --> D
   C -- "HTTP 61002 /api/* + token" --> D
 ```
@@ -38,8 +39,8 @@ flowchart LR
 |---|---|
 | **`reidm daemon`** | The service: the download engine, the HTTP API and web view on port 61002. Everything else is a client of it. |
 | **`reidm-gui`** | The desktop window (egui). It polls `/api/downloads` about three times a second and renders it; every button is an API call. Starts the service if it isn't running. |
-| **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). |
-| **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. |
+| **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). `reidm mcp` is the same calls as an MCP server for AI agents ([AI_AGENTS.md](AI_AGENTS.md)). |
+| **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. Registered under Prism's, Mister Download Manager's and Awesome Downloader's host names (where those apps aren't installed), it translates their extensions' messages into the service's `/ext/add` and `/api/*` requests ([below](#other-download-managers-extensions)). |
 | **reIDM's extension** | `extension/`, a Manifest V3 extension for Chromium browsers ([BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md)). |
 
 All four programs run as the user, not as a system service, and talk over `127.0.0.1` only.
@@ -113,6 +114,59 @@ the file name before downloading and the final path after merging; progress goes
 fields as any download's. Stopping kills yt-dlp's whole process tree (its process group on Unix,
 `taskkill /T` on Windows); resuming runs it again and it carries on from its `.part` files.
 
+### Other download managers' extensions
+
+From 0.9, `reidm-host` also answers the browser extensions of Prism, Mister Download Manager and
+Awesome Downloader. Each extension finds its app through a native-messaging host of the app's
+name; the service registers `reidm-host` under those names at every start
+(`install::ensure_other_hosts`), **only where the app itself isn't installed**: a manifest that
+names an existing program other than `reidm-host` — in the user's folder, the system's, or (on
+Windows) the HKCU or HKLM registry in either view — is left alone; one naming a program that is
+gone is replaced and kept as `.json.before-reidm`. Turning the option off removes only reIDM's.
+
+```mermaid
+flowchart LR
+  P[Prism extension] -- "dev.prism.host" --> H
+  M[Mister extension] -- "com.misterdownloadmanager.host" --> H
+  A[Awesome Downloader extension] -- "com.awesome.downloader" --> H
+  H[reidm-host<br>compat::Caller] -- "/ext/add (+ within_ms)" --> D[service]
+  H -- "/api/media/info, /api/offers, /api/window/show (token)" --> D
+  D -- "show, offers in /api/status" --> G[window: Links from the browser]
+```
+
+The browser passes the caller's identity (Chromium: the extension's origin; Firefox: its add-on
+ID); `compat::caller` maps it to a protocol, and each message is answered on a thread of its own
+(Prism's extension keeps one connection open and correlates answers by `id`). The translations,
+in `crates/reidm-host/src/compat/`:
+
+- **Prism** (`prism.rs`, its documented protocol 1): `hello`/`status` check the extension in and
+  hand over reIDM's file types; `download` becomes `/ext/add` with `verify` and `within_ms` under
+  the extension's 5 s limit; `batch` becomes an offer; `probeVideo` lists heights from
+  `/api/media/info`; `video` adds the chosen quality or stream; `open` shows the window.
+- **Mister** (`mister.rs`): `hello`/`rules` are answered without starting the service; a bare
+  `url` is a download; `links` an offer; `video` downloads the best quality; the sites its popup
+  excludes or hides the button on are kept in `other-extensions.json` in the data folder.
+- **Awesome Downloader** (`awesome.rs`): `download` only (it captures nothing); YouTube choices,
+  sent as the player's expiring stream addresses or a SABR session, become yt-dlp downloads of the
+  same video by the same format numbers.
+
+Links a page offers wait in the service's memory (`offers.rs`) — at most 20 lists of 5,000 links,
+for an hour — until the window's *Links from the browser* takes or dismisses them. The window
+marks its own `rows` polls with `X-Reidm-Window`, which is how `/api/window/show` knows whether
+to ask the open window forward or let the host start one.
+
+### aria2 RPC and Click'n'Load
+
+Two more listeners, each off by default and each on `127.0.0.1` only, started, stopped and
+restarted by `listeners.rs` as their settings change (a listener turned off stops answering on the
+connections it already has, too):
+
+- **aria2 RPC** (`aria2.rs`, port 6800): aria2's JSON-RPC over HTTP and WebSocket, written from
+  aria2's manual, mapped onto the `Manager`. Speeds are worked out from progress between calls;
+  the WebSocket sends aria2's notifications from a once-a-second look at the list.
+- **Click'n'Load** (`cnl.rs`, port 9666): the form posts link sites make. The links become a list
+  in *Links from the browser* (`offers.rs`), never downloads, because any web page can post them.
+
 ## The download engine
 
 `reidm-core` holds the engine; one `Manager` owns the list, the settings and every running
@@ -181,13 +235,46 @@ delivers nothing for `idle_timeout_secs` counts as failed. Errors that retrying 
 a disk error) stop the download at once.
 
 **Speed limits.** A token bucket (half a second of burst) shared by every connection of every
-download enforces the global limit; each download has its own bucket for its own limit, and a
-connection waits for both. Changing a limit applies to transfers already running.
+download enforces the global limit; each download has its own bucket for its own limit; a named
+queue with a limit has one bucket its running downloads share; and a connection waits for each
+that applies. Changing a limit applies to transfers already running.
 
-**Scheduler.** A task checks every 15 seconds whether the schedule's start or stop time was
-crossed since the last check — in local time, on the selected days — and starts or stops the
-scheduled queue. A stop time before the start time means the next morning. Missing a start
-while asleep starts the queue on waking, unless the stop time also passed.
+**Scheduler.** A task checks every 15 seconds whether a schedule's start or stop time was
+crossed since the last check — in local time, on the selected days — and starts or stops that
+queue: *Download Later*'s (`settings.schedule`), then each named queue's (`settings.queues`). A
+stop time before the start time means the next morning. Missing a start while asleep starts the
+queue on waking, unless the stop time also passed.
+
+**Statistics and holds.** Every three seconds a task adds what each running download received
+since the last look (and each run adds its last bytes as it ends) to today and to its site; files
+finished and failed are counted as runs end. The same task works out whether downloads should be
+held — the connection metered (asked once a minute, when the option is on), or the day's or month's
+bytes at the data quota. Holding stops each running download with `requeue` set, so it goes back
+to *waiting* when it stops, and makes `pump()` start nothing; lifting the hold just pumps.
+`/api/status` gives the reason. **Cookies:** every add path (`add`, `add_many_with`,
+`add_checked`) drops the request's cookie first unless `browser_cookies` allows its host.
+
+**Debrid.** When a plain HTTP download starts and an account is on, `run()` asks which enabled
+account's service lists the link's host (lists fetched once per six hours per service) and, if one
+does, that service's API for a direct link; the run then probes and fetches the direct link with
+the host's cookies, Referer and authorization dropped, while the list keeps the host's link (also
+re-applied after the probe reloads the item). A refusal fails the download with the service's
+reason. The direct link's server name, or else the service's file name, names the file.
+
+**Feeds.** The scheduler's tick also checks each enabled feed whose `every_mins` has passed since
+its last check (`feeds_due`), one task per feed, never two at once for one feed. A check fetches
+the feed (8 MiB at most), reads it with `quick-xml` (RSS 2.0, RSS 1.0, Atom), and marks every entry
+whose key (guid/id, else link, else title) it hasn't seen; the first check for an address stops
+there unless `take_existing`. New matching entries are added oldest first, with the feed's queue
+and folder. `feeds.json` keeps per feed the address the keys belong to (a new address starts
+again), the last 2,000 keys, when it was checked, its last error and the last 20 it took.
+
+**Queues.** *Download Later* is queue 1: `Item.scheduled` with no `Item.queue`. A named queue is
+`scheduled` plus `queue: Some(n)`, n ≥ 2, defined in `settings.queues` with its schedule, a shared
+speed limit and `max_concurrent`. `pump()` steps over a waiting download whose queue already runs
+its `max_concurrent`, and gives the ones it starts the queue's shared limiter. Deleting a queue
+from the settings moves its downloads to *Download Later* in the same update; a download that
+finishes leaves its queue.
 
 **Power.** Once a second the service looks at whether anything transfers (`power.rs`). While
 something does, and for 30 s after, it holds the system's sleep inhibitor (`keep_awake`; also
@@ -260,6 +347,10 @@ to `127.0.0.1`, so each entry point says how it tells the two apart.
 | `/` (the web view) | your browser, typing the address | served without the token check, with the token embedded in the page. `Host` and `Origin` checks as above; `frame-ancestors 'none'` so no page can frame it. |
 | `/ext/*` (port 61002) | reIDM's browser extension | the same `Host` rule as `/api/*`, and an `Origin` that is a browser extension, or no `Origin` at all. Browsers set `Origin` themselves; a page can't claim an extension's origin, and can't leave its own off. CORS preflights are answered only for extension origins, so a page can't even send the JSON request. A ping a browser marks `Sec-Fetch-Site: cross-site` (an `<img>` on a page) is answered but not counted as the extension checking in. |
 | `reidm-host` | reIDM's extension | the native-messaging manifest lists exactly one extension ID in `allowed_origins`; the browser refuses every other caller, and the host itself refuses to start the service for any caller but that one. It can start the service and answer a ping, nothing else. |
+| aria2 RPC (off by default) | programs, aria2 add-ons, AriaNg | a secret (32 hex digits, made when turned on; ≥ 16 characters) in every call, compared in constant time; `Host` must be the loopback name and port (DNS rebinding); an `Origin` other than an extension's is refused unless *Let web pages use it* is on. Off, the port is closed and open connections are refused. |
+| Remote control (off by default) | devices on the local network | the peer's address must be loopback, private, link-local or CGNAT (checked per request, so port forwarding can't bring the internet in); a password kept as a salted PBKDF2-SHA256 hash, checked in constant time, five wrong ones a minute per address; a random session cookie, `HttpOnly`, `SameSite=Strict`; every change needs `X-Reidm-Remote` (a preflighted header never answered) and a same-page `Origin`. It can add, pause, resume, restart and remove (files kept) — nothing that opens or deletes files, changes settings or stops the service. |
+| Click'n'Load (off by default) | any web page, by design | none: what it can do is put links in *Links from the browser*, which download nothing until the user picks them; lists are bounded (20 × 5,000, an hour). The encrypted form's key function is parsed for a literal, never run. |
+| `reidm-host` under another app's name | that app's extension | each manifest lists only that extension's IDs (for Awesome Downloader's unpacked build, the IDs found to be it in the browsers' profiles). The host decides the protocol from the caller the browser names and refuses anyone else; what it may ask of the service is what the extension endpoints allow anyway, plus listing qualities, offering links (which download nothing until the user picks them in the window) and bringing the window up — the last three with the token, which it reads as the window does. Links offered keep their cookies in the service, never in the window. |
 
 What this does and doesn't protect against:
 
@@ -305,7 +396,25 @@ What this does and doesn't protect against:
 | `crates/reidm/src/main.rs` | the CLI and service start-up |
 | `crates/reidm/src/web.rs` | the HTTP API, extension endpoints and web view |
 | `crates/reidm/src/install.rs` | native-messaging registration, extension staging |
-| `crates/reidm-host` | the native-messaging helper |
+| `crates/reidm-host` | the native-messaging helper; `compat/` translates other download managers' extensions |
+| `crates/reidm/src/offers.rs` | links from the browser waiting to be picked |
+| `crates/reidm/src/remote.rs`, `assets/remote.html` | remote control from the local network |
+| `packaging/docker/Dockerfile` | the service alone, for a server or NAS |
+| `crates/reidm/src/mcp.rs` | `reidm mcp`, the MCP server for AI agents |
+| `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
+| `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
+| `crates/reidm-gui/src/i18n.rs`, `crates/reidm-gui/i18n/*.json` | the window's languages: `tr`/`trf`, the catalogs (English → language), the system language, a CJK font when needed |
+| `crates/reidm-gui/src/app/look.rs` | the window's look: the columns, colours and sounds windows, the mini window, speed history and its graph |
+| `crates/reidm-gui/src/sound.rs` | the chime (a WAV made in code), and playing a sound through the system's player |
+| `crates/reidm-core/src/stats.rs` | statistics: bytes per day and per site, files finished and failed (`stats.json`) |
+| `crates/reidm-core/src/network.rs` | whether the connection is metered, as Windows or NetworkManager says |
+| `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
+| `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
+| `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
+| `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
+| `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: several sessions, one range each (`REST`), or one connection for small files and servers without `REST`; size and date checked on resume |
+| `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest) |
+| `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |
 | `tools/capture-test.mjs` | the real-browser test suite ([BUILDING.md](BUILDING.md#the-real-browser-tests)) |

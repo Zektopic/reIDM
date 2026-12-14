@@ -40,8 +40,10 @@ pub struct Counts {
     pub running: usize,
     pub done: usize,
     pub failed: usize,
-    /// In the scheduled queue and not finished.
+    /// In *Download Later* and not finished.
     pub queued: usize,
+    /// In each named queue and not finished.
+    pub named: std::collections::BTreeMap<u32, usize>,
     /// One per entry of `CATEGORIES` (All first).
     pub categories: [usize; 8],
     pub unfinished: usize,
@@ -61,6 +63,7 @@ impl Counts {
             View::Unfinished => self.unfinished,
             View::Finished => self.done,
             View::Queue => self.queued,
+            View::Named(q) => self.named.get(&q).copied().unwrap_or(0),
         }
     }
 }
@@ -98,8 +101,10 @@ impl ViewModel {
             }
             if it.status != Status::Done {
                 counts.unfinished += 1;
-                if it.scheduled {
-                    counts.queued += 1;
+                match (it.scheduled, it.queue) {
+                    (true, None) => counts.queued += 1,
+                    (true, Some(q)) => *counts.named.entry(q).or_default() += 1,
+                    _ => {}
                 }
             }
             counts.ordered |= it.order.is_some();
@@ -256,6 +261,24 @@ pub(crate) mod tests {
         assert_eq!(c.of(View::Finished), 1);
         vm.update(&s, View::Queue, "", SortKey::Name, false);
         assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![4]);
+    }
+
+    #[test]
+    fn each_named_queue_has_its_own_view_and_count() {
+        let mut later = row(1, "later.zip", "Paused", 0);
+        later.scheduled = true;
+        let mut night = row(2, "night.iso", "Paused", 0);
+        night.scheduled = true;
+        night.queue = Some(2);
+        let mut night_done = row(3, "done.iso", "Done", 1000);
+        night_done.queue = Some(2);
+        let s = snap(vec![later, night, night_done, row(4, "now.bin", "Running", 10)], 1);
+        let mut vm = ViewModel::default();
+        vm.update(&s, View::Named(2), "", SortKey::Name, false);
+        assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![2], "only Night's unfinished download");
+        assert_eq!((vm.counts.of(View::Queue), vm.counts.of(View::Named(2)), vm.counts.of(View::Named(3))), (1, 1, 0));
+        vm.update(&s, View::Queue, "", SortKey::Name, false);
+        assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![1], "Download Later leaves named queues out");
     }
 
     #[test]

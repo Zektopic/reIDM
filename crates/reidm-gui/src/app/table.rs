@@ -1,6 +1,7 @@
 //! The download list and its right-click menu.
 
 use super::*;
+use crate::prefs::Col;
 use crate::queue::To;
 
 impl App {
@@ -37,6 +38,8 @@ impl App {
                                 "No downloads yet — use Add URL, or start a download in your browser."
                             } else if self.view == View::Queue {
                                 "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to queue."
+                            } else if matches!(self.view, View::Named(_)) {
+                                "This queue is empty. Add downloads with Download later…, or right-click a download › Move to this queue."
                             } else {
                                 "Nothing in this category."
                             })
@@ -59,7 +62,10 @@ impl App {
 
                 // The place in the queue, when asked for and the service keeps one.
                 let show_place = self.prefs.queue_column && self.vm.counts.ordered;
+                let cols = self.prefs.columns();
                 let mut table = TableBuilder::new(ui)
+                    // Widths are kept per layout: another order or set of columns starts afresh.
+                    .id_salt(("downloads", show_place, cols.clone()))
                     .striped(false)
                     .resizable(true)
                     .cell_layout(Layout::left_to_right(Align::Center))
@@ -73,14 +79,10 @@ impl App {
                     }
                 }
                 let places = &self.vm.places;
+                for (i, c) in cols.iter().enumerate() {
+                    table = table.column(col_spec(*c, i + 1 == cols.len()));
+                }
                 table
-                    .column(Column::initial(300.0).at_least(160.0).clip(true)) // name
-                    .column(Column::initial(96.0).at_least(72.0)) // size
-                    .column(Column::initial(118.0).at_least(84.0)) // status
-                    .column(Column::initial(82.0).at_least(64.0)) // time left
-                    .column(Column::initial(100.0).at_least(80.0)) // rate
-                    .column(Column::initial(88.0).at_least(70.0)) // last try
-                    .column(Column::remainder().at_least(110.0).clip(true)) // description
                     .header(26.0, |mut header| {
                         header.col(|ui| {
                             let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
@@ -134,13 +136,9 @@ impl App {
                         if show_place {
                             h(&mut header, "#", SortKey::Queue);
                         }
-                        h(&mut header, "File Name", SortKey::Name);
-                        h(&mut header, "Size", SortKey::Size);
-                        h(&mut header, "Status", SortKey::Status);
-                        h(&mut header, "Time Left", SortKey::TimeLeft);
-                        h(&mut header, "Transfer Rate", SortKey::Rate);
-                        h(&mut header, "Last Try", SortKey::LastTry);
-                        h(&mut header, "Address", SortKey::Address);
+                        for c in &cols {
+                            h(&mut header, c.title(), sort_key(*c));
+                        }
                     })
                     .body(|body| {
                         body.rows(42.0, rows.len(), |mut row| {
@@ -173,127 +171,141 @@ impl App {
                                 });
                             }
 
-                            // File name, with the type icon and a progress bar underneath
-                            row.col(|ui| {
-                                let resp = ui.allocate_response(ui.available_size(), egui::Sense::click());
-                                let rect = resp.rect;
-                                let spoken = match it.fraction() {
-                                    Some(f) if it.status != Status::Done => format!("{}, {}, {:.0}%", it.file_name(), it.status.label(), f * 100.0),
-                                    _ => format!("{}, {}", it.file_name(), it.status.label()),
-                                };
-                                accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &spoken, Some(is_sel));
-                                if is_sel {
-                                    ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.20));
-                                }
-                                let icon_rect = egui::Rect::from_min_size(rect.min + Vec2::new(4.0, 9.0), Vec2::splat(18.0));
-                                icons::file_card(ui.painter(), icon_rect, it.category(), self.prefs.dark);
-                                let mut text_x = rect.left() + 28.0;
-                                if it.scheduled && it.status != Status::Done {
-                                    // A small clock: this one waits for the scheduled queue.
-                                    icons::clock(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(text_x, rect.top() + 6.0), Vec2::splat(14.0)), p.text_dim);
-                                    text_x += 17.0;
-                                }
-                                ui.painter().text(egui::Pos2::new(text_x, rect.top() + 6.0), egui::Align2::LEFT_TOP, it.file_name(), egui::FontId::proportional(13.0), p.text);
-                                let bar_x = rect.left() + 28.0;
-                                let bar = egui::Rect::from_min_size(egui::Pos2::new(bar_x, rect.bottom() - 8.0), Vec2::new((rect.right() - bar_x - 4.0).max(0.0), 4.0));
-                                if let Some(f) = it.fraction() {
-                                    let col = p.status_color(&it.status);
-                                    icons::progress_bar(ui.painter(), bar, f, col, p.border);
-                                    ui.painter().text(
-                                        egui::Pos2::new(bar.right(), bar.top() - 1.0),
-                                        egui::Align2::RIGHT_BOTTOM,
-                                        format!("{:.0}%", f * 100.0),
-                                        egui::FontId::proportional(12.0),
-                                        p.text_dim,
-                                    );
-                                }
-                                if resp.clicked() {
-                                    resp.surrender_focus();
-                                    let (c, s) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                                    click = Some((id, c, s));
-                                }
-                                if resp.double_clicked() {
-                                    open_req = Some(id);
-                                }
-                                if resp.secondary_clicked() {
-                                    ctx_menu = Some(id);
-                                }
-                            });
-
-                            row.col(|ui| {
-                                let t = match it.size {
-                                    Some(sz) if it.status != Status::Done && it.downloaded > 0 => format!("{} of {}", size_human(it.downloaded), size_human(sz)),
-                                    Some(sz) => size_human(sz),
-                                    None => "Unknown".to_string(),
-                                };
-                                ui.label(RichText::new(t).size(12.0).color(p.text_dim));
-                            });
-
-                            row.col(|ui| {
-                                let c = p.status_color(&it.status);
-                                let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                                icons::dot(ui.painter(), dr, c);
-                                let n = it.connections;
-                                let (state, why) = it.state_text();
-                                let label = match &it.note {
-                                    Some(_) if it.status == Status::Running => state,
-                                    _ if it.waiting_for_space => state,
-                                    _ if it.seeding() => {
-                                        let t = it.torrent.as_ref().unwrap();
-                                        format!("Seeding · ratio {:.2} · {} peer{}", it.ratio().unwrap_or(0.0), t.peers, if t.peers == 1 { "" } else { "s" })
+                            // The columns as the user has them: their order, without the hidden ones.
+                            for c in &cols {
+                                match c {
+                                    Col::Name => {
+                                        // File name, with the type icon and a progress bar underneath
+                                        row.col(|ui| {
+                                            let resp = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                                            let rect = resp.rect;
+                                            let spoken = match it.fraction() {
+                                                Some(f) if it.status != Status::Done => format!("{}, {}, {:.0}%", it.file_name(), it.status.label(), f * 100.0),
+                                                _ => format!("{}, {}", it.file_name(), it.status.label()),
+                                            };
+                                            accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &spoken, Some(is_sel));
+                                            if is_sel {
+                                                ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.20));
+                                            }
+                                            let icon_rect = egui::Rect::from_min_size(rect.min + Vec2::new(4.0, 9.0), Vec2::splat(18.0));
+                                            icons::file_card(ui.painter(), icon_rect, it.category(), self.prefs.dark);
+                                            let mut text_x = rect.left() + 28.0;
+                                            if it.scheduled && it.status != Status::Done {
+                                                // A small clock: this one waits for the scheduled queue.
+                                                icons::clock(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(text_x, rect.top() + 6.0), Vec2::splat(14.0)), p.text_dim);
+                                                text_x += 17.0;
+                                            }
+                                            ui.painter().text(egui::Pos2::new(text_x, rect.top() + 6.0), egui::Align2::LEFT_TOP, it.file_name(), egui::FontId::proportional(13.0), p.text);
+                                            let bar_x = rect.left() + 28.0;
+                                            let bar = egui::Rect::from_min_size(egui::Pos2::new(bar_x, rect.bottom() - 8.0), Vec2::new((rect.right() - bar_x - 4.0).max(0.0), 4.0));
+                                            if let Some(f) = it.fraction() {
+                                                let col = p.status_color(&it.status);
+                                                icons::progress_bar(ui.painter(), bar, f, col, p.border);
+                                                ui.painter().text(
+                                                    egui::Pos2::new(bar.right(), bar.top() - 1.0),
+                                                    egui::Align2::RIGHT_BOTTOM,
+                                                    format!("{:.0}%", f * 100.0),
+                                                    egui::FontId::proportional(12.0),
+                                                    p.text_dim,
+                                                );
+                                            }
+                                            if resp.clicked() {
+                                                resp.surrender_focus();
+                                                let (c, s) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
+                                                click = Some((id, c, s));
+                                            }
+                                            if resp.double_clicked() {
+                                                open_req = Some(id);
+                                            }
+                                            if resp.secondary_clicked() {
+                                                ctx_menu = Some(id);
+                                            }
+                                        });
                                     }
-                                    _ if it.status == Status::Running && it.torrent.is_some() => {
-                                        let p = it.torrent.as_ref().map_or(0, |t| t.peers);
-                                        format!("Downloading · {p} peer{}", if p == 1 { "" } else { "s" })
+                                    Col::Size => {
+                                        row.col(|ui| {
+                                            let t = match it.size {
+                                                Some(sz) if it.status != Status::Done && it.downloaded > 0 => format!("{} of {}", size_human(it.downloaded), size_human(sz)),
+                                                Some(sz) => size_human(sz),
+                                                None => tr("Unknown").to_string(),
+                                            };
+                                            ui.label(RichText::new(t).size(12.0).color(p.text_dim));
+                                        });
                                     }
-                                    _ if it.status == Status::Running && n > 1 => format!("{} ({n})", it.status.label()),
-                                    _ => state,
-                                };
-                                let tip = if !why.is_empty() { why } else if n > 1 { format!("{n} connections") } else { String::new() };
-                                ui.label(RichText::new(label).size(12.0).color(c)).on_hover_text(tip);
-                            });
-
-                            row.col(|ui| {
-                                let txt = match (&it.status, it.size, rate) {
-                                    (Status::Running, Some(sz), Some(r)) if r > 1.0 && sz > it.downloaded => eta_human((sz - it.downloaded) as f64 / r),
-                                    _ => String::new(),
-                                };
-                                ui.label(RichText::new(txt).size(12.0).color(p.text_dim));
-                            });
-
-                            row.col(|ui| {
-                                let up = self.snap.up_rates.get(&it.id).copied().filter(|r| *r > 1.0);
-                                let mut txt = if it.status == Status::Running { rate.map(rate_human).unwrap_or_default() } else { String::new() };
-                                if let Some(u) = up {
-                                    // A torrent's upload, beside its download (or alone, when seeding).
-                                    txt = if txt.is_empty() { format!("↑ {}", rate_human(u)) } else { format!("{txt}  ↑ {}", rate_human(u)) };
+                                    Col::Status => {
+                                        row.col(|ui| {
+                                            let c = p.status_color(&it.status);
+                                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                                            icons::dot(ui.painter(), dr, c);
+                                            let n = it.connections;
+                                            let (state, why) = it.state_text();
+                                            let label = match &it.note {
+                                                Some(_) if it.status == Status::Running => state,
+                                                _ if it.waiting_for_space => state,
+                                                _ if it.seeding() => {
+                                                    let t = it.torrent.as_ref().unwrap();
+                                                    format!("Seeding · ratio {:.2} · {} peer{}", it.ratio().unwrap_or(0.0), t.peers, if t.peers == 1 { "" } else { "s" })
+                                                }
+                                                _ if it.status == Status::Running && it.torrent.is_some() => {
+                                                    let p = it.torrent.as_ref().map_or(0, |t| t.peers);
+                                                    format!("Downloading · {p} peer{}", if p == 1 { "" } else { "s" })
+                                                }
+                                                _ if it.status == Status::Running && n > 1 => format!("{} ({n})", it.status.label()),
+                                                _ => state,
+                                            };
+                                            let tip = if !why.is_empty() { why } else if n > 1 { format!("{n} connections") } else { String::new() };
+                                            ui.label(RichText::new(label).size(12.0).color(c)).on_hover_text(tip);
+                                        });
+                                    }
+                                    Col::TimeLeft => {
+                                        row.col(|ui| {
+                                            let txt = match (&it.status, it.size, rate) {
+                                                (Status::Running, Some(sz), Some(r)) if r > 1.0 && sz > it.downloaded => eta_human((sz - it.downloaded) as f64 / r),
+                                                _ => String::new(),
+                                            };
+                                            ui.label(RichText::new(txt).size(12.0).color(p.text_dim));
+                                        });
+                                    }
+                                    Col::Rate => {
+                                        row.col(|ui| {
+                                            let up = self.snap.up_rates.get(&it.id).copied().filter(|r| *r > 1.0);
+                                            let mut txt = if it.status == Status::Running { rate.map(rate_human).unwrap_or_default() } else { String::new() };
+                                            if let Some(u) = up {
+                                                // A torrent's upload, beside its download (or alone, when seeding).
+                                                // "up", not an arrow: the window's font has no arrow glyphs.
+                                                txt = if txt.is_empty() { format!("up {}", rate_human(u)) } else { format!("{txt} · up {}", rate_human(u)) };
+                                            }
+                                            let active = it.status == Status::Running || up.is_some();
+                                            ui.label(RichText::new(txt).size(12.0).color(if active { p.accent_fg } else { p.text_dim }));
+                                        });
+                                    }
+                                    Col::LastTry => {
+                                        // Last Try.
+                                        row.col(|ui| {
+                                            let txt = it.last_try.map(|t| since_human(t, now)).unwrap_or_default();
+                                            ui.label(RichText::new(txt).size(12.0).color(p.text_dim));
+                                        });
+                                    }
+                                    Col::Address => {
+                                        row.col(|ui| {
+                                            let (txt, col) = match &it.status {
+                                                Status::Failed(e) => (e.clone(), p.err),
+                                                _ => (it.request.url.clone(), p.text_dim),
+                                            };
+                                            let mut tip = it.request.url.clone();
+                                            if let Some(r) = &it.request.referer {
+                                                tip.push_str("\nReferer: ");
+                                                tip.push_str(r);
+                                            }
+                                            if it.added > 0 {
+                                                tip.push_str(&format!("\nAdded {}", since_human(it.added, now)));
+                                            }
+                                            tip.push_str(&format!("\nSaved to {}", it.path.display()));
+                                            ui.label(RichText::new(txt).size(12.0).color(col)).on_hover_text(tip);
+                                        });
+                                    }
                                 }
-                                let active = it.status == Status::Running || up.is_some();
-                                ui.label(RichText::new(txt).size(12.0).color(if active { p.accent_fg } else { p.text_dim }));
-                            });
-
-                            // Last Try.
-                            row.col(|ui| {
-                                let txt = it.last_try.map(|t| since_human(t, now)).unwrap_or_default();
-                                ui.label(RichText::new(txt).size(12.0).color(p.text_dim));
-                            });
-
-                            row.col(|ui| {
-                                let (txt, col) = match &it.status {
-                                    Status::Failed(e) => (e.clone(), p.err),
-                                    _ => (it.request.url.clone(), p.text_dim),
-                                };
-                                let mut tip = it.request.url.clone();
-                                if let Some(r) = &it.request.referer {
-                                    tip.push_str("\nReferer: ");
-                                    tip.push_str(r);
-                                }
-                                if it.added > 0 {
-                                    tip.push_str(&format!("\nAdded {}", since_human(it.added, now)));
-                                }
-                                tip.push_str(&format!("\nSaved to {}", it.path.display()));
-                                ui.label(RichText::new(txt).size(12.0).color(col)).on_hover_text(tip);
-                            });
+                            }
                         });
                     });
 
@@ -348,6 +360,7 @@ impl App {
                     } else {
                         Vec::new()
                     };
+                    let named = self.named_queues();
                     match self.item(id).cloned() {
                         Some(it) => {
                             let area = egui::Area::new(egui::Id::new("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -359,32 +372,43 @@ impl App {
                                         }
                                     };
                                     if it.status == Status::Done {
-                                        pick(ui, "Open file", CtxCmd::Open);
+                                        pick(ui, tr("Open file"), CtxCmd::Open);
                                     }
-                                    pick(ui, "Open containing folder", CtxCmd::Folder);
+                                    pick(ui, tr("Open containing folder"), CtxCmd::Folder);
                                     ui.separator();
                                     if it.status.is_active() {
-                                        pick(ui, "Pause", CtxCmd::Stop);
+                                        pick(ui, tr("Pause"), CtxCmd::Stop);
                                     }
                                     if it.status.is_stopped() {
-                                        pick(ui, "Resume", CtxCmd::Start);
+                                        pick(ui, tr("Resume"), CtxCmd::Start);
                                     }
                                     if it.status == Status::Done && it.torrent.is_some() {
                                         if it.seeding() {
-                                            pick(ui, "Stop seeding", CtxCmd::Seed(false));
+                                            pick(ui, tr("Stop seeding"), CtxCmd::Seed(false));
                                         } else {
-                                            pick(ui, "Seed again", CtxCmd::Seed(true));
+                                            pick(ui, tr("Seed again"), CtxCmd::Seed(true));
                                         }
                                     }
-                                    pick(ui, "Restart from the beginning…", CtxCmd::Restart);
+                                    pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
                                     if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() {
-                                        pick(ui, "Refresh download address…", CtxCmd::Refresh);
+                                        pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
                                     }
                                     ui.separator();
                                     if it.scheduled {
-                                        pick(ui, "Remove from the scheduled queue", CtxCmd::Unqueue);
+                                        pick(ui, tr("Remove from the scheduled queue"), CtxCmd::Unqueue);
                                     } else if it.status != Status::Done {
-                                        pick(ui, "Add to the scheduled queue", CtxCmd::Queue);
+                                        pick(ui, tr("Add to the scheduled queue"), CtxCmd::Queue);
+                                    }
+                                    // With named queues: move into any of them.
+                                    if it.status != Status::Done && !named.is_empty() {
+                                        if it.queue.is_some() {
+                                            pick(ui, tr("Move to Download Later"), CtxCmd::ToQueue(1, "Download Later".into()));
+                                        }
+                                        for (q, name) in &named {
+                                            if it.queue != Some(*q) {
+                                                pick(ui, &format!("Move to {name}"), CtxCmd::ToQueue(*q, name.clone()));
+                                            }
+                                        }
                                     }
                                     for (to, can) in &moves {
                                         if ui.add_enabled(*can, egui::Button::new(to.label())).clicked() {
@@ -399,11 +423,11 @@ impl App {
                                             ctx_cmd = Some(cmd);
                                         }
                                     };
-                                    pick(ui, "Copy address", CtxCmd::CopyUrl(it.request.url.clone()));
-                                    pick(ui, "Properties…", CtxCmd::Props);
+                                    pick(ui, tr("Copy address"), CtxCmd::CopyUrl(it.request.url.clone()));
+                                    pick(ui, tr("Properties…"), CtxCmd::Props);
                                     ui.separator();
-                                    pick(ui, "Remove from list", CtxCmd::Remove);
-                                    pick(ui, "Remove and delete the file…", CtxCmd::RemoveFile);
+                                    pick(ui, tr("Remove from list"), CtxCmd::Remove);
+                                    pick(ui, tr("Remove and delete the file…"), CtxCmd::RemoveFile);
                                 });
                             });
                             // Close on any click elsewhere, or once a command was picked.
@@ -432,6 +456,7 @@ impl App {
                     }
                     Some(CtxCmd::Queue) => self.set_queued(true),
                     Some(CtxCmd::Unqueue) => self.set_queued(false),
+                    Some(CtxCmd::ToQueue(q, name)) => self.move_to_queue(q, name),
                     Some(CtxCmd::Move(to)) => self.move_selected(to),
                     Some(CtxCmd::Props) => {
                         if let Some(id) = self.focus {
@@ -463,6 +488,8 @@ pub(super) enum CtxCmd {
     Refresh,
     Queue,
     Unqueue,
+    /// Into a queue, by number and name.
+    ToQueue(u32, String),
     Props,
     CopyUrl(String),
     Remove,
@@ -470,4 +497,32 @@ pub(super) enum CtxCmd {
     /// Start (`true`) or stop sharing finished torrents.
     Seed(bool),
     Move(To),
+}
+
+/// A column's width rules; the last one takes what is left.
+fn col_spec(c: Col, last: bool) -> Column {
+    if last {
+        return Column::remainder().at_least(110.0).clip(true);
+    }
+    match c {
+        Col::Name => Column::initial(300.0).at_least(160.0).clip(true),
+        Col::Size => Column::initial(96.0).at_least(72.0),
+        Col::Status => Column::initial(118.0).at_least(84.0),
+        Col::TimeLeft => Column::initial(82.0).at_least(64.0),
+        Col::Rate => Column::initial(100.0).at_least(80.0),
+        Col::LastTry => Column::initial(88.0).at_least(70.0),
+        Col::Address => Column::initial(260.0).at_least(110.0).clip(true),
+    }
+}
+
+fn sort_key(c: Col) -> SortKey {
+    match c {
+        Col::Name => SortKey::Name,
+        Col::Size => SortKey::Size,
+        Col::Status => SortKey::Status,
+        Col::TimeLeft => SortKey::TimeLeft,
+        Col::Rate => SortKey::Rate,
+        Col::LastTry => SortKey::LastTry,
+        Col::Address => SortKey::Address,
+    }
 }

@@ -93,6 +93,64 @@ running reIDM first.
 
 `tools/browser-extension-test.py` is an earlier Playwright smoke test of reIDM's extension.
 
+
+### Other download managers' extensions
+
+`tools/other-extensions-test.mjs` loads Prism's, Mister Download Manager's and Awesome
+Downloader's real extensions, one browser profile each, registers reIDM's hosts into the profile
+with `reidm install-host --dir`, and checks that their downloads reach a throw-away reIDM service
+(on port 61702) with their cookies, that a page's links wait to be picked from, and that the
+service is started on demand, and Mister's quality menu through a stand-in yt-dlp (29 checks):
+
+```sh
+cargo build -p reidm -p reidm-host
+xvfb-run -a node tools/other-extensions-test.mjs \
+  --prism <folder of prism-chromium.zip from a Prism release> \
+  --mister <misterdownloadmanager checkout>/extension \
+  --awesome <awesome-downloader checkout>/extension
+```
+
+An extension left out is skipped. Use the published Prism build rather than building it: its
+build runs that project's own npm scripts. Linux and macOS only.
+
+### aria2 RPC and Click'n'Load
+
+`tools/aria2-cnl-test.mjs` runs a throw-away service (API 61802, aria2 16800, Click'n'Load
+19666), drives aria2's JSON-RPC as AriaNg does (WebSocket and HTTP: add with a cookie, the
+notifications, pause/unpause/remove/purge, multicall, the GET form), and posts Click'n'Load from a
+real page in Chromium (encrypted and plain); 21 checks. `--ariang <folder>` also opens AriaNg's
+single-file build (its release's `AllInOne.zip`) against reIDM:
+
+```sh
+cargo build -p reidm
+xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <folder with AriaNg's index.html>]
+```
+
+### Remote control
+
+`tools/remote-test.mjs` runs a service set up from `REIDM_REMOTE*` (API 61952, remote control
+61980) and drives the phone page in Chromium (8 checks): sign-in, a wrong password, a pasted link
+downloaded byte for byte, another site's form and `fetch` refused, sign-out.
+
+```sh
+cargo build -p reidm
+xvfb-run -a node tools/remote-test.mjs
+```
+
+The image: `docker build -f packaging/docker/Dockerfile --build-arg CARGO_BUILD_JOBS=2 -t reidm .`
+
+### AI agents (MCP)
+
+`tools/mcp-test.mjs` runs `reidm mcp` as an agent does (14 checks): the handshake and the ten
+tools, the service started by the first call, files added and waited for (byte for byte), lists,
+pause and resume of a slow download, the speed limit, the status, remove keeping the file, and
+nothing but protocol on stdout. `--sdk <dir>` also connects with the official MCP client from a
+folder where `@modelcontextprotocol/sdk` is installed:
+
+```sh
+cargo build -p reidm
+node tools/mcp-test.mjs [--sdk <dir>]
+```
 ## Cross-compiling for Windows from Linux
 
 Useful for checking that Windows-only code compiles:
@@ -105,6 +163,27 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 Release builds for Windows are made with MSVC on Windows (below).
+
+
+## Windows 7 and 8 (experimental)
+
+Rust's standard target needs Windows 10; Windows 7 and 8 are reached through the tier-3 target
+`x86_64-win7-windows-msvc`, with nightly Rust and a rebuilt standard library — on Windows, with
+the MSVC build tools:
+
+```sh
+rustup toolchain install nightly --profile minimal -c rust-src
+cargo +nightly build --release -p reidm -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+```
+
+`RUSTFLAGS="--cfg windows_raw_dylib"` is needed too: the `windows` crates ship import libraries only
+for the standard target names. `.github/workflows/win7.yml` does this on GitHub's Windows runners
+(run it from the Actions tab) and keeps the programs as an artifact. **What builds:** the service
+and command line (`reidm.exe`) — on Windows 7, use them with the web view (`reidm ui`) or the
+phone page. **What doesn't yet:** the window — `glutin`, its OpenGL layer, doesn't compile for the
+target. It is not part of a release: nobody tests the result on
+Windows 7, which also lacks the TLS versions and root certificates many sites now need — a
+Windows 7 machine should have its updates through 2020 at least.
 
 ## Packaging
 

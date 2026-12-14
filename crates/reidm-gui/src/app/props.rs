@@ -89,6 +89,42 @@ impl App {
                     if let Some(t) = it.finished_at {
                         row(ui, "Completed", since_human(t, now_secs()));
                     }
+                    // *Archive*: a finished archive's extraction, or the offer to extract it.
+                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && reidm_core::extract::kind_of(&it.path).is_some();
+                    if archive || it.extracted.is_some() {
+                        label(ui, p, "Archive");
+                        ui.vertical(|ui| match &it.extracted {
+                            Some(reidm_core::extract::Extraction::Running) => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    label(ui, p, "extracting…");
+                                });
+                            }
+                            Some(reidm_core::extract::Extraction::Done { folder, files }) => {
+                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}", folder.display())).color(p.ok));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Open that folder").clicked() {
+                                        open_external(&folder.to_string_lossy());
+                                    }
+                                    if ui.button("Extract again").clicked() {
+                                        cmd = Some("extract");
+                                    }
+                                });
+                            }
+                            Some(reidm_core::extract::Extraction::Failed { error }) => {
+                                ui.label(RichText::new(format!("Not extracted: {error}")).color(p.err));
+                                if ui.button("Try again").clicked() {
+                                    cmd = Some("extract");
+                                }
+                            }
+                            None => {
+                                if ui.button("Extract").on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
+                                    cmd = Some("extract");
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
                     // *Integrity*: with a service that checks checksums, for a finished file.
                     if let (Some(ok), true) = (it.checksum_ok, it.status == Status::Done || it.checksum_ok == Some(Some(false))) {
                         label(ui, p, "Integrity");
@@ -160,6 +196,12 @@ impl App {
                 });
                 ui.add_space(8.0);
                 segment_map(ui, p, &it, detail.as_ref().map(|d| d.segments()).unwrap_or_default());
+                if it.torrent.is_none() || self.speed_hist.contains_key(&it.id) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Speed").strong());
+                    let empty = std::collections::VecDeque::new();
+                    look::speed_graph(ui, p, self.speed_hist.get(&it.id).unwrap_or(&empty));
+                }
                 // A torrent's files, each with its own progress.
                 if let Some(t) = detail.as_ref().and_then(|d| d.torrent.as_ref()).filter(|t| t.files.len() > 1 || t.files.iter().any(|f| !f.selected)) {
                     ui.add_space(8.0);
@@ -187,10 +229,10 @@ impl App {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if it.status.is_active() && ui.button("Pause").clicked() {
+                    if it.status.is_active() && ui.button(tr("Pause")).clicked() {
                         cmd = Some("pause");
                     }
-                    if it.status.is_stopped() && ui.button("Resume").clicked() {
+                    if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
                     if it.status == Status::Done && ui.button("Open").clicked() {

@@ -42,6 +42,9 @@ pub struct Row<'a> {
     pub resumable: bool,
     pub speed_limit: Option<u64>,
     pub scheduled: bool,
+    /// With `scheduled`: the named queue, when not *Download Later*.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'a str>,
     /// Its place in the queue; the lowest queued download starts first.
@@ -57,6 +60,9 @@ pub struct Row<'a> {
     pub parts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentRow<'a>>,
+    /// A finished archive's extraction, when there has been one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extracted: Option<&'a reidm_core::extract::Extraction>,
 }
 
 /// A torrent's summary, without its file list (which can run to tens of thousands of entries).
@@ -92,12 +98,14 @@ impl<'a> Row<'a> {
             resumable: it.resumable(),
             speed_limit: it.speed_limit,
             scheduled: it.scheduled,
+            queue: it.queue,
             note: it.note.as_deref(),
             order: it.order,
             checksum_ok: it.checksum_ok,
             waiting_for_space: it.waiting_for_space,
             connections: it.segments().iter().filter(|s| s.active).count(),
             parts: it.segments().len(),
+            extracted: it.extracted.as_ref(),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
                 info_hash: &t.info_hash,
                 name: &t.name,

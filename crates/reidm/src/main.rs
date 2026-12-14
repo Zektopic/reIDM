@@ -1,6 +1,13 @@
+mod aria2;
+mod cnl;
 mod install;
+mod listeners;
+mod mcp;
 mod launch;
 mod logfile;
+mod lookups;
+mod offers;
+mod remote;
 mod rows;
 mod web;
 
@@ -62,6 +69,9 @@ enum Cmd {
         /// Add to the scheduled queue without starting.
         #[arg(long)]
         later: bool,
+        /// Add to this queue (its name or number, as `reidm queue list` shows) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
         /// The addresses are pages with a video (YouTube and the many other sites yt-dlp
         /// supports): fetch the video through yt-dlp, which reIDM downloads on first use.
         /// FORMAT is a yt-dlp format selector; without one, the best video with its sound.
@@ -121,10 +131,180 @@ enum Cmd {
         /// A rate like `800K`, `2M` or `1.5MB` (per second), `on`, or `off`.
         rate: Option<String>,
     },
-    /// Start or stop the scheduled queue now.
+    /// Show aria2 RPC's address and secret, or turn it `on`, `off`, or give it a `new-secret`.
+    Aria2 {
+        /// `on`, `off` or `new-secret`; nothing to show the address and secret.
+        action: Option<String>,
+        /// With `on`: the port (aria2's own, 6800, by default).
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Download an AI model from Hugging Face by name or link: one GGUF quantization, or the
+    /// weights in one format, each file checked against its SHA-256.
+    Model {
+        /// `org/name`, or the model's (or one file's) address.
+        model: String,
+        /// Take the files matching these patterns instead (`*Q5_K_M*`, `*.onnx`); repeatable.
+        #[arg(long)]
+        include: Vec<String>,
+        /// The folder to put `org/name/` in (reIDM's download folder's `Models` by default).
+        #[arg(long)]
+        folder: Option<std::path::PathBuf>,
+        /// Into LM Studio's model folder.
+        #[arg(long, conflicts_with = "folder")]
+        lm_studio: bool,
+        /// A mirror such as https://hf-mirror.com (or HF_ENDPOINT).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Only list the files, marking those reIDM would take.
+        #[arg(long)]
+        list: bool,
+        /// Add to Download Later instead of starting.
+        #[arg(long)]
+        later: bool,
+    },
+    /// Extract a finished archive into a folder beside it (ZIP, tar.gz; 7z and RAR with 7-Zip).
+    Extract {
+        /// The download's number, as `reidm list` shows it.
+        id: u64,
+    },
+    /// What reIDM has learnt about servers' connection limits: list, `forget <host>`, `forget-all`.
+    Hosts {
+        /// `forget` or `forget-all`; nothing to list.
+        action: Option<String>,
+        /// With `forget`: the host name.
+        host: Option<String>,
+    },
+    /// Serve reIDM to an AI agent over the Model Context Protocol (stdin/stdout). Add it to the
+    /// agent: `claude mcp add reidm -- reidm mcp`.
+    Mcp,
+    /// Remote control from a phone or another computer on the local network: show it, turn it
+    /// `on` or `off`, or set its `password` (read from standard input, or REIDM_REMOTE_PASSWORD).
+    Remote {
+        /// `on`, `off` or `password`; nothing to show it.
+        action: Option<String>,
+        /// With `on`: the port (61080 by default).
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Show Click'n'Load's state, or turn it `on` or `off` (port 9666).
+    ClickNLoad {
+        /// `on` or `off`.
+        action: Option<String>,
+    },
+    /// The queues: list them, start or stop one now, make, change or delete one, or move a
+    /// download into one. Without a queue, `start` and `stop` mean *Download Later*.
     Queue {
-        /// `start` or `stop`.
-        action: String,
+        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete` or `move`.
+        action: Option<String>,
+        /// The queue's name or number (`new`: its name); `move`: the download's number, then
+        /// the queue (`none` for no queue).
+        args: Vec<String>,
+        /// `new`/`set`: start the queue at this time of day (HH:MM); `off` for no start time.
+        #[arg(long)]
+        start: Option<String>,
+        /// `new`/`set`: stop the queue at this time of day (HH:MM); `off` for no stop time.
+        #[arg(long)]
+        stop: Option<String>,
+        /// `new`/`set`: the days the schedule runs, e.g. `mon,tue,fri`, `weekdays`, `weekend`; `all` for every day.
+        #[arg(long)]
+        days: Option<String>,
+        /// `new`/`set`: a speed limit its running downloads share, in KiB/s (0 for none).
+        #[arg(long)]
+        limit: Option<u64>,
+        /// `new`/`set`: how many of its downloads run at once (0 for no limit of its own).
+        #[arg(long)]
+        at_once: Option<usize>,
+    },
+    /// What was downloaded: today, this month, in all, the last two weeks and the top sites.
+    Stats {
+        /// Forget the statistics.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Which sites the browser's sign-in cookies may be used for: `all` (the default), `none`,
+    /// `only SITE…` or `except SITE…`. Without arguments, shows the setting.
+    Cookies {
+        mode: Option<String>,
+        sites: Vec<String>,
+    },
+    /// A data quota: downloads wait once this much was downloaded today (or this month).
+    /// `reidm quota 5G`, `reidm quota 50G --per month`, `reidm quota off`; nothing shows it.
+    Quota {
+        amount: Option<String>,
+        /// `day` (the default) or `month`.
+        #[arg(long)]
+        per: Option<String>,
+    },
+    /// Hold downloads while the connection is metered (Linux with NetworkManager, Windows):
+    /// `on`, `off`, or nothing to show it.
+    Metered {
+        action: Option<String>,
+    },
+    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox) for file hosts' links: list
+    /// them, `set` one's token (read from standard input, or REIDM_DEBRID_TOKEN), turn one `on` or
+    /// `off`, `remove` it, `check` it, or `test` a link.
+    Debrid {
+        /// `list` (the default), `set`, `on`, `off`, `remove`, `check` or `test`.
+        action: Option<String>,
+        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
+        target: Option<String>,
+    },
+    /// An image gallery, album or profile, through gallery-dl: list its files, or download them
+    /// into `Images/<site>/<gallery>/`.
+    Gallery {
+        /// The gallery's address.
+        url: String,
+        /// List its files without downloading anything.
+        #[arg(long)]
+        list: bool,
+        /// Only these files, by their numbers in `--list`: `1,3,5-9`.
+        #[arg(long)]
+        only: Option<String>,
+        /// Add to the scheduled queue without starting.
+        #[arg(long)]
+        later: bool,
+        /// Add to this queue (name or number) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
+        /// Save into this folder instead.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// RSS and Atom feeds: list them, add, change or remove one, check them now, or try a filter.
+    Feed {
+        /// `list` (the default), `add`, `set`, `remove`, `check` or `preview`.
+        action: Option<String>,
+        /// `add`/`preview`: the feed's address; `set`/`remove`/`check`: its name or number
+        /// (`check` with none checks every feed).
+        args: Vec<String>,
+        /// `add`/`set`: the feed's name (its own title when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// Words the title must all contain, separated by commas (`a|b` for either).
+        #[arg(long)]
+        include: Option<String>,
+        /// Words none of which the title may contain, separated by commas.
+        #[arg(long)]
+        exclude: Option<String>,
+        /// Minutes between checks (5 or more; 30 by default).
+        #[arg(long, value_name = "MINUTES")]
+        every: Option<u32>,
+        /// The queue to add into (name or number), or `now` to start each at once.
+        #[arg(long)]
+        queue: Option<String>,
+        /// Save into this folder rather than by category.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// `add`: also take what already matches, not only what comes after.
+        #[arg(long)]
+        take_existing: bool,
+        /// `set`: stop checking it.
+        #[arg(long)]
+        off: bool,
+        /// `set`: check it again.
+        #[arg(long)]
+        on: bool,
     },
     /// Give an unfinished download a new address for the same file (an expired link, a mirror).
     Refresh {
@@ -192,8 +372,17 @@ enum Cmd {
     Ui,
     /// Check GitHub for a newer release.
     UpdateCheck,
-    /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers.
-    InstallHost,
+    /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers, and
+    /// the other download managers' hosts reIDM serves where those apps aren't installed.
+    InstallHost {
+        /// Write the manifests into this folder instead: a browser profile reIDM doesn't know
+        /// (its `NativeMessagingHosts` folder).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// With `--dir`: the folder is Firefox's.
+        #[arg(long, requires = "dir")]
+        firefox: bool,
+    },
     /// Remove the native-messaging host registrations.
     UninstallHost,
 }
@@ -273,6 +462,445 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
     serde_json::from_str(&text).context("decoding the daemon's reply")
 }
 
+async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
+    use reidm_core::debrid::Service;
+    let service = || -> Result<Service> {
+        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize or torbox"))?;
+        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize or torbox"))
+    };
+    let saved = || async {
+        let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+        Ok::<Vec<serde_json::Value>, anyhow::Error>(v["debrid"].as_array().cloned().unwrap_or_default())
+    };
+    // The accounts as the settings take them back: tokens left out are kept.
+    let resend = |list: Vec<serde_json::Value>| list.into_iter().map(|a| serde_json::json!({ "service": a["service"], "enabled": a["enabled"], "endpoint": a["endpoint"] })).collect::<Vec<_>>();
+    match action {
+        "list" | "ls" => {
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/debrid").await?)?;
+            for a in v.as_array().into_iter().flatten() {
+                let state = match (a["configured"].as_bool(), a["enabled"].as_bool()) {
+                    (Some(true), Some(true)) => "on".to_string(),
+                    (Some(true), _) => "off".to_string(),
+                    _ => format!("not set (token: {})", a["token_page"].as_str().unwrap_or("")),
+                };
+                println!("{:<12} {state}", a["name"].as_str().unwrap_or(""));
+            }
+        }
+        "set" => {
+            let svc = service()?;
+            // Never an argument: other users can read a command line.
+            let token = match std::env::var("REIDM_DEBRID_TOKEN").ok().filter(|t| !t.trim().is_empty()) {
+                Some(t) => t,
+                None => {
+                    eprint!("{} token (from {}): ", svc.name(), svc.token_page());
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            let mut list: Vec<serde_json::Value> = resend(saved().await?).into_iter().filter(|a| a["service"] != serde_json::json!(svc)).collect();
+            list.push(serde_json::json!({ "service": svc, "token": token, "enabled": true }));
+            api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
+            match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {
+                Ok(i) => println!("{}: signed in as {}{}", svc.name(), i["user"].as_str().unwrap_or("?"), if i["premium"].as_bool() == Some(true) { ", premium" } else { ", not premium: file hosts' links need a premium account" }),
+                Err(e) => println!("{}: saved, but the check failed: {e:#}", svc.name()),
+            }
+        }
+        "on" | "off" | "remove" | "delete" => {
+            let svc = service()?;
+            let mut list = resend(saved().await?);
+            let Some(i) = list.iter().position(|a| a["service"] == serde_json::json!(svc)) else { bail!("there is no {} account: `reidm debrid set {}`", svc.name(), target.unwrap_or("")) };
+            if action == "on" || action == "off" {
+                list[i]["enabled"] = serde_json::json!(action == "on");
+            } else {
+                list.remove(i);
+            }
+            api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
+            println!("{}: {}", svc.name(), if action == "on" { "on" } else if action == "off" { "off" } else { "removed" });
+        }
+        "check" => {
+            let services: Vec<Service> = match target {
+                Some(_) => vec![service()?],
+                None => saved().await?.iter().filter_map(|a| serde_json::from_value(a["service"].clone()).ok()).collect(),
+            };
+            if services.is_empty() {
+                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox)");
+            }
+            for svc in services {
+                match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {
+                    Ok(i) => println!("{}: {}{}{}", svc.name(), i["user"].as_str().unwrap_or("?"), if i["premium"].as_bool() == Some(true) { ", premium" } else { ", not premium" }, i["expires"].as_str().map(|e| format!(" until {e}")).unwrap_or_default()),
+                    Err(e) => println!("{}: {e:#}", svc.name()),
+                }
+            }
+        }
+        "test" => {
+            let Some(url) = target else { bail!("`reidm debrid test LINK`") };
+            let d = api_post("/api/debrid/unrestrict", serde_json::json!({ "url": url })).await?;
+            println!("{} → {}{}", d["service"].as_str().unwrap_or(""), d["link"].as_str().unwrap_or(""), d["filename"].as_str().map(|f| format!("  ({f})")).unwrap_or_default());
+        }
+        other => bail!("unknown `reidm debrid {other}`: use list, set, on, off, remove, check or test"),
+    }
+    Ok(())
+}
+
+/// `5G`, `500M`, `1.5T`, `2048` (MiB) → MiB.
+fn parse_mib(s: &str) -> Result<u64> {
+    let t = s.trim().to_ascii_uppercase();
+    let t = t.trim_end_matches('B').trim_end_matches('I');
+    let (num, mult) = match t.chars().last() {
+        Some('K') => (&t[..t.len() - 1], 1.0 / 1024.0),
+        Some('M') => (&t[..t.len() - 1], 1.0),
+        Some('G') => (&t[..t.len() - 1], 1024.0),
+        Some('T') => (&t[..t.len() - 1], 1024.0 * 1024.0),
+        _ => (t, 1.0),
+    };
+    let n: f64 = num.trim().parse().map_err(|_| anyhow::anyhow!("{s:?} is not an amount like 5G or 500M"))?;
+    if n.is_nan() || n <= 0.0 {
+        bail!("{s:?} is not an amount like 5G or 500M");
+    }
+    Ok((n * mult).ceil() as u64)
+}
+
+fn human_bytes(b: u64) -> String {
+    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
+}
+
+/// `1,3,5-9` (counted from 1) → the places `[0, 2, 4, 5, 6, 7, 8]`.
+fn parse_numbers(s: &str) -> Result<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (usize, usize) = (a.trim().parse().map_err(|_| anyhow::anyhow!("{part:?} is not a number or a range"))?, b.trim().parse().map_err(|_| anyhow::anyhow!("{part:?} is not a number or a range"))?);
+        if a == 0 || b < a || b - a > 100_000 {
+            bail!("{part:?} is not a range of file numbers (they start at 1)");
+        }
+        out.extend((a..=b).map(|n| n - 1));
+    }
+    Ok(out)
+}
+
+/// `reidm feed add|set` options.
+struct FeedEdit {
+    name: Option<String>,
+    include: Option<String>,
+    exclude: Option<String>,
+    every: Option<u32>,
+    queue: Option<String>,
+    dir: Option<std::path::PathBuf>,
+    take_existing: bool,
+    off: bool,
+    on: bool,
+}
+
+/// The feeds as the settings keep them.
+async fn feed_defs() -> Result<Vec<reidm_core::feeds::FeedDef>> {
+    let settings: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    Ok(serde_json::from_value(settings["feeds"].clone()).unwrap_or_default())
+}
+
+/// A feed named by its number or its name (any case): its place in `feeds`.
+fn feed_index(feeds: &[reidm_core::feeds::FeedDef], f: &str) -> Result<usize> {
+    feeds.iter().position(|d| d.id.to_string() == f || d.name.eq_ignore_ascii_case(f.trim())).ok_or_else(|| anyhow::anyhow!("there is no feed {f:?} (see `reidm feed list`)"))
+}
+
+fn ago(t: u64) -> String {
+    let s = unix_now().saturating_sub(t);
+    match s {
+        0..60 => format!("{s}s ago"),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+async fn feed_command(action: &str, args: &[String], edit: FeedEdit) -> Result<()> {
+    let first = args.first().map(String::as_str);
+    match action {
+        "list" | "ls" => {
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/feeds").await?)?;
+            let list = v.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("no feeds: add one with `reidm feed add URL`");
+            }
+            for f in list {
+                let when = f["checked"].as_u64().map_or("never checked".to_string(), |t| format!("checked {}", ago(t)));
+                let state = if f["enabled"].as_bool() == Some(false) { " (off)" } else { "" };
+                println!("{:>3}  {}{state}  {}  every {} min, {when}", f["id"], f["name"].as_str().unwrap_or(""), f["url"].as_str().unwrap_or(""), f["every_mins"]);
+                if let Some(e) = f["error"].as_str() {
+                    println!("       last check failed: {e}");
+                }
+                for t in f["taken"].as_array().into_iter().flatten().take(3) {
+                    println!("       took {}{}", t["title"].as_str().unwrap_or(""), t["error"].as_str().map(|e| format!(" — {e}")).unwrap_or_default());
+                }
+            }
+        }
+        "check" => {
+            let target = match first {
+                None => "all".to_string(),
+                Some(f) => {
+                    let feeds = feed_defs().await?;
+                    feeds[feed_index(&feeds, f)?].id.to_string()
+                }
+            };
+            let v = api_post(&format!("/api/feeds/{target}/check"), serde_json::json!({})).await?;
+            let rows = if v.is_array() { v.as_array().cloned().unwrap_or_default() } else { vec![v] };
+            for r in rows {
+                match r["error"].as_str() {
+                    Some(e) => println!("feed {}: {e}", r["id"]),
+                    None if r["first"].as_bool() == Some(true) && r["added"].as_u64() == Some(0) => println!("feed {}: first check, {} entries remembered; new ones from now on", r["id"], r["entries"]),
+                    None => println!("feed {}: {} new, {} added", r["id"], r["new"], r["added"]),
+                }
+            }
+        }
+        "preview" => {
+            let Some(url) = first else { bail!("`reidm feed preview URL [--include WORDS] [--exclude WORDS]`") };
+            let v = api_post("/api/feeds/preview", serde_json::json!({ "url": url, "include": edit.include.unwrap_or_default(), "exclude": edit.exclude.unwrap_or_default() })).await?;
+            println!("{}", v["title"].as_str().unwrap_or(url));
+            for e in v["entries"].as_array().into_iter().flatten() {
+                println!("  {} {}", if e["matches"].as_bool() == Some(true) { "✔" } else { "·" }, e["title"].as_str().unwrap_or(""));
+            }
+        }
+        "add" | "set" | "remove" | "delete" => {
+            let mut feeds = feed_defs().await?;
+            let Some(target) = first else { bail!("`reidm feed {action} {}`", if action == "add" { "URL" } else { "FEED" }) };
+            let idx = if action == "add" {
+                let url = target.trim().to_string();
+                // Its own title, when no name is given.
+                let title = match &edit.name {
+                    Some(_) => None,
+                    None => api_post("/api/feeds/preview", serde_json::json!({ "url": url })).await.ok().and_then(|v| v["title"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty()),
+                };
+                let id = feeds.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+                let name = edit.name.clone().or(title).unwrap_or_else(|| format!("Feed {id}"));
+                feeds.push(reidm_core::feeds::FeedDef { id, name: name.chars().take(80).collect(), url, enabled: true, every_mins: 30, include: String::new(), exclude: String::new(), queue: Some(reidm_core::DEFAULT_QUEUE), dir: None, take_existing: edit.take_existing });
+                feeds.len() - 1
+            } else {
+                feed_index(&feeds, target)?
+            };
+            if action == "remove" || action == "delete" {
+                let gone = feeds.remove(idx);
+                api_post_empty("/api/settings", serde_json::json!({ "feeds": feeds })).await?;
+                println!("removed {}; what it added stays in the list", gone.name);
+                return Ok(());
+            }
+            let queue = match edit.queue.as_deref() {
+                None => None,
+                Some(q) if q.eq_ignore_ascii_case("now") => Some(None),
+                Some(q) => Some(queue_number(Some(q)).await?),
+            };
+            let f = &mut feeds[idx];
+            if let (Some(n), true) = (&edit.name, action == "set") {
+                f.name = n.clone();
+            }
+            if let Some(v) = edit.include {
+                f.include = v;
+            }
+            if let Some(v) = edit.exclude {
+                f.exclude = v;
+            }
+            if let Some(v) = edit.every {
+                f.every_mins = v;
+            }
+            if let Some(q) = queue {
+                f.queue = q;
+            }
+            if let Some(d) = edit.dir {
+                f.dir = Some(if d.is_absolute() { d } else { std::env::current_dir()?.join(d) });
+            }
+            if edit.off {
+                f.enabled = false;
+            }
+            if edit.on {
+                f.enabled = true;
+            }
+            let (id, shown) = (f.id, f.name.clone());
+            let into = match f.queue {
+                None => "start at once".to_string(),
+                Some(1) => "go into Download Later".to_string(),
+                Some(q) => format!("go into queue {q}"),
+            };
+            api_post_empty("/api/settings", serde_json::json!({ "feeds": feeds })).await?;
+            println!("{} {shown} (feed {id}); new entries {into}", if action == "add" { "added" } else { "changed" });
+            if action == "add" {
+                let r = api_post(&format!("/api/feeds/{id}/check"), serde_json::json!({})).await;
+                match r {
+                    Ok(v) if v["added"].as_u64().unwrap_or(0) > 0 => println!("{} taken now", v["added"]),
+                    Ok(v) => println!("{} entries there now; new ones are taken from the next check on", v["entries"]),
+                    Err(e) => println!("the first check failed: {e:#}"),
+                }
+            }
+        }
+        other => bail!("unknown `reidm feed {other}`: use list, add, set, remove, check or preview"),
+    }
+    Ok(())
+}
+
+/// `reidm queue new|set` options.
+struct QueueEdit {
+    start: Option<String>,
+    stop: Option<String>,
+    days: Option<String>,
+    limit: Option<u64>,
+    at_once: Option<usize>,
+}
+
+/// `mon,tue` / `weekdays` / `weekend` / `all` → Monday = 0 … Sunday = 6.
+fn parse_days(s: &str) -> Result<Vec<u8>> {
+    const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "all" | "every" | "daily" => return Ok(Vec::new()),
+        "weekdays" => return Ok(vec![0, 1, 2, 3, 4]),
+        "weekend" | "weekends" => return Ok(vec![5, 6]),
+        _ => {}
+    }
+    let mut out = Vec::new();
+    for d in s.split(',') {
+        let d = d.trim().to_ascii_lowercase();
+        // `mon`, `Monday`, `tues`: the first three letters name the day.
+        let Some(i) = NAMES.iter().position(|n| d.starts_with(n)) else { bail!("{d:?} is not a day (use mon,tue,… or weekdays, weekend, all)") };
+        if !out.contains(&(i as u8)) {
+            out.push(i as u8);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The queues as the service lists them.
+async fn queue_rows() -> Result<Vec<serde_json::Value>> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/queues").await?)?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+/// A queue named by its number or its name (any case), as its number.
+async fn queue_number(q: Option<&str>) -> Result<Option<u32>> {
+    let Some(q) = q.map(str::trim).filter(|q| !q.is_empty()) else { return Ok(None) };
+    let rows = queue_rows().await?;
+    let found = rows.iter().find(|r| r["id"].as_u64().map(|n| n.to_string()).as_deref() == Some(q) || r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(q)));
+    match found.and_then(|r| r["id"].as_u64()) {
+        Some(n) => Ok(Some(n as u32)),
+        None => bail!("there is no queue {q:?} (see `reidm queue list`)"),
+    }
+}
+
+fn describe_schedule(s: &serde_json::Value) -> String {
+    if !s["enabled"].as_bool().unwrap_or(false) {
+        return "no schedule".into();
+    }
+    let mut parts = Vec::new();
+    if let Some(t) = s["start"].as_str() {
+        parts.push(format!("starts {t}"));
+    }
+    if let Some(t) = s["stop"].as_str() {
+        parts.push(format!("stops {t}"));
+    }
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let days: Vec<&str> = s["days"].as_array().into_iter().flatten().filter_map(|d| d.as_u64()).filter_map(|d| NAMES.get(d as usize).copied()).collect();
+    if !days.is_empty() {
+        parts.push(days.join(","));
+    }
+    parts.join(", ")
+}
+
+async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result<()> {
+    let first = args.first().map(String::as_str);
+    match action {
+        "list" | "ls" => {
+            for r in queue_rows().await? {
+                let limit = r["speed_limit"].as_u64().unwrap_or(0);
+                let at_once = r["max_concurrent"].as_u64().unwrap_or(0);
+                let mut extra = Vec::new();
+                if limit > 0 {
+                    extra.push(format!("{} KiB/s", limit / 1024));
+                }
+                if at_once > 0 {
+                    extra.push(format!("{at_once} at once"));
+                }
+                let extra = if extra.is_empty() { String::new() } else { format!("; {}", extra.join(", ")) };
+                println!("{:>3}  {}  ({} download(s), {} running) — {}{extra}", r["id"], r["name"].as_str().unwrap_or(""), r["downloads"], r["running"], describe_schedule(&r["schedule"]));
+            }
+        }
+        "start" | "stop" => {
+            let n = match queue_number(first).await? {
+                // Download Later through its own endpoint, as before named queues.
+                None | Some(1) => api_post(&format!("/api/queue/{action}"), serde_json::json!({})).await?,
+                Some(q) => api_post(&format!("/api/queues/{q}/{action}"), serde_json::json!({})).await?,
+            };
+            println!("{} download(s) {}", n["count"].as_u64().unwrap_or(0), if action == "start" { "started" } else { "stopped" });
+        }
+        "new" | "set" | "delete" | "remove" => {
+            let settings: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let mut queues: Vec<reidm_core::QueueDef> = serde_json::from_value(settings["queues"].clone()).unwrap_or_default();
+            let Some(name) = first else { bail!("which queue? `reidm queue {action} NAME`") };
+            if args.len() > 1 {
+                bail!("put a name with spaces in quotes: `reidm queue {action} \"Night downloads\"`");
+            }
+            let idx = if action == "new" {
+                let id = queues.iter().map(|q| q.id).max().unwrap_or(reidm_core::DEFAULT_QUEUE) + 1;
+                queues.push(reidm_core::QueueDef { id, name: name.trim().to_string(), schedule: Default::default(), speed_limit: 0, max_concurrent: 0 });
+                queues.len() - 1
+            } else {
+                match queue_number(Some(name)).await? {
+                    Some(1) => bail!("Download Later is always there: its schedule is in Options › Scheduler"),
+                    Some(q) => queues.iter().position(|d| d.id == q).ok_or_else(|| anyhow::anyhow!("there is no queue {name:?}"))?,
+                    None => bail!("there is no queue {name:?}"),
+                }
+            };
+            if action == "delete" || action == "remove" {
+                let gone = queues.remove(idx);
+                api_post_empty("/api/settings", serde_json::json!({ "queues": queues })).await?;
+                println!("deleted {}; its downloads are in Download Later now", gone.name);
+                return Ok(());
+            }
+            let q = &mut queues[idx];
+            let time = |t: Option<String>, was: Option<String>| -> Result<Option<String>> {
+                match t.as_deref().map(str::trim) {
+                    None => Ok(was),
+                    Some("off" | "none" | "") => Ok(None),
+                    Some(t) => reidm_core::schedule::parse_hhmm(t).map(|_| Some(t.to_string())).ok_or_else(|| anyhow::anyhow!("{t:?} is not a time of day (use HH:MM)")),
+                }
+            };
+            let timed = edit.start.is_some() || edit.stop.is_some() || edit.days.is_some();
+            q.schedule.start = time(edit.start, q.schedule.start.take())?;
+            q.schedule.stop = time(edit.stop, q.schedule.stop.take())?;
+            if let Some(d) = edit.days {
+                q.schedule.days = parse_days(&d)?;
+            }
+            if timed {
+                q.schedule.enabled = q.schedule.start.is_some() || q.schedule.stop.is_some();
+            }
+            if let Some(l) = edit.limit {
+                q.speed_limit = l * 1024;
+            }
+            if let Some(n) = edit.at_once {
+                q.max_concurrent = n;
+            }
+            let shown = format!("{} (queue {})", q.name, q.id);
+            api_post_empty("/api/settings", serde_json::json!({ "queues": queues })).await?;
+            println!("{} {shown}", if action == "new" { "made" } else { "changed" });
+        }
+        "move" => {
+            let (Some(id), Some(q)) = (first, args.get(1)) else { bail!("`reidm queue move DOWNLOAD QUEUE` (QUEUE `none` for no queue)") };
+            let id: u64 = id.parse().map_err(|_| anyhow::anyhow!("{id:?} is not a download number"))?;
+            let queue = if q.eq_ignore_ascii_case("none") { None } else { queue_number(Some(q)).await? };
+            api_post_empty(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": queue })).await?;
+            match queue {
+                Some(_) => println!("download #{id} is in {q} now"),
+                None => println!("download #{id} is in no queue now"),
+            }
+        }
+        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete or move"),
+    }
+    Ok(())
+}
+
 /// GET from the daemon and return the body.
 async fn api_get(path: &str) -> Result<String> {
     api_call(reqwest::Method::GET, path, None, Duration::from_secs(30)).await
@@ -329,18 +957,18 @@ fn report_batch(v: &serde_json::Value) {
     for r in v["results"].as_array().into_iter().flatten() {
         if let Some(err) = r["error"].as_str() {
             failed += 1;
-            eprintln!("  failed:  {}  ({err})", r["url"].as_str().unwrap_or(""));
+            eprintln!("  failed:  {}  ({err})", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             continue;
         }
         match r["outcome"].as_str().unwrap_or("") {
             "new" => added += 1,
             "already_complete" => {
                 complete += 1;
-                println!("  already have: {}", r["url"].as_str().unwrap_or(""));
+                println!("  already have: {}", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             }
             _ => {
                 existing += 1;
-                println!("  resuming:     {}", r["url"].as_str().unwrap_or(""));
+                println!("  resuming:     {}", r["url"].as_str().or(r["name"].as_str()).unwrap_or(""));
             }
         }
     }
@@ -452,11 +1080,19 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     // and the native host the extension uses to start reIDM. Both are idempotent and only
     // write what changed, so doing it at every start is what keeps them right after an
     // update or a move.
-    std::thread::spawn(|| {
+    let other_extensions = mgr.settings().other_extensions;
+    // A portable copy leaves nothing behind on the computer it runs on: no browser helpers
+    // registered (`reidm install-host` still does it when asked).
+    let portable = reidm_core::portable_dir().is_some();
+    std::thread::spawn(move || {
         match install::stage_extension() {
             Ok((dir, true)) => tracing::info!("browser extension updated in {}", dir.display()),
             Ok(_) => {}
             Err(e) => tracing::debug!("browser extension not staged: {e:#}"),
+        }
+        if portable {
+            tracing::info!("portable copy: browser helpers are not registered");
+            return;
         }
         match install::ensure_reidm_host() {
             Ok(changes) => {
@@ -466,11 +1102,20 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
             }
             Err(e) => tracing::debug!("native host not registered: {e:#}"),
         }
+        install::log_changes(install::ensure_other_hosts(other_extensions));
     });
 
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let stop = std::sync::Arc::new(stop);
     let app = web::App::new(mgr.clone(), ui_port, stop.clone());
+    // A server or container is set up from its environment: remote control on, its port and
+    // password (kept only as a hash), as Options would.
+    apply_remote_env(&mgr);
+    // aria2 RPC, Click'n'Load and remote control, when the settings have them on.
+    {
+        let listeners = app.listeners();
+        tokio::spawn(async move { listeners.apply().await });
+    }
     // Keep the computer awake while downloads run, and do the when-done action; *exit* stops
     // the service the way the window's Quit does, after telling the window.
     let exit_app = app.clone();
@@ -498,6 +1143,39 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// `REIDM_REMOTE=on|off`, `REIDM_REMOTE_PORT`, `REIDM_REMOTE_PASSWORD`: remote control for a
+/// machine without a window (a server, a container), set at each start.
+fn apply_remote_env(mgr: &reidm_core::Manager) {
+    let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let mut patch = reidm_core::SettingsPatch::default();
+    match var("REIDM_REMOTE").as_deref() {
+        Some("on" | "1" | "true" | "yes") => patch.remote_access = Some(true),
+        Some("off" | "0" | "false" | "no") => patch.remote_access = Some(false),
+        Some(other) => tracing::warn!("REIDM_REMOTE={other:?}: use on or off"),
+        None => {}
+    }
+    if let Some(p) = var("REIDM_REMOTE_PORT") {
+        match p.parse::<u16>() {
+            Ok(p) => patch.remote_port = Some(p),
+            Err(_) => tracing::warn!("REIDM_REMOTE_PORT={p:?} is not a port"),
+        }
+    }
+    if let Some(pw) = var("REIDM_REMOTE_PASSWORD") {
+        // Only when it changed: hashing it afresh at every start would sign every device out.
+        let current = mgr.settings().remote_password_hash;
+        if current.is_empty() || !remote::check_password(&current, &pw) {
+            if pw.chars().count() < 8 {
+                tracing::warn!("REIDM_REMOTE_PASSWORD is shorter than 8 characters; not used");
+            } else {
+                patch.remote_password_hash = Some(remote::hash_password(&pw));
+            }
+        }
+    }
+    if let Err(e) = mgr.update_settings(patch) {
+        tracing::warn!("remote control from the environment: {e:#}");
+    }
+}
+
 /// Stderr always. The daemon also keeps a small log beside its data, where a hang or a failed
 /// download can be looked at afterwards — started from the window or a login item, it has no
 /// terminal to print to.
@@ -506,7 +1184,8 @@ fn init_logging(daemon: bool) {
     use tracing_subscriber::util::SubscriberInitExt;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "reidm=info,reidm_core=info,librqbit=warn,librqbit_dht=warn,librqbit_tracker_comms=warn".into());
     if !daemon {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+        // Never stdout: it is the command's own output, and for `reidm mcp` the protocol itself.
+        tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
         return;
     }
     let path = default_data_dir().join("reidm.log");
@@ -559,10 +1238,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, video: None, checksum: Some(sum) } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum) } => {
+            let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
             let sum = reidm_core::Checksum::parse(&sum)?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "checksum": sum });
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -581,7 +1261,8 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, video: Some(format), checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None } => {
+            let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
@@ -591,7 +1272,7 @@ async fn main() -> Result<()> {
             let mut results = Vec::new();
             for url in urls {
                 // Without --output, yt-dlp names the file after the video's title.
-                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "media": { "format": format } });
+                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": { "format": format } });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": url, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
@@ -599,7 +1280,8 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, video: None, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: None } => {
+            let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
@@ -609,7 +1291,7 @@ async fn main() -> Result<()> {
             for f in files {
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&f).with_context(|| format!("cannot read {f}"))?);
-                let body = serde_json::json!({ "url": "", "later": later, "torrent": { "data": data } });
+                let body = serde_json::json!({ "url": "", "later": later || queue.is_some(), "torrent": { "data": data } });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": f, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": f, "error": format!("{e:#}") }),
@@ -621,7 +1303,7 @@ async fn main() -> Result<()> {
             }
             // `referer` applies to the whole batch; `output` (a file name) is only meaningful
             // for one URL.
-            let mut body = serde_json::json!({ "urls": urls, "later": later });
+            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue });
             if let Some(r) = referer {
                 body["referer"] = serde_json::Value::String(r);
             }
@@ -717,13 +1399,241 @@ async fn main() -> Result<()> {
             api_post_empty("/api/settings", body).await?;
             println!("ok");
         }
-        Cmd::Queue { action } => {
-            if action != "start" && action != "stop" {
-                bail!("use `reidm queue start` or `reidm queue stop`");
+        Cmd::Mcp => mcp::run().await?,
+        Cmd::Remote { action, port } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": false })).await?,
+                Some("password") => {
+                    // Never an argument: other users can read a command line.
+                    let pw = match std::env::var("REIDM_REMOTE_PASSWORD").ok().filter(|p| !p.is_empty()) {
+                        Some(p) => p,
+                        None => {
+                            eprint!("New password (at least 8 characters): ");
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line)?;
+                            line.trim_end_matches(['\r', '\n']).to_string()
+                        }
+                    };
+                    api_post_empty("/api/settings", serde_json::json!({ "remote_password": pw })).await?;
+                    println!("password set; devices signed in before must sign in again");
+                }
+                Some(other) => bail!("use `reidm remote`, `reidm remote on [--port N]`, `reidm remote off` or `reidm remote password`, not {other:?}"),
             }
-            let v = api_post(&format!("/api/queue/{action}"), serde_json::json!({})).await?;
-            println!("{} download(s) {}", v["count"].as_u64().unwrap_or(0), if action == "start" { "started" } else { "stopped" });
+            let s: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let r = &st["listeners"]["remote"];
+            if s["remote_access"] != true {
+                println!("remote control: off (`reidm remote password`, then `reidm remote on`)");
+            } else if let Some(e) = r["error"].as_str() {
+                println!("remote control: on, but not answering: {e}");
+            } else {
+                println!("remote control: on; open on a phone or computer on this network:");
+                for a in r["addresses"].as_array().into_iter().flatten() {
+                    println!("  {}", a.as_str().unwrap_or(""));
+                }
+            }
         }
+        Cmd::Model { model, include, folder, lm_studio, endpoint, list, later } => {
+            // A gated model's token comes from the environment, never the command line, where
+            // other users can read it.
+            let token = std::env::var("HF_TOKEN").ok().or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok());
+            let endpoint = endpoint.or_else(|| std::env::var("HF_ENDPOINT").ok());
+            let body = serde_json::json!({ "model": model, "include": include, "folder": folder, "lm_studio": lm_studio, "endpoint": endpoint, "token": token, "later": later, "list": list });
+            let v = api_post("/api/models/huggingface", body).await?;
+            if list {
+                println!("{} ({})", v["model"].as_str().unwrap_or(""), v["revision"].as_str().unwrap_or(""));
+                for f in v["files"].as_array().into_iter().flatten() {
+                    println!("  {} {:>10}  {}", if f["picked"] == true { "*" } else { " " }, human(f["size"].as_u64().unwrap_or(0)), f["path"].as_str().unwrap_or(""));
+                }
+                println!("(* = what `reidm model {model}` downloads; --include picks others)");
+            } else {
+                report_batch(&v);
+            }
+        }
+        Cmd::Extract { id } => {
+            api_post_empty(&format!("/api/downloads/{id}/extract"), serde_json::json!({})).await?;
+            // It runs in the service; wait for it here, as a command is expected to.
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let d: serde_json::Value = serde_json::from_str(&api_get(&format!("/api/downloads/{id}")).await?)?;
+                match d["extracted"]["state"].as_str() {
+                    Some("done") => {
+                        println!("extracted {} file(s) into {}", d["extracted"]["files"], d["extracted"]["folder"].as_str().unwrap_or_default());
+                        break;
+                    }
+                    Some("failed") => bail!("{}", d["extracted"]["error"].as_str().unwrap_or("extraction failed")),
+                    _ => {}
+                }
+            }
+        }
+        Cmd::Hosts { action, host } => match (action.as_deref(), host) {
+            (None, _) => {
+                let v: serde_json::Value = serde_json::from_str(&api_get("/api/hosts").await?)?;
+                let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+                if hosts.is_empty() {
+                    println!("no server has refused extra connections lately");
+                }
+                for h in hosts {
+                    let days = unix_now().saturating_sub(h["learnt"].as_u64().unwrap_or(0)) / 86_400;
+                    println!("{:40} {} connection(s), learnt {} day(s) ago", h["host"].as_str().unwrap_or(""), h["connections"], days);
+                }
+            }
+            (Some("forget"), Some(h)) => {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::DELETE, &format!("/api/hosts?host={}", url::form_urlencoded::byte_serialize(h.as_bytes()).collect::<String>()), None, Duration::from_secs(30)).await?)?;
+                println!("forgot {} limit(s)", v["forgotten"]);
+            }
+            (Some("forget-all"), _) => {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::DELETE, "/api/hosts", None, Duration::from_secs(30)).await?)?;
+                println!("forgot {} limit(s)", v["forgotten"]);
+            }
+            _ => bail!("use `reidm hosts`, `reidm hosts forget <host>` or `reidm hosts forget-all`"),
+        },
+        Cmd::Aria2 { action, port } => {
+            let body = match action.as_deref() {
+                None => serde_json::Value::Null,
+                Some("on") => serde_json::json!({ "aria2_rpc": true, "aria2_port": port }),
+                Some("off") => serde_json::json!({ "aria2_rpc": false }),
+                Some("new-secret") => serde_json::json!({ "aria2_secret": web::random_hex(32) }),
+                Some(other) => bail!("use `reidm aria2`, `reidm aria2 on [--port N]`, `reidm aria2 off` or `reidm aria2 new-secret`, not {other:?}"),
+            };
+            if !body.is_null() {
+                let body = serde_json::Value::Object(body.as_object().unwrap().iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect());
+                api_post_empty("/api/settings", body).await?;
+            }
+            let s: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let a = &st["listeners"]["aria2"];
+            if s["aria2_rpc"] != true {
+                println!("aria2 RPC: off (`reidm aria2 on` to turn it on)");
+            } else if let Some(e) = a["error"].as_str() {
+                println!("aria2 RPC: on, but not answering: {e}");
+            } else {
+                println!("aria2 RPC: {}", a["address"].as_str().unwrap_or_default());
+                println!("secret:    {}", s["aria2_secret"].as_str().unwrap_or_default());
+                println!("web pages: {}", if s["aria2_web_pages"] == true { "allowed" } else { "refused (programs and browser add-ons only)" });
+            }
+        }
+        Cmd::ClickNLoad { action } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "click_n_load": true })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "click_n_load": false })).await?,
+                Some(other) => bail!("use `reidm click-n-load on` or `reidm click-n-load off`, not {other:?}"),
+            }
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            let c = &st["listeners"]["click_n_load"];
+            match (c["on"].as_bool(), c["error"].as_str()) {
+                (_, Some(e)) => println!("Click'n'Load: on, but not answering: {e}"),
+                (Some(true), _) => println!("Click'n'Load: on, port {}; links wait in the window's Links from the browser", cnl::port()),
+                _ => println!("Click'n'Load: off"),
+            }
+        }
+        Cmd::Stats { clear } => {
+            if clear {
+                api_call(reqwest::Method::DELETE, "/api/stats", None, Duration::from_secs(30)).await?;
+                println!("statistics cleared");
+                return Ok(());
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/stats").await?)?;
+            let day = |d: &serde_json::Value| format!("{:>10}  {:>5} file(s){}", human_bytes(d["bytes"].as_u64().unwrap_or(0)), d["files"], if d["failed"].as_u64().unwrap_or(0) > 0 { format!(", {} failed", d["failed"]) } else { String::new() });
+            println!("today       {}", day(&v["today"]));
+            println!("this month  {}", day(&v["month"]));
+            println!("in all      {}", day(&v["total"]));
+            println!();
+            for d in v["days"].as_array().into_iter().flatten().rev().take(14).collect::<Vec<_>>().into_iter().rev() {
+                println!("{}  {}", d["date"].as_str().unwrap_or(""), day(d));
+            }
+            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            if !hosts.is_empty() {
+                println!();
+                for h in hosts {
+                    println!("{:>10}  {}", human_bytes(h["bytes"].as_u64().unwrap_or(0)), h["host"].as_str().unwrap_or(""));
+                }
+            }
+        }
+        Cmd::Cookies { mode, sites } => {
+            if let Some(m) = mode.as_deref() {
+                let m = m.to_ascii_lowercase();
+                if !matches!(m.as_str(), "all" | "none" | "only" | "except") {
+                    bail!("use all, none, only SITE… or except SITE…");
+                }
+                if matches!(m.as_str(), "only" | "except") && sites.is_empty() {
+                    bail!("which sites? `reidm cookies {m} example.com`");
+                }
+                api_post_empty("/api/settings", serde_json::json!({ "browser_cookies": { "mode": m, "sites": sites } })).await?;
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let c = &v["browser_cookies"];
+            let sites: Vec<&str> = c["sites"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect();
+            match c["mode"].as_str().unwrap_or("all") {
+                "none" => println!("the browser's cookies: never used"),
+                "only" => println!("the browser's cookies: only for {}", sites.join(", ")),
+                "except" => println!("the browser's cookies: for every site but {}", sites.join(", ")),
+                _ => println!("the browser's cookies: for every site"),
+            }
+        }
+        Cmd::Quota { amount, per } => {
+            if let Some(a) = amount.as_deref() {
+                let mib = if a.eq_ignore_ascii_case("off") || a == "0" { 0 } else { parse_mib(a)? };
+                let per = match per.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("day") => "day",
+                    Some("month") => "month",
+                    Some(p) => bail!("--per day or --per month, not {p:?}"),
+                };
+                api_post_empty("/api/settings", serde_json::json!({ "data_quota_mib": mib, "data_quota_per": per })).await?;
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            match v["data_quota_mib"].as_u64().unwrap_or(0) {
+                0 => println!("no data quota"),
+                q => println!("data quota: {} per {}; downloads wait once it is used up", human_bytes(q << 20), v["data_quota_per"].as_str().unwrap_or("day")),
+            }
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            if let Some(h) = st["hold"].as_str() {
+                println!("downloads are waiting: {h}");
+            }
+        }
+        Cmd::Metered { action } => {
+            match action.as_deref() {
+                None => {}
+                Some("on") => api_post_empty("/api/settings", serde_json::json!({ "pause_when_metered": true })).await?,
+                Some("off") => api_post_empty("/api/settings", serde_json::json!({ "pause_when_metered": false })).await?,
+                Some(o) => bail!("use on or off, not {o:?}"),
+            }
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            println!("hold downloads on a metered connection: {}", if v["pause_when_metered"].as_bool() == Some(true) { "on" } else { "off" });
+            let st: serde_json::Value = serde_json::from_str(&api_get("/api/status").await?)?;
+            if let Some(h) = st["hold"].as_str() {
+                println!("downloads are waiting: {h}");
+            }
+        }
+        Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
+        Cmd::Gallery { url, list, only, later, queue, dir } => {
+            let queue = queue_number(queue.as_deref()).await?;
+            let indices = only.as_deref().map(parse_numbers).transpose()?;
+            let dir = dir.map(|d| if d.is_absolute() { Ok(d) } else { std::env::current_dir().map(|c| c.join(d)) }).transpose()?;
+            if list {
+                eprintln!("asking gallery-dl (the first time, reIDM fetches it)…");
+                let text = api_call(reqwest::Method::POST, "/api/galleries", Some(serde_json::json!({ "url": url, "list": true })), Duration::from_secs(900)).await?;
+                let g: serde_json::Value = serde_json::from_str(&text)?;
+                println!("{} — {} file(s), into Images/{}", g["title"].as_str().unwrap_or(""), g["files"].as_array().map_or(0, Vec::len), g["folder"].as_str().unwrap_or(""));
+                for (i, f) in g["files"].as_array().into_iter().flatten().enumerate() {
+                    println!("{:>5}  {}{}", i + 1, f["name"].as_str().unwrap_or(""), if f["video"].as_bool() == Some(true) { "  (video)" } else { "" });
+                }
+            } else {
+                eprintln!("asking gallery-dl for the gallery's files…");
+                let body = serde_json::json!({ "url": url, "indices": indices, "later": later, "queue": queue, "dir": dir.map(|d| d.to_string_lossy().into_owned()) });
+                let text = api_call(reqwest::Method::POST, "/api/galleries", Some(body), Duration::from_secs(900)).await?;
+                let v: serde_json::Value = serde_json::from_str(&text)?;
+                println!("{} → Images/{}", v["title"].as_str().unwrap_or(""), v["folder"].as_str().unwrap_or(""));
+                report_batch(&v);
+            }
+        }
+        Cmd::Feed { action, args, name, include, exclude, every, queue, dir, take_existing, off, on } => {
+            feed_command(action.as_deref().unwrap_or("list"), &args, FeedEdit { name, include, exclude, every, queue, dir, take_existing, off, on }).await?
+        }
+        Cmd::Queue { action, args, start, stop, days, limit, at_once } => queue_command(action.as_deref().unwrap_or("list"), &args, QueueEdit { start, stop, days, limit, at_once }).await?,
         Cmd::Refresh { id, url } => {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");
@@ -846,7 +1756,8 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::InstallHost => install::install()?,
+        Cmd::InstallHost { dir: Some(d), firefox } => install::install_into(&d, firefox)?,
+        Cmd::InstallHost { dir: None, .. } => install::install()?,
         Cmd::UninstallHost => install::uninstall()?,
     }
     Ok(())

@@ -34,6 +34,7 @@ impl App {
         }
         self.tray_logic(ctx);
         self.when_done_logic(ctx);
+        self.browser_links_logic(ctx);
         self.clipboard_logic(ctx);
         self.handle_close(ctx);
 
@@ -180,6 +181,12 @@ impl App {
         self.noted_rev = self.snap.rev;
         let snap = self.snap.clone();
         let mut events = self.watch.update(snap.items.iter().map(|a| a.as_ref()));
+        // A sound: one for the batch, a failure's when any failed.
+        if events.iter().any(|e| matches!(e, notify::Event::Failed(_))) {
+            crate::sound::play(&self.prefs.sound_failed, true);
+        } else if !events.is_empty() {
+            crate::sound::play(&self.prefs.sound_done, false);
+        }
         self.completed.retain(|id| snap.index.contains_key(id));
         self.selected.retain(|id| snap.index.contains_key(id));
         if !self.prefs.notify_failures {

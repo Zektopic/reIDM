@@ -8,14 +8,21 @@
 mod about;
 mod add;
 mod banners;
+mod browser_links;
 mod commands;
 mod complete;
 mod confirm;
+mod debrid;
+mod feeds;
+mod galleries;
+mod look;
+mod stats;
 mod grabber;
 mod intake;
 mod integration;
 mod lifecycle;
 mod menu;
+mod models;
 mod options_dialog;
 mod props;
 mod refresh;
@@ -31,7 +38,7 @@ mod widgets;
 
 use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
-use crate::model::{eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Schedule, Status, View, CATEGORIES};
+use crate::model::{eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
 use crate::prefs::Prefs;
 use crate::theme::{self, Palette};
@@ -39,7 +46,8 @@ use crate::view::{SortKey, ViewModel};
 use crate::worker::{Reply, Worker};
 use egui::{Align, Layout, RichText, Vec2};
 use egui_extras::{Column, TableBuilder};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use crate::i18n::tr;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
@@ -91,7 +99,7 @@ pub struct App {
     sort: SortKey,
     desc: bool,
     prefs: Prefs,
-    applied_theme: Option<bool>,
+    applied_theme: Option<(bool, Option<[u8; 3]>)>,
     toast: Option<Toast>,
 
     // dialogs
@@ -156,6 +164,21 @@ pub struct App {
     playlist: crate::playlist::PlaylistWindow,
     torrent: crate::torrent::TorrentWindow,
     grab: GrabState,
+    /// *Links from the browser*: lists of links waiting to be picked from.
+    links: browser_links::BrowserLinks,
+    /// *Add AI model…*.
+    models: models::ModelsWindow,
+    feeds: feeds::FeedsWindow,
+    gallery: galleries::GalleryWindow,
+    debrid: debrid::DebridWindow,
+    stats: stats::StatsWindow,
+    show_columns: bool,
+    show_look: bool,
+    /// Each running download's speed, a sample a second, for its graph in Properties.
+    speed_hist: HashMap<u64, std::collections::VecDeque<f32>>,
+    speed_sampled: Option<std::time::Instant>,
+    /// The remote control password being typed in Help › Browser integration.
+    remote_password: String,
 }
 
 /// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
@@ -169,7 +192,10 @@ impl App {
         if force_dark {
             prefs.dark = true;
         }
-        theme::apply(&cc.egui_ctx, prefs.dark);
+        theme::apply(&cc.egui_ctx, prefs.dark, prefs.accent);
+        // The language chosen, else the system's; and a font with its characters when needed.
+        let lang = crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
+        crate::i18n::apply_fonts(&cc.egui_ctx, lang);
         let poller = Poller::start(Some(cc.egui_ctx.clone()));
         let cmd = {
             let (ctx, poke) = (cc.egui_ctx.clone(), poller.poke.clone());
@@ -234,6 +260,17 @@ impl App {
             playlist: Default::default(),
             torrent: Default::default(),
             grab: GrabState::default(),
+            links: Default::default(),
+            models: Default::default(),
+            feeds: Default::default(),
+            gallery: Default::default(),
+            debrid: Default::default(),
+            stats: Default::default(),
+            show_columns: false,
+            show_look: false,
+            speed_hist: HashMap::new(),
+            speed_sampled: None,
+            remote_password: String::new(),
         }
     }
 
@@ -425,18 +462,19 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.refresh_props();
-        if self.applied_theme != Some(self.prefs.dark) {
-            theme::apply(&ctx, self.prefs.dark);
+        if self.applied_theme != Some((self.prefs.dark, self.prefs.accent)) {
+            theme::apply(&ctx, self.prefs.dark, self.prefs.accent);
             if self.applied_theme.is_some() {
                 self.prefs.save();
             }
-            self.applied_theme = Some(self.prefs.dark);
+            self.applied_theme = Some((self.prefs.dark, self.prefs.accent));
         }
-        let p = theme::palette_for(self.prefs.dark);
+        let p = theme::palette_with(self.prefs.dark, self.prefs.accent);
+        self.sample_speeds();
         self.shortcuts(&ctx);
 
         // Panel order matters: outermost first, central panel last.
-        if !self.snap.service.warnings.is_empty() {
+        if !self.snap.service.warnings.is_empty() || self.snap.service.hold.is_some() {
             self.warnings_banner(ui, &p);
         }
         if self.update.as_ref().is_some_and(|u| !u.version.is_empty() && !u.dismissed) {
@@ -445,7 +483,9 @@ impl eframe::App for App {
         self.menu_bar(ui, &p);
         self.toolbar(ui, &p);
         self.status_bar(ui, &p);
-        self.sidebar(ui, &p);
+        if self.prefs.sidebar {
+            self.sidebar(ui, &p);
+        }
         self.table(ui, &p);
 
         self.add_dialog(&ctx, &p);
@@ -460,6 +500,15 @@ impl eframe::App for App {
         self.about_dialog(&ctx, &p);
         self.confirm_dialog(&ctx, &p);
         self.grabber_window(&ctx, &p);
+        self.browser_links_window(&ctx, &p);
+        self.models_window(&ctx, &p);
+        self.feeds_window(&ctx, &p);
+        self.gallery_window(&ctx, &p);
+        self.debrid_window(&ctx, &p);
+        self.stats_window(&ctx, &p);
+        self.columns_window(&ctx, &p);
+        self.look_window(&ctx, &p);
+        self.mini_window(&ctx, &p);
         self.props_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);

@@ -24,13 +24,13 @@ use tokio::io::AsyncBufReadExt;
 pub struct Media {
     /// A yt-dlp format selector, e.g. `137+bestaudio/bestvideo[height<=1080]+bestaudio`.
     pub format: String,
-    /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`); needs ffmpeg.
+    /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`, `flac`); needs ffmpeg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
 }
 
 /// The audio formats [`Media::audio`] may name.
-pub const AUDIO_FORMATS: [&str; 3] = ["mp3", "m4a", "opus"];
+pub const AUDIO_FORMATS: [&str; 4] = ["mp3", "m4a", "opus", "flac"];
 
 /// A video codec to prefer, for [`selector`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +103,7 @@ pub fn audio_selector(audio: &str) -> String {
     match audio {
         "m4a" => "bestaudio[ext=m4a]/bestaudio".into(),
         "opus" => "bestaudio[acodec=opus]/bestaudio".into(),
+        // FLAC is made from the best there is; nothing on the web serves it.
         _ => "bestaudio/best".into(),
     }
 }
@@ -256,6 +257,49 @@ impl Manager {
     }
 }
 
+/// What every video download gets besides its format, from the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VideoExtras {
+    /// Subtitle languages to save beside the video (`en`, `de`, `pt-BR`, `en.*`); none when empty.
+    pub subtitles: Vec<String>,
+    /// Also the site's automatic subtitles, when there are none in those languages.
+    pub auto_subtitles: bool,
+    /// Cut YouTube's sponsor segments out (SponsorBlock).
+    pub sponsorblock: bool,
+}
+
+impl VideoExtras {
+    pub fn from_settings(s: &Settings) -> VideoExtras {
+        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock }
+    }
+
+    /// yt-dlp's arguments for them. `cut`: SponsorBlock may cut (a YouTube video, with ffmpeg).
+    pub fn args(&self, cut: bool) -> Vec<String> {
+        let mut a = Vec::new();
+        if !self.subtitles.is_empty() {
+            a.extend(["--write-subs".to_string(), "--sub-langs".to_string(), self.subtitles.join(","), "--sub-format".to_string(), "srt/vtt/best".to_string()]);
+            if self.auto_subtitles {
+                a.push("--write-auto-subs".into());
+            }
+        }
+        if self.sponsorblock && cut {
+            a.extend(["--sponsorblock-remove".to_string(), "sponsor,selfpromo,interaction".to_string()]);
+        }
+        a
+    }
+}
+
+/// The languages in `s` ("en, de pt-BR"), each checked: letters, digits, `-`, `.`, `*`. Anything
+/// else is dropped, so nothing a user types can become another of yt-dlp's options.
+pub fn subtitle_languages(s: &str) -> Vec<String> {
+    s.split([',', ' ', ';'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.len() <= 20 && !l.starts_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || "-.*_".contains(c)))
+        .take(20)
+        .map(str::to_string)
+        .collect()
+}
+
 /// A selector reIDM will pass on: yt-dlp's selector syntax, nothing else. It is an argument of
 /// its own (never parsed by a shell), but there is no reason to accept anything wider.
 pub fn valid_format(s: &str) -> bool {
@@ -266,15 +310,15 @@ const YTDLP_REPO: &str = "https://github.com/yt-dlp/yt-dlp/releases";
 const DENO_REPO: &str = "https://github.com/denoland/deno/releases";
 const FFMPEG_REPO: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases";
 /// How often to look for a newer yt-dlp. YouTube breaks old versions; a day is soon enough.
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
+pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// After a failed look for a newer yt-dlp, how long to keep using the copy there is before
 /// asking again. Offline or behind a captive portal, asking at every video made each one wait
 /// for GitHub's timeouts first — minutes for a queue of them.
-const RECHECK_AFTER_FAILURE: Duration = Duration::from_secs(3600);
+pub(crate) const RECHECK_AFTER_FAILURE: Duration = Duration::from_secs(3600);
 /// After failing to fetch a tool reIDM does not have at all, how long before trying again.
 /// Short, because a video may not be had without it and the network may be back in a minute;
 /// long enough that a queue of videos doesn't each sit through the same failure.
-const REFETCH_AFTER_FAILURE: Duration = Duration::from_secs(120);
+pub(crate) const REFETCH_AFTER_FAILURE: Duration = Duration::from_secs(120);
 /// How long a tool server may take to answer, and then to send the next piece: a stalled
 /// connection must fail, not hold the video (and its Pause) behind it for ever.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
@@ -283,7 +327,7 @@ const STALL_AFTER: Duration = Duration::from_secs(30);
 /// checksum list: a misbehaving server must not be able to fill the disk or the memory.
 const MAX_TOOL: u64 = 512 << 20;
 const MAX_SUMS: usize = 1 << 20;
-const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
+pub(crate) const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
 
 /// The release asset that runs here, if yt-dlp publishes one.
 fn ytdlp_asset() -> Option<&'static str> {
@@ -298,13 +342,13 @@ fn ytdlp_asset() -> Option<&'static str> {
     }
 }
 
-fn tools_dir(data_dir: &Path) -> PathBuf {
+pub(crate) fn tools_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("tools")
 }
 
 /// A program on `PATH`, or in the places a Mac's package managers use, which an app started
 /// from Finder doesn't have on its `PATH`.
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{EXE}");
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if cfg!(target_os = "macos") {
@@ -325,20 +369,20 @@ static FFMPEG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static FAILED: std::sync::Mutex<BTreeMap<PathBuf, (Instant, String)>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// Why fetching `tool` failed, if it did within `within`.
-fn failed_recently(tool: &Path, within: Duration) -> Option<String> {
+pub(crate) fn failed_recently(tool: &Path, within: Duration) -> Option<String> {
     FAILED.lock().unwrap().get(tool).filter(|(at, _)| at.elapsed() < within).map(|(_, why)| why.clone())
 }
 
-fn note_failure(tool: &Path, e: &anyhow::Error) {
+pub(crate) fn note_failure(tool: &Path, e: &anyhow::Error) {
     FAILED.lock().unwrap().insert(tool.to_path_buf(), (Instant::now(), format!("{e:#}")));
 }
 
-fn clear_failure(tool: &Path) {
+pub(crate) fn clear_failure(tool: &Path) {
     FAILED.lock().unwrap().remove(tool);
 }
 
 /// Whether `path` was modified within `within`.
-fn modified_within(path: &Path, within: Duration) -> bool {
+pub(crate) fn modified_within(path: &Path, within: Duration) -> bool {
     std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < within))
 }
 
@@ -397,7 +441,7 @@ async fn fetch_small(http: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
 
 /// Download `url` into the file `dest`, a network read at a time, and return its SHA-256 — the
 /// hash is worked out as the bytes arrive, so a 100 MB archive never sits in memory.
-async fn fetch_to(http: &reqwest::Client, url: &str, dest: &Path) -> Result<String> {
+pub(crate) async fn fetch_to(http: &reqwest::Client, url: &str, dest: &Path) -> Result<String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     with_retries(|| async {
@@ -552,7 +596,7 @@ fn install_from(path: &Path, from: impl std::io::Read, len: u64) -> Result<()> {
 }
 
 /// Make the verified file `tmp` executable and move it to `path`.
-fn place_executable(tmp: &Path, path: &Path) -> Result<()> {
+pub(crate) fn place_executable(tmp: &Path, path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -820,7 +864,7 @@ fn parse_progress(line: &str) -> Option<Progress> {
 }
 
 /// The cookie header the browser sent, as the cookies file yt-dlp reads.
-fn cookie_file(cookie: &str, page: &url::Url) -> String {
+pub(crate) fn cookie_file(cookie: &str, page: &url::Url) -> String {
     let host = page.host_str().unwrap_or("");
     let mut out = String::from("# Netscape HTTP Cookie File\n");
     if host.is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -854,7 +898,7 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
 /// Stop yt-dlp and whatever it started (the standalone builds run as two processes, and
 /// ffmpeg may be running too), and wait for it to go. At once and by force: yt-dlp ignores a
 /// polite signal in the middle of a transfer, and it resumes from its `.part` files either way.
-async fn kill_tree(child: &mut tokio::process::Child) {
+pub(crate) async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         #[cfg(windows)]
         {
@@ -958,7 +1002,7 @@ impl Manager {
 }
 
 /// The cookies file for yt-dlp, readable by this user only from the moment it exists.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let _ = std::fs::remove_file(path);
     let mut o = std::fs::OpenOptions::new();
@@ -1006,7 +1050,11 @@ impl Manager {
             self.set_note(id, Some("getting Deno for yt-dlp (first time only)"));
         }
         let Some(js) = unless_stopped(&live.cancel, js_runtime(&self.http(), &data_dir)).await else { return Ok(false) };
-        let merging = media.format.contains('+') || media.audio.is_some();
+        // What applies to every video: subtitles beside it, and YouTube sponsor segments cut out
+        // (which ffmpeg does).
+        let extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
+        let merging = media.format.contains('+') || media.audio.is_some() || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1095,6 +1143,11 @@ impl Manager {
             }
             if let Some(ua) = &item.request.user_agent {
                 cmd.args(["--user-agent", ua]);
+            }
+            cmd.args(extras.args(youtube && ffmpeg.is_some()));
+            // The page a stream was found on: many sites refuse a stream's pieces without it.
+            if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
+                cmd.args(["--referer", r]);
             }
             // In the download's own folder when there is one, so it goes with it; written
             // private from the start, never readable by other users even for a moment.
