@@ -19,6 +19,15 @@
 
 * Updated three libraries with published security advisories: **zip** 9 (unpacking downloaded
   archives), **rustls** 0.23.49 (every encrypted connection) and **cookie** 0.18.4.
+* Hardening: video look-ups and downloads take only `http`/`https` addresses; the cookie file
+  handed to yt-dlp drops cookies with line breaks or NUL characters; a torrent's recorded file
+  paths that would lead outside its folder are ignored when its files are deleted or marked as
+  from the internet; the API token file is always created private, even over a stale temporary
+  file; the API and web view send `X-Content-Type-Options: nosniff`, and the web view
+  `Referrer-Policy: no-referrer`; `reidm` opens only web addresses in the browser, and the window signals
+  only numeric process IDs. A file name of dots and spaces becomes `download`.
+* `SECURITY.md`: how to report a vulnerability privately. The release workflow writes to the
+  repository only in its final publishing job.
 
 ## 0.23.0
 
