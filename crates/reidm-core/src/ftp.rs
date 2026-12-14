@@ -65,6 +65,26 @@ fn tls() -> Result<AsyncRustlsConnector> {
 }
 
 /// Connect, sign in, and switch to binary transfers.
+/// Whether the server takes `REST` (restarting a transfer part way): asked outright, since the
+/// library only sends it with the next transfer.
+async fn takes_rest(ftp: &mut AsyncRustlsFtpStream) -> bool {
+    ftp.custom_command("REST 0", &[suppaftp::Status::RequestFilePending]).await.is_ok()
+}
+
+/// A new session for the next range: the server may still be closing the one just left (and
+/// refuse with "too many connections" meanwhile), so a few tries over a few seconds.
+async fn reopen(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
+    let mut last = None;
+    for wait in [0u64, 200, 400, 800, 1600, 3200] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        match open(t, within).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.expect("tried at least once"))
+}
+
 async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
     let connect = async {
         let addr = tokio::net::lookup_host((t.host.as_str(), t.port)).await?.next().context("the server's name doesn't resolve")?;
@@ -136,14 +156,26 @@ impl Manager {
         if let Some(d) = part.parent() {
             tokio::fs::create_dir_all(d).await?;
         }
+        // Several connections, as for a web download: when the file is big enough, more than one
+        // is allowed (and the server hasn't been seen to refuse them), and the server resumes.
+        let allowed = crate::hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
+        let conns = allowed.map_or(opts.connections, |a| a.min(opts.connections)).max(1);
+        if let Some(sz) = size.filter(|s| *s >= MIN_SPLIT) {
+            let several = item.segments.len() > 1;
+            if (conns > 1 || several) && takes_rest(&mut ftp).await {
+                let ranges = ranges_for(&item.segments, sz, conns as u64);
+                return self.run_ftp_parallel(id, &live, &t, ftp, sz, conns, &part, ranges, &item.request.url).await;
+            }
+        }
         let mut file = tokio::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&part).await.map_err(|e| write_error(e, &part))?;
         // Continue only from bytes that are on disk.
         let on_disk = file.metadata().await?.len();
         let mut offset = if item.downloaded > 0 && on_disk >= item.downloaded { item.downloaded } else { 0 };
-        if offset > 0 && ftp.resume_transfer(offset as usize).await.is_err() {
+        if offset > 0 && !takes_rest(&mut ftp).await {
             tracing::info!("download {id}: the server can't resume; starting again from the beginning");
             offset = 0;
         }
+        let _ = ftp.resume_transfer(offset as usize).await;
         file.set_len(offset).await.map_err(|e| write_error(e, &part))?;
         file.seek(std::io::SeekFrom::Start(offset)).await?;
         live.progress.store(offset, Ordering::Relaxed);
@@ -227,6 +259,212 @@ impl Manager {
             if finished && slot.size.is_none() {
                 slot.size = Some(done);
             }
+        }
+    }
+}
+
+/// The ranges several connections fetch, from what a download has: ranges from an earlier run of
+/// several are kept; a single range has its unfinished part cut into `n` (what is done stays
+/// done, as the first range).
+pub(crate) fn ranges_for(segs: &[Segment], size: u64, n: u64) -> Vec<Segment> {
+    if segs.len() > 1 {
+        return segs.iter().map(|s| Segment { active: false, ..s.clone() }).collect();
+    }
+    let done = segs.first().map_or(0, |s| s.done.min(size));
+    let mut out = Vec::new();
+    if done > 0 {
+        let mut first = Segment::new(0, done - 1);
+        first.done = done;
+        first.finished = true;
+        out.push(first);
+    }
+    let rest = size - done;
+    if rest == 0 {
+        return out;
+    }
+    let chunk = rest.div_ceil(n.max(1));
+    let mut start = done;
+    while start < size {
+        let end = (start + chunk - 1).min(size - 1);
+        out.push(Segment::new(start, end));
+        start = end + 1;
+    }
+    out
+}
+
+/// The next range nobody is fetching, marked as being fetched.
+fn claim_range(segs: &Mutex<Vec<Segment>>) -> Option<(usize, u64, u64)> {
+    let mut s = segs.lock().unwrap();
+    let i = s.iter().position(|x| !x.active && !x.complete())?;
+    s[i].active = true;
+    Some((i, s[i].start + s[i].done, s[i].end))
+}
+
+impl Manager {
+    /// An FTP download over several connections, each with a session of its own, `REST` at its
+    /// range's start and reading only to its range's end. A connection the server refuses leaves
+    /// its ranges to the others (and the server's limit is learnt); a range whose connection
+    /// breaks goes back for another to take.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_ftp_parallel(&self, id: u64, live: &Live, t: &Target, first: AsyncRustlsFtpStream, size: u64, conns: usize, part: &Path, segs: Vec<Segment>, url: &str) -> Result<bool> {
+        let opts = self.settings();
+        let file = {
+            let p = part.to_path_buf();
+            tokio::task::spawn_blocking(move || -> std::io::Result<std::fs::File> {
+                let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
+                // Room for the whole file, keeping what is there.
+                if f.metadata()?.len() < size {
+                    f.set_len(size)?;
+                }
+                Ok(f)
+            })
+            .await
+            .map_err(|e| anyhow!("{e}"))?
+            .map_err(|e| write_error(e, part))?
+        };
+        let file = Arc::new(file);
+        let segs = Arc::new(Mutex::new(segs));
+        let sum = |s: &[Segment]| s.iter().map(|x| x.done).sum::<u64>();
+        live.progress.store(sum(&segs.lock().unwrap()), Ordering::Relaxed);
+
+        // Sessions: the one already open, and as many more as the server lets in.
+        let mut sessions = vec![first];
+        let extra = futures_util::future::join_all((1..conns).map(|_| open(t, opts.connect_timeout()))).await;
+        let mut refused = None;
+        for r in extra {
+            match r {
+                Ok(s) => sessions.push(s),
+                Err(e) => refused = Some(e),
+            }
+        }
+        if let Some(e) = refused {
+            tracing::info!("download {id}: the server let in {} of {conns} connections ({e:#})", sessions.len());
+            if let Some(h) = crate::hosts::host_of(url) {
+                self.0.hosts.learn(&h, sessions.len());
+            }
+        }
+        tracing::info!("download {id}: {} FTP connections", sessions.len());
+
+        let idle_limit = opts.idle_timeout();
+        let connect = opts.connect_timeout();
+        let worker = |first: AsyncRustlsFtpStream| {
+            let (segs, file, live) = (segs.clone(), file.clone(), live.clone());
+            async move {
+                let mut last_err: Option<anyhow::Error> = None;
+                let mut session = Some(first);
+                while let Some((i, from, end)) = claim_range(&segs) {
+                    // A session that cut a transfer short was closed; a new one does the next range.
+                    let mut ftp = match session.take() {
+                        Some(s) => s,
+                        None => match reopen(t, connect).await {
+                            Ok(s) => s,
+                            Err(e) => {
+                                segs.lock().unwrap()[i].active = false;
+                                return Err(e);
+                            }
+                        },
+                    };
+                    let r: Result<()> = async {
+                        ftp.resume_transfer(from as usize).await.map_err(|e| anyhow!("the server can't resume at {from}: {e}"))?;
+                        let mut stream = ftp.retr_as_stream(&t.path).await.map_err(|e| anyhow!("the server would not send {}: {e}", t.path))?;
+                        let mut buf = vec![0u8; 64 * 1024];
+                        let mut off = from;
+                        while off <= end {
+                            let n = tokio::select! {
+                                biased;
+                                _ = live.cancel.cancelled() => return Ok(()),
+                                r = tokio::time::timeout(idle_limit, stream.read(&mut buf)) => match r {
+                                    Err(_) => bail!("no data received for {}s", idle_limit.as_secs()),
+                                    Ok(Err(e)) => bail!("the transfer broke off: {e}"),
+                                    Ok(Ok(n)) => n,
+                                },
+                            };
+                            if n == 0 {
+                                bail!("the server stopped sending at {off} of {}", end + 1);
+                            }
+                            // Only this range: the server sends on to the end of the file.
+                            let take = (n as u64).min(end + 1 - off) as usize;
+                            live.limiter.take(take as u64, live.cancel.cancelled()).await;
+                            if let Some(q) = &live.queue_limiter {
+                                q.take(take as u64, live.cancel.cancelled()).await;
+                            }
+                            self.0.limiter.take(take as u64, live.cancel.cancelled()).await;
+                            crate::disk::write_at(&file, &buf[..take], off).map_err(|e| write_error(e, part))?;
+                            off += take as u64;
+                            let total = {
+                                let mut s = segs.lock().unwrap();
+                                s[i].done += take as u64;
+                                sum(&s)
+                            };
+                            live.progress.store(total, Ordering::Relaxed);
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    // Closed now, before another session is asked for: a server allowing only so
+                    // many counts this one until it goes.
+                    drop(ftp);
+                    let mut s = segs.lock().unwrap();
+                    s[i].active = false;
+                    if s[i].complete() {
+                        s[i].finished = true;
+                    }
+                    drop(s);
+                    if let Err(e) = r {
+                        tracing::debug!("download {id}: a connection gave up its range ({e:#})");
+                        last_err = Some(e);
+                        // This session is in no state to go on; the next range opens a new one.
+                        if live.cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                    if live.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                match last_err {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
+            }
+        };
+        let all = futures_util::future::join_all(sessions.into_iter().map(worker));
+        tokio::pin!(all);
+        let results = loop {
+            tokio::select! {
+                r = &mut all => break r,
+                _ = tokio::time::sleep(CHECKPOINT_EVERY) => {
+                    // Recorded only once it is on disk, as for every download.
+                    let f = file.clone();
+                    if tokio::task::spawn_blocking(move || f.sync_data()).await.map(|r| r.is_ok()).unwrap_or(false) {
+                        self.record_ftp_ranges(id, &segs.lock().unwrap(), false);
+                    }
+                }
+            }
+        };
+        let f = file.clone();
+        tokio::task::spawn_blocking(move || f.sync_data()).await.map_err(|e| anyhow!("{e}"))?.map_err(|e| write_error(e, part))?;
+        drop(file);
+        let segs = segs.lock().unwrap().clone();
+        let complete = segs.iter().all(Segment::complete);
+        self.record_ftp_ranges(id, &segs, complete);
+        if live.cancel.load(Ordering::SeqCst) && !complete {
+            return Ok(false);
+        }
+        if !complete {
+            let why = results.into_iter().rev().find_map(Result::err).unwrap_or_else(|| anyhow!("the connections ended with ranges left"));
+            return Err(why);
+        }
+        self.finalize(id, part, live).await?;
+        self.verify_checksum(id).await?;
+        Ok(true)
+    }
+
+    /// Record an FTP download's ranges, each with what of it is on disk.
+    fn record_ftp_ranges(&self, id: u64, segs: &[Segment], finished: bool) {
+        if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            slot.downloaded = segs.iter().map(|s| s.done).sum();
+            slot.segments = segs.iter().map(|s| Segment { active: false, finished: s.finished || (finished && s.complete()), ..s.clone() }).collect();
         }
     }
 }

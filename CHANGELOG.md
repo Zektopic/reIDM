@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.22.0
+
+### Added
+
+* **FTP over several connections.** An FTP or FTPS file of 1 MiB or more downloads over as many
+  connections as a web download (Options › Connections), each a session of its own fetching one
+  range (`REST` at its start); a range whose connection breaks is taken up again in the same run.
+  A server that lets in fewer sessions gets the rest of the ranges through those, and its limit is
+  remembered, as for web servers. A server without `REST` gets one plain connection.
+
+### Fixed
+
+* Resuming an FTP download from a server that can't restart a transfer part way failed instead of
+  starting again from the beginning: whether the server takes `REST` is now asked outright.
+
 ## 0.21.0
 
 ### Added

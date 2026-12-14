@@ -411,7 +411,7 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
 | `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
-| `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: one connection, `REST`, size and date checked on resume |
+| `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: several sessions, one range each (`REST`), or one connection for small files and servers without `REST`; size and date checked on resume |
 | `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest) |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
