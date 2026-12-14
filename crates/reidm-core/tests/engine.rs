@@ -678,9 +678,11 @@ async fn a_used_up_data_quota_holds_downloads_until_it_is_raised() {
     assert!(m.hold().is_none());
     assert_eq!(std::fs::read(dl.join("big.bin")).unwrap(), data);
     let st = m.statistics();
-    let today = st.days.values().last().copied().unwrap_or_default();
-    assert_eq!(today.files, 1);
-    assert!(today.bytes >= 3 << 20, "every byte counted: {}", today.bytes);
+    // All days together: a run that crosses midnight counts on both sides of it (it failed once
+    // on CI at 00:00).
+    let all = st.total();
+    assert_eq!(all.files, 1);
+    assert!(all.bytes >= 3 << 20, "every byte counted: {}", all.bytes);
     assert_eq!(st.top_hosts(1)[0].0, "127.0.0.1");
 }
 
