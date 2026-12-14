@@ -2847,6 +2847,12 @@ mod tests {
         let page = c.get(format!("{base}/")).send().await.unwrap().text().await.unwrap();
         assert!(page.contains("type=\"password\""), "signed out: the sign-in page");
         assert_eq!(c.get(format!("{base}/api/downloads")).send().await.unwrap().status(), 401);
+        // What a phone needs to put reIDM on its home screen, before signing in.
+        assert!(page.contains("rel=\"manifest\""), "the sign-in page links the manifest");
+        let m: serde_json::Value = c.get(format!("{base}/manifest.webmanifest")).send().await.unwrap().json().await.unwrap();
+        assert_eq!((m["display"].as_str(), m["start_url"].as_str(), m["icons"][0]["src"].as_str()), (Some("standalone"), Some("/"), Some("/icon.png")));
+        let icon = c.get(format!("{base}/icon.png")).send().await.unwrap().bytes().await.unwrap();
+        assert_eq!(&icon[1..4], b"PNG");
         let wrong = c.post(format!("{base}/login")).form(&[("password", "nope")]).send().await.unwrap();
         assert!(wrong.headers().get(header::SET_COOKIE).is_none());
         let ok = c.post(format!("{base}/login")).form(&[("password", "correct horse battery")]).send().await.unwrap();

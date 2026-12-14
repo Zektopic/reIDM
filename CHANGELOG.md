@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.24.0
+
+### Added
+
+* **reIDM on a phone's home screen.** The remote-control page has a web-app manifest and icon:
+  *Add to Home screen* on Android or iPhone gives reIDM its own icon, opening without the browser's
+  bars. (There is no separate phone app: the phone controls the reIDM on your computer or server.)
+* **Ready for the browser stores**: [docs/STORES.md](docs/STORES.md) has the listing text, every
+  permission's justification, the privacy answers, the steps for the Chrome Web Store, Edge and
+  Firefox Add-ons, and where to add the store's extension ID; [docs/PRIVACY.md](docs/PRIVACY.md) is
+  the privacy policy they ask for. Publishing needs the project's own developer accounts.
+* **Windows 7 and 8, experimental**: `.github/workflows/win7.yml` builds the service and command
+  line with Rust's `x86_64-win7-windows-msvc` target (the window doesn't build for it yet); see
+  BUILDING.md. Not tested on Windows 7, not in releases.
+
 ## 0.23.0
 
 ### Added
