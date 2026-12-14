@@ -9,6 +9,41 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — The window in 13 languages (0.23.0)
+
+**Context.** Prism's window comes in 13 languages, Mister's in 87; reIDM's only in English.
+
+**Decision.** **Mechanism:** a `tr("English")` lookup returning `&'static str` (so every egui call
+site stays as it was), `trf` for strings with `{placeholders}`, and JSON catalogs per language
+(English → translation) built into the program. English is the key, so an untranslated string shows
+in English, never as an id. A test scans the source for every `tr`/`trf` literal and fails when a
+catalog lacks one, keeps a stale one, empties one, breaks lines differently, drops a `…` (which
+promises a dialog) or loses a placeholder — the catalogs can't drift. **Scope:** what everyone sees
+— menus, toolbar, sidebar, columns, statuses, the right-click menu, the status bar, common buttons
+(115 strings); dialogs' long explanations stay English for now, said so in the guide. **Languages:**
+Prism's set less Arabic, plus Russian. Arabic and Persian are left out because egui neither shapes
+Arabic script nor lays out right-to-left text: offering them would show disconnected letters in
+the wrong order. **Fonts:** egui's own font covers Latin, Cyrillic and Vietnamese; for Japanese and
+Chinese the system's CJK font is added as a fallback (Noto Sans CJK, Yu Gothic, Microsoft YaHei,
+Hiragino, PingFang), and the window says so when none is found. **System language:** `LC_ALL`,
+`LC_MESSAGES`, `LANG`, `LANGUAGE`; Windows' `GetUserDefaultLocaleName`; macOS' `AppleLocale` for an
+app started from Finder. The translations were written for reIDM, not taken from Prism's (MIT, but
+its strings say other things).
+
+**Alternatives.** Fluent (`.ftl`) with plural rules: right for sentences with numbers, heavy for a
+menu bar; the few counts here read as "Всего: {n}" in each language. Machine ids as keys: an
+untranslated string would show an id. Bundling a CJK font: 15–20 MB for two languages.
+
+**Evidence.** The catalog test (12 catalogs × 115 strings); language names matched from system
+tags (`de_DE.UTF-8`, `zh-Hans-CN`, `pt_PT`, not `zh_TW` or `ar`). Under Xvfb (screenshots checked):
+German and Japanese windows, menus to status bar. German's longer labels ran the last tool under
+the search box: the box now takes only what the tools leave.
+
+**Follow-ups.** Dialog texts and Options' hints; Traditional Chinese; right-to-left languages once
+the toolkit can.
+
+---
+
 ## 2026-12-12 — FTP over several connections (0.22.0)
 
 **Context.** Mister Download Manager splits FTP downloads; reIDM's FTP (0.13) used one connection.

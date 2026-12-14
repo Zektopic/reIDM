@@ -11,18 +11,18 @@ impl App {
                     let c = &self.vm.counts;
                     let (active, done, failed, queued) = (c.running, c.done, c.failed, c.queued + c.named.values().sum::<usize>());
 
-                    let mut parts = vec![format!("{} total", c.total)];
+                    let mut parts = vec![crate::i18n::trf("{n} total", &[("n", &c.total.to_string())])];
                     if active > 0 {
-                        parts.push(format!("{active} downloading"));
+                        parts.push(crate::i18n::trf("{n} downloading", &[("n", &active.to_string())]));
                     }
                     if done > 0 {
-                        parts.push(format!("{done} complete"));
+                        parts.push(crate::i18n::trf("{n} complete", &[("n", &done.to_string())]));
                     }
                     if failed > 0 {
-                        parts.push(format!("{failed} failed"));
+                        parts.push(crate::i18n::trf("{n} failed", &[("n", &failed.to_string())]));
                     }
                     if queued > 0 {
-                        parts.push(format!("{queued} in queue"));
+                        parts.push(crate::i18n::trf("{n} in queue", &[("n", &queued.to_string())]));
                     }
                     ui.label(RichText::new(parts.join("  ·  ")).color(p.text_dim).size(12.0));
 
@@ -36,7 +36,7 @@ impl App {
                             format!("reIDM's extension {} checked in {}s ago. Downloads started in the browser come here.", e.version, e.seconds_ago),
                         ),
                         None => (
-                            "Browser: extension not connected".to_string(),
+                            tr("Browser: extension not connected").to_string(),
                             p.warn,
                             "reIDM's browser extension has not been seen. Click to set it up.".to_string(),
                         ),
@@ -48,7 +48,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.snap.total_rate > 0.0 {
                             ui.label(RichText::new(rate_human(self.snap.total_rate)).color(p.accent_fg).size(12.0).strong());
-                            ui.label(RichText::new("Total rate:").color(p.text_dim).size(12.0));
+                            ui.label(RichText::new(tr("Total rate:")).color(p.text_dim).size(12.0));
                             ui.separator();
                         }
                         if let Some(free) = &self.snap.service.free_space {
@@ -59,7 +59,7 @@ impl App {
                             }
                         }
                         if let Some(s) = &self.snap.service.settings {
-                            let txt = if s.limit_enabled && s.speed_limit > 0 { format!("Speed limit: {}", rate_human(s.speed_limit as f64)) } else { "Speed limit: off".into() };
+                            let txt = if s.limit_enabled && s.speed_limit > 0 { crate::i18n::trf("Speed limit: {rate}", &[("rate", &rate_human(s.speed_limit as f64))]) } else { tr("Speed limit: off").into() };
                             let col = if s.limit_enabled { p.warn } else { p.text_dim };
                             if ui.add(egui::Label::new(RichText::new(txt).color(col).size(12.0)).sense(egui::Sense::click())).on_hover_text("Click to change").clicked() {
                                 self.open_limiter();

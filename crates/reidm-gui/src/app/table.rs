@@ -227,7 +227,7 @@ impl App {
                                             let t = match it.size {
                                                 Some(sz) if it.status != Status::Done && it.downloaded > 0 => format!("{} of {}", size_human(it.downloaded), size_human(sz)),
                                                 Some(sz) => size_human(sz),
-                                                None => "Unknown".to_string(),
+                                                None => tr("Unknown").to_string(),
                                             };
                                             ui.label(RichText::new(t).size(12.0).color(p.text_dim));
                                         });
@@ -372,37 +372,37 @@ impl App {
                                         }
                                     };
                                     if it.status == Status::Done {
-                                        pick(ui, "Open file", CtxCmd::Open);
+                                        pick(ui, tr("Open file"), CtxCmd::Open);
                                     }
-                                    pick(ui, "Open containing folder", CtxCmd::Folder);
+                                    pick(ui, tr("Open containing folder"), CtxCmd::Folder);
                                     ui.separator();
                                     if it.status.is_active() {
-                                        pick(ui, "Pause", CtxCmd::Stop);
+                                        pick(ui, tr("Pause"), CtxCmd::Stop);
                                     }
                                     if it.status.is_stopped() {
-                                        pick(ui, "Resume", CtxCmd::Start);
+                                        pick(ui, tr("Resume"), CtxCmd::Start);
                                     }
                                     if it.status == Status::Done && it.torrent.is_some() {
                                         if it.seeding() {
-                                            pick(ui, "Stop seeding", CtxCmd::Seed(false));
+                                            pick(ui, tr("Stop seeding"), CtxCmd::Seed(false));
                                         } else {
-                                            pick(ui, "Seed again", CtxCmd::Seed(true));
+                                            pick(ui, tr("Seed again"), CtxCmd::Seed(true));
                                         }
                                     }
-                                    pick(ui, "Restart from the beginning…", CtxCmd::Restart);
+                                    pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
                                     if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() {
-                                        pick(ui, "Refresh download address…", CtxCmd::Refresh);
+                                        pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
                                     }
                                     ui.separator();
                                     if it.scheduled {
-                                        pick(ui, "Remove from the scheduled queue", CtxCmd::Unqueue);
+                                        pick(ui, tr("Remove from the scheduled queue"), CtxCmd::Unqueue);
                                     } else if it.status != Status::Done {
-                                        pick(ui, "Add to the scheduled queue", CtxCmd::Queue);
+                                        pick(ui, tr("Add to the scheduled queue"), CtxCmd::Queue);
                                     }
                                     // With named queues: move into any of them.
                                     if it.status != Status::Done && !named.is_empty() {
                                         if it.queue.is_some() {
-                                            pick(ui, "Move to Download Later", CtxCmd::ToQueue(1, "Download Later".into()));
+                                            pick(ui, tr("Move to Download Later"), CtxCmd::ToQueue(1, "Download Later".into()));
                                         }
                                         for (q, name) in &named {
                                             if it.queue != Some(*q) {
@@ -423,11 +423,11 @@ impl App {
                                             ctx_cmd = Some(cmd);
                                         }
                                     };
-                                    pick(ui, "Copy address", CtxCmd::CopyUrl(it.request.url.clone()));
-                                    pick(ui, "Properties…", CtxCmd::Props);
+                                    pick(ui, tr("Copy address"), CtxCmd::CopyUrl(it.request.url.clone()));
+                                    pick(ui, tr("Properties…"), CtxCmd::Props);
                                     ui.separator();
-                                    pick(ui, "Remove from list", CtxCmd::Remove);
-                                    pick(ui, "Remove and delete the file…", CtxCmd::RemoveFile);
+                                    pick(ui, tr("Remove from list"), CtxCmd::Remove);
+                                    pick(ui, tr("Remove and delete the file…"), CtxCmd::RemoveFile);
                                 });
                             });
                             // Close on any click elsewhere, or once a command was picked.

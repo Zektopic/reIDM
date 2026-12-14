@@ -12,6 +12,7 @@ mod app;
 mod autostart;
 mod checksum;
 mod dropped;
+mod i18n;
 mod icons;
 mod model;
 mod notify;

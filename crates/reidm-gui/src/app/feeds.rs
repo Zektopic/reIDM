@@ -247,10 +247,10 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Save")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Save"))).clicked() {
                     save = true;
                 }
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Close")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Close"))).clicked() {
                     w.open = false;
                 }
             });

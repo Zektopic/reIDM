@@ -105,10 +105,10 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Save")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Save"))).clicked() {
                     save = true;
                 }
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                     s.open = false;
                 }
             });
@@ -179,10 +179,10 @@ impl App {
             label(ui, p, "Shared by every download and connection, and applied immediately. A single download can have its own lower limit in its Properties.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Save")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Save"))).clicked() {
                     save = true;
                 }
-                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new("Cancel")).clicked() {
+                if ui.add_sized(Vec2::new(90.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                     l.open = false;
                 }
             });

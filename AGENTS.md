@@ -116,6 +116,10 @@ YouTube and the Debian swarm are done by hand and recorded in the devlog.
 - **Explain, don't just fail.** Error messages say what happened and what to do.
 - Comments explain *why*, in full sentences; match the surrounding style. No dead code.
 - Docs, CHANGELOG and DEVLOG change in the same commit as the behaviour.
+- **The window speaks 13 languages.** Menu items, toolbar, sidebar, columns, statuses and common
+  buttons go through `tr("…")` (or `trf` with `{placeholders}`); a new or changed one needs its
+  translation in every `crates/reidm-gui/i18n/*.json` — `cargo test -p reidm-gui i18n` lists what
+  is missing or stale.
 - Commits end with the `Co-Authored-By` trailer the repository uses; stage paths explicitly
   (an untracked `archive-IQ0Adc/` in some checkouts is not ours).
 
