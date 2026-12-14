@@ -383,6 +383,9 @@ pub struct Settings {
     /// Named queues besides *Download Later*.
     #[serde(default)]
     pub queues: Vec<QueueDef>,
+    /// RSS and Atom feeds to watch.
+    #[serde(default)]
+    pub feeds: Vec<crate::feeds::FeedDef>,
 }
 
 /// A named queue besides *Download Later* (queue 1): its own schedule, a speed limit its running
@@ -454,6 +457,7 @@ impl Settings {
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
             queues: Vec::new(),
+            feeds: Vec::new(),
         };
         s.normalize();
         s
@@ -562,6 +566,9 @@ impl Settings {
                 }
                 q.schedule.validate().map_err(|e| anyhow::anyhow!("queue {name}: {e:#}"))?;
             }
+        }
+        if let Some(fs) = &patch.feeds {
+            crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
         let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
         // The preset first: numbers given in the same change are the user's own and win.
@@ -681,6 +688,15 @@ impl Settings {
         if let Some(q) = patch.queues {
             self.queues = q;
         }
+        if let Some(f) = patch.feeds {
+            self.feeds = f;
+        }
+        // A feed whose queue was deleted fills Download Later instead.
+        for f in &mut self.feeds {
+            if f.queue.is_some_and(|q| q != DEFAULT_QUEUE && !self.queues.iter().any(|d| d.id == q)) {
+                f.queue = Some(DEFAULT_QUEUE);
+            }
+        }
         self.normalize();
         Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
     }
@@ -780,6 +796,9 @@ pub struct SettingsPatch {
     /// downloads move to *Download Later*).
     #[serde(default)]
     pub queues: Option<Vec<QueueDef>>,
+    /// Every feed, all at once; one left out is deleted.
+    #[serde(default)]
+    pub feeds: Option<Vec<crate::feeds::FeedDef>>,
 }
 
 #[cfg(test)]

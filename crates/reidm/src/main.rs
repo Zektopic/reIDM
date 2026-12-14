@@ -216,6 +216,41 @@ enum Cmd {
         #[arg(long)]
         at_once: Option<usize>,
     },
+    /// RSS and Atom feeds: list them, add, change or remove one, check them now, or try a filter.
+    Feed {
+        /// `list` (the default), `add`, `set`, `remove`, `check` or `preview`.
+        action: Option<String>,
+        /// `add`/`preview`: the feed's address; `set`/`remove`/`check`: its name or number
+        /// (`check` with none checks every feed).
+        args: Vec<String>,
+        /// `add`/`set`: the feed's name (its own title when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// Words the title must all contain, separated by commas (`a|b` for either).
+        #[arg(long)]
+        include: Option<String>,
+        /// Words none of which the title may contain, separated by commas.
+        #[arg(long)]
+        exclude: Option<String>,
+        /// Minutes between checks (5 or more; 30 by default).
+        #[arg(long, value_name = "MINUTES")]
+        every: Option<u32>,
+        /// The queue to add into (name or number), or `now` to start each at once.
+        #[arg(long)]
+        queue: Option<String>,
+        /// Save into this folder rather than by category.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// `add`: also take what already matches, not only what comes after.
+        #[arg(long)]
+        take_existing: bool,
+        /// `set`: stop checking it.
+        #[arg(long)]
+        off: bool,
+        /// `set`: check it again.
+        #[arg(long)]
+        on: bool,
+    },
     /// Give an unfinished download a new address for the same file (an expired link, a mirror).
     Refresh {
         /// The download's number, as `reidm list` shows it.
@@ -373,6 +408,162 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
 }
 
 /// GET from the daemon and return the body.
+/// `reidm feed add|set` options.
+struct FeedEdit {
+    name: Option<String>,
+    include: Option<String>,
+    exclude: Option<String>,
+    every: Option<u32>,
+    queue: Option<String>,
+    dir: Option<std::path::PathBuf>,
+    take_existing: bool,
+    off: bool,
+    on: bool,
+}
+
+/// The feeds as the settings keep them.
+async fn feed_defs() -> Result<Vec<reidm_core::feeds::FeedDef>> {
+    let settings: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    Ok(serde_json::from_value(settings["feeds"].clone()).unwrap_or_default())
+}
+
+/// A feed named by its number or its name (any case): its place in `feeds`.
+fn feed_index(feeds: &[reidm_core::feeds::FeedDef], f: &str) -> Result<usize> {
+    feeds.iter().position(|d| d.id.to_string() == f || d.name.eq_ignore_ascii_case(f.trim())).ok_or_else(|| anyhow::anyhow!("there is no feed {f:?} (see `reidm feed list`)"))
+}
+
+fn ago(t: u64) -> String {
+    let s = unix_now().saturating_sub(t);
+    match s {
+        0..60 => format!("{s}s ago"),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+async fn feed_command(action: &str, args: &[String], edit: FeedEdit) -> Result<()> {
+    let first = args.first().map(String::as_str);
+    match action {
+        "list" | "ls" => {
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/feeds").await?)?;
+            let list = v.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("no feeds: add one with `reidm feed add URL`");
+            }
+            for f in list {
+                let when = f["checked"].as_u64().map_or("never checked".to_string(), |t| format!("checked {}", ago(t)));
+                let state = if f["enabled"].as_bool() == Some(false) { " (off)" } else { "" };
+                println!("{:>3}  {}{state}  {}  every {} min, {when}", f["id"], f["name"].as_str().unwrap_or(""), f["url"].as_str().unwrap_or(""), f["every_mins"]);
+                if let Some(e) = f["error"].as_str() {
+                    println!("       last check failed: {e}");
+                }
+                for t in f["taken"].as_array().into_iter().flatten().take(3) {
+                    println!("       took {}{}", t["title"].as_str().unwrap_or(""), t["error"].as_str().map(|e| format!(" — {e}")).unwrap_or_default());
+                }
+            }
+        }
+        "check" => {
+            let target = match first {
+                None => "all".to_string(),
+                Some(f) => {
+                    let feeds = feed_defs().await?;
+                    feeds[feed_index(&feeds, f)?].id.to_string()
+                }
+            };
+            let v = api_post(&format!("/api/feeds/{target}/check"), serde_json::json!({})).await?;
+            let rows = if v.is_array() { v.as_array().cloned().unwrap_or_default() } else { vec![v] };
+            for r in rows {
+                match r["error"].as_str() {
+                    Some(e) => println!("feed {}: {e}", r["id"]),
+                    None if r["first"].as_bool() == Some(true) && r["added"].as_u64() == Some(0) => println!("feed {}: first check, {} entries remembered; new ones from now on", r["id"], r["entries"]),
+                    None => println!("feed {}: {} new, {} added", r["id"], r["new"], r["added"]),
+                }
+            }
+        }
+        "preview" => {
+            let Some(url) = first else { bail!("`reidm feed preview URL [--include WORDS] [--exclude WORDS]`") };
+            let v = api_post("/api/feeds/preview", serde_json::json!({ "url": url, "include": edit.include.unwrap_or_default(), "exclude": edit.exclude.unwrap_or_default() })).await?;
+            println!("{}", v["title"].as_str().unwrap_or(url));
+            for e in v["entries"].as_array().into_iter().flatten() {
+                println!("  {} {}", if e["matches"].as_bool() == Some(true) { "✔" } else { "·" }, e["title"].as_str().unwrap_or(""));
+            }
+        }
+        "add" | "set" | "remove" | "delete" => {
+            let mut feeds = feed_defs().await?;
+            let Some(target) = first else { bail!("`reidm feed {action} {}`", if action == "add" { "URL" } else { "FEED" }) };
+            let idx = if action == "add" {
+                let url = target.trim().to_string();
+                // Its own title, when no name is given.
+                let title = match &edit.name {
+                    Some(_) => None,
+                    None => api_post("/api/feeds/preview", serde_json::json!({ "url": url })).await.ok().and_then(|v| v["title"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty()),
+                };
+                let id = feeds.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+                let name = edit.name.clone().or(title).unwrap_or_else(|| format!("Feed {id}"));
+                feeds.push(reidm_core::feeds::FeedDef { id, name: name.chars().take(80).collect(), url, enabled: true, every_mins: 30, include: String::new(), exclude: String::new(), queue: Some(reidm_core::DEFAULT_QUEUE), dir: None, take_existing: edit.take_existing });
+                feeds.len() - 1
+            } else {
+                feed_index(&feeds, target)?
+            };
+            if action == "remove" || action == "delete" {
+                let gone = feeds.remove(idx);
+                api_post_empty("/api/settings", serde_json::json!({ "feeds": feeds })).await?;
+                println!("removed {}; what it added stays in the list", gone.name);
+                return Ok(());
+            }
+            let queue = match edit.queue.as_deref() {
+                None => None,
+                Some(q) if q.eq_ignore_ascii_case("now") => Some(None),
+                Some(q) => Some(queue_number(Some(q)).await?),
+            };
+            let f = &mut feeds[idx];
+            if let (Some(n), true) = (&edit.name, action == "set") {
+                f.name = n.clone();
+            }
+            if let Some(v) = edit.include {
+                f.include = v;
+            }
+            if let Some(v) = edit.exclude {
+                f.exclude = v;
+            }
+            if let Some(v) = edit.every {
+                f.every_mins = v;
+            }
+            if let Some(q) = queue {
+                f.queue = q;
+            }
+            if let Some(d) = edit.dir {
+                f.dir = Some(if d.is_absolute() { d } else { std::env::current_dir()?.join(d) });
+            }
+            if edit.off {
+                f.enabled = false;
+            }
+            if edit.on {
+                f.enabled = true;
+            }
+            let (id, shown) = (f.id, f.name.clone());
+            let into = match f.queue {
+                None => "start at once".to_string(),
+                Some(1) => "go into Download Later".to_string(),
+                Some(q) => format!("go into queue {q}"),
+            };
+            api_post_empty("/api/settings", serde_json::json!({ "feeds": feeds })).await?;
+            println!("{} {shown} (feed {id}); new entries {into}", if action == "add" { "added" } else { "changed" });
+            if action == "add" {
+                let r = api_post(&format!("/api/feeds/{id}/check"), serde_json::json!({})).await;
+                match r {
+                    Ok(v) if v["added"].as_u64().unwrap_or(0) > 0 => println!("{} taken now", v["added"]),
+                    Ok(v) => println!("{} entries there now; new ones are taken from the next check on", v["entries"]),
+                    Err(e) => println!("the first check failed: {e:#}"),
+                }
+            }
+        }
+        other => bail!("unknown `reidm feed {other}`: use list, add, set, remove, check or preview"),
+    }
+    Ok(())
+}
+
 /// `reidm queue new|set` options.
 struct QueueEdit {
     start: Option<String>,
@@ -1159,6 +1350,9 @@ async fn main() -> Result<()> {
                 (Some(true), _) => println!("Click'n'Load: on, port {}; links wait in the window's Links from the browser", cnl::port()),
                 _ => println!("Click'n'Load: off"),
             }
+        }
+        Cmd::Feed { action, args, name, include, exclude, every, queue, dir, take_existing, off, on } => {
+            feed_command(action.as_deref().unwrap_or("list"), &args, FeedEdit { name, include, exclude, every, queue, dir, take_existing, off, on }).await?
         }
         Cmd::Queue { action, args, start, stop, days, limit, at_once } => queue_command(action.as_deref().unwrap_or("list"), &args, QueueEdit { start, stop, days, limit, at_once }).await?,
         Cmd::Refresh { id, url } => {

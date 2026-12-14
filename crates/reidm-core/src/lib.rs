@@ -9,6 +9,7 @@ pub mod category;
 pub mod checksum;
 mod disk;
 pub mod extract;
+pub mod feeds;
 pub mod ftp;
 pub mod grabber;
 pub mod hf;
@@ -505,6 +506,8 @@ struct Inner {
     hosts: hosts::Hosts,
     /// Each named queue's shared speed limit, by queue.
     queue_limiters: Mutex<HashMap<u32, Arc<Limiter>>>,
+    /// What each RSS feed has seen and taken.
+    feeds: feeds::Store,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -981,6 +984,7 @@ impl Manager {
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
+            feeds: feeds::Store::load(data_dir),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -1110,6 +1114,7 @@ impl Manager {
         self.0.limiter.set_rate(limit);
         self.torrent_limits();
         self.queues_changed();
+        self.feeds_changed();
         // Raising the limit should let waiting downloads start now, not at the next completion.
         self.pump();
         self.save_settings().context("the new options apply now, but could not be saved for next time")
@@ -1994,6 +1999,15 @@ impl Manager {
                 let s = me.settings();
                 // *Download Later*'s schedule, then each named queue's.
                 let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
+                // Feeds whose time has come, each checked on its own.
+                for id in me.feeds_due() {
+                    let m = me.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = m.check_feed(id).await {
+                            tracing::warn!("feed {id}: {e:#}");
+                        }
+                    });
+                }
                 for (id, name, sched) in schedules {
                     match sched.due(prev, now) {
                         Some(schedule::Action::Start) => {

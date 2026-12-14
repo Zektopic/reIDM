@@ -396,6 +396,9 @@ pub struct Settings {
     /// Named queues besides *Download Later*.
     #[serde(default)]
     pub queues: Vec<reidm_core::QueueDef>,
+    /// RSS feeds being watched.
+    #[serde(default)]
+    pub feeds: Vec<reidm_core::feeds::FeedDef>,
     #[serde(default)]
     pub folders: Folders,
     #[serde(default)]

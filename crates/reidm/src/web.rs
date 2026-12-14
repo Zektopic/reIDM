@@ -721,6 +721,93 @@ pub(crate) fn queue_list(mgr: &Manager) -> serde_json::Value {
     serde_json::Value::Array(out)
 }
 
+/// The feeds, each with what it last did.
+async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    Json(feed_list(&app.mgr)).into_response()
+}
+
+pub(crate) fn feed_list(mgr: &Manager) -> serde_json::Value {
+    let states = mgr.feed_states();
+    let out: Vec<serde_json::Value> = mgr
+        .settings()
+        .feeds
+        .iter()
+        .map(|f| {
+            let st = states.get(&f.id).cloned().unwrap_or_default();
+            let mut v = serde_json::to_value(f).unwrap_or_default();
+            v["title"] = st.title.into();
+            v["checked"] = st.checked.into();
+            v["error"] = st.error.into();
+            v["taken"] = serde_json::to_value(&st.taken).unwrap_or_default();
+            v
+        })
+        .collect();
+    serde_json::Value::Array(out)
+}
+
+/// Check one feed now, or (`all`) every enabled one.
+async fn feed_check(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let ids: Vec<u32> = match id.as_str() {
+        "all" => app.mgr.settings().feeds.iter().filter(|f| f.enabled).map(|f| f.id).collect(),
+        n => match n.parse() {
+            Ok(n) => vec![n],
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    if id != "all" && !app.mgr.settings().feeds.iter().any(|f| Some(f.id) == ids.first().copied()) {
+        return (StatusCode::NOT_FOUND, format!("there is no feed {id}")).into_response();
+    }
+    let mut out = Vec::new();
+    for n in ids {
+        out.push(match app.mgr.check_feed(n).await {
+            Ok(c) => serde_json::json!({ "id": n, "entries": c.entries, "new": c.new, "added": c.added, "first": c.first }),
+            Err(e) => serde_json::json!({ "id": n, "error": format!("{e:#}") }),
+        });
+    }
+    if id == "all" {
+        Json(serde_json::Value::Array(out)).into_response()
+    } else {
+        let one = out.pop().unwrap_or_default();
+        match one["error"].as_str() {
+            Some(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+            None => Json(one).into_response(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    url: String,
+    #[serde(default)]
+    include: String,
+    #[serde(default)]
+    exclude: String,
+}
+
+/// A feed's entries, and which the filter would take: to try a filter before saving it.
+async fn feed_preview(State(app): State<App>, h: HeaderMap, Json(b): Json<PreviewBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match url::Url::parse(b.url.trim()) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
+        _ => return (StatusCode::BAD_REQUEST, "give the feed's http(s) address").into_response(),
+    }
+    match app.mgr.preview_feed(&b.url, &b.include, &b.exclude).await {
+        Ok((title, mut entries)) => {
+            entries.truncate(200);
+            Json(serde_json::json!({ "title": title, "entries": entries })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
 /// Start or stop one queue by number.
 async fn queue_by_id(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u32, String)>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
@@ -1331,6 +1418,9 @@ struct SettingsBody {
     /// Every named queue besides *Download Later*: one left out is deleted.
     #[serde(default)]
     queues: Option<Vec<reidm_core::QueueDef>>,
+    /// Every RSS feed: one left out is deleted.
+    #[serde(default)]
+    feeds: Option<Vec<reidm_core::feeds::FeedDef>>,
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1479,6 +1569,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether a password is set: never the password, nor its hash.
         "remote_password_set": !s.remote_password_hash.is_empty(),
         "queues": s.queues,
+        "feeds": s.feeds,
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     }))
@@ -1558,6 +1649,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_port: b.remote_port,
         remote_password_hash,
         queues: b.queues,
+        feeds: b.feeds,
     };
     let other = b.other_extensions;
     let listening = [
@@ -1923,6 +2015,9 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
+        .route("/api/feeds", get(feeds))
+        .route("/api/feeds/preview", post(feed_preview))
+        .route("/api/feeds/:id/check", post(feed_check))
         .route("/api/queues/:id/:what", post(queue_by_id))
         .route("/api/downloads/:id/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
@@ -2643,6 +2738,33 @@ mod tests {
         let q: serde_json::Value = s.get("/api/queues").send().await.unwrap().json().await.unwrap();
         assert_eq!(q.as_array().unwrap().len(), 1);
         assert_eq!(q[0]["downloads"].as_u64(), Some(2), "{q}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn feeds_are_saved_listed_checked_and_previewed() {
+        let s = server("feeds", 0).await;
+        let f = serde_json::json!({ "id": 1, "name": "Podcast", "url": "http://127.0.0.1:9/feed.xml", "include": "episode", "every_mins": 60 });
+        let r = s.post("/api/settings", serde_json::json!({ "feeds": [f] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let r = s.post("/api/settings", serde_json::json!({ "feeds": [{ "id": 1, "name": "x", "url": "file:///etc/passwd" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "only http(s) feeds");
+        let list: serde_json::Value = s.get("/api/feeds").send().await.unwrap().json().await.unwrap();
+        assert_eq!((list[0]["name"].as_str(), list[0]["enabled"].as_bool(), list[0]["checked"].is_null()), (Some("Podcast"), Some(true), true), "{list}");
+
+        // A feed that can't be reached: 502, and the list says why.
+        let r = s.post("/api/feeds/1/check", serde_json::json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 502);
+        let list: serde_json::Value = s.get("/api/feeds").send().await.unwrap().json().await.unwrap();
+        assert!(list[0]["error"].as_str().unwrap().contains("cannot reach the feed"), "{list}");
+        assert!(list[0]["checked"].as_u64().is_some());
+        assert_eq!(s.post("/api/feeds/7/check", serde_json::json!({})).send().await.unwrap().status(), 404);
+        let all: serde_json::Value = s.post("/api/feeds/all/check", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        assert!(all[0]["error"].is_string(), "{all}");
+
+        let r = s.post("/api/feeds/preview", serde_json::json!({ "url": "ftp://example.com/feed" })).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["feeds"][0]["include"], "episode");
     }
 
     #[tokio::test(flavor = "multi_thread")]

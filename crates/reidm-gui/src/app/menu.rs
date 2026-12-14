@@ -27,6 +27,10 @@ impl App {
                             self.models.open = true;
                             ui.close();
                         }
+                        if ui.button("RSS feeds…").on_hover_text("Download new episodes and releases as their feeds list them").clicked() {
+                            self.open_feeds();
+                            ui.close();
+                        }
                         if ui.button("Add batch download…").clicked() {
                             self.batch.open = true;
                             ui.close();
