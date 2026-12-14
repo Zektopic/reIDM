@@ -262,6 +262,13 @@ async fn a_server_that_lets_in_two_still_gives_the_file_and_is_remembered() {
     let refused = s.refused.load(std::sync::atomic::Ordering::SeqCst);
     assert!(refused > 0, "four asked of a server that lets in two");
     assert_eq!(m.host_limits().first().map(|(_, l)| l.connections), Some(2), "{:?}", m.host_limits());
+    // Wait for the test server's worker threads from the first download to observe EOF
+    // and decrement open_sessions before starting the second download.
+    let settle = Instant::now() + Duration::from_secs(5);
+    while s.open_sessions.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < settle {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(s.open_sessions.load(std::sync::atomic::Ordering::SeqCst), 0, "first download sessions did not close");
     // The next download from it asks for no more than two.
     let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/b.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
     let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;

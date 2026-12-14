@@ -24,13 +24,13 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 png = "0.18"
 # Native folder/file pickers. On Linux the portal backend avoids a GTK3 build dependency.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
-base64 = "0.22"
+base64 = "0.23"
 arboard = { version = "3.6.1", default-features = false }
 # The notification-area icon. On Linux it speaks StatusNotifierItem over D-Bus (`ksni`) rather
 # than through GTK's libappindicator, so building needs no GTK.
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # Desktop notifications when a download finishes; over D-Bus (zbus) on Linux.
-notify-rust = { version = "4.18", default-features = false, features = ["z"] }
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 # Waits for a file picker on a thread of its own, so the window keeps drawing.
 pollster = "0.4"
 
