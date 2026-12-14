@@ -128,8 +128,72 @@ Details worth knowing, met while making reIDM answer them:
 | — | ✔ 0.17 — **RSS and Atom feeds**, with a filter, into a queue | MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.16 — **Named queues**, each with its own schedule, speed limit and downloads at once | Prism, MDM | Asked for: "all the features" | medium |
 
-Not recommended now: debrid accounts and RSS (niche, account handling), Windows 7 builds, an
-Android app.
+Debrid accounts, RSS and the Windows 7 build were first thought not worth it; they were done when
+"all the features" was asked for. An Android app stays outside this repository.
+
+## Checked again on 2026-12-14: Prism 1.3.4 and Mister 0.6.0
+
+After the comparison above, Prism released 1.3.4 and Mister 0.6.0 (126 commits from 10 to 14
+December). Their new features, from their release notes and commit messages
+(`FortoGraphy/prism-download-manager` at `1ad5f28`, `anefzaoui/misterdownloadmanager` at `1db584a`),
+against reIDM 0.24. Awesome Downloader has no new commits.
+
+✔ reIDM has it · ◐ partly · — not yet · ✗ not portable as things stand (why given)
+
+| Feature | From | reIDM 0.24 |
+|---|---|---|
+| **Torrents** | | |
+| Choose a torrent's files again after adding it | Prism, MDM | — (librqbit can: `update_only_files`) |
+| Priorities per file and folder (Maximum, High, Normal, Skip) | MDM | ◐ each file is downloaded or skipped; librqbit has no priority levels |
+| A folder watched for `.torrent` files; several opened at once | MDM | — |
+| File names to leave out, unticked in *Add torrent* and skipped by RSS rules | MDM | — |
+| A magnet's named peers (`x.pe`), a peer added by address | MDM | — (librqbit takes peers when a torrent is added) |
+| Edit a running torrent's trackers, ban a peer, rename a file inside a torrent | MDM | ✗ librqbit 9 has no calls for them |
+| Protocol encryption (MSE/PE), web seeds | MDM | ✗ librqbit 9 implements neither |
+| Stop seeding once enough other seeds share | MDM | ◐ the share ratio |
+| Torrents through the SOCKS5 proxy | Prism | ✔ |
+| Leave magnet links to another program | MDM | ◐ Alt+click, per link; no switch |
+| **Downloads** | | |
+| Change a running download's number of connections | MDM | — |
+| The clipboard skips links already in the list | MDM | ◐ each link is offered once a session |
+| Retries; a silent or unreachable server given up on in time | MDM | ✔ retries, idle and connect timeouts are settings |
+| Time taken and average speed in *Download complete* and *Properties* | MDM | — |
+| Finished files deleted to the Recycle Bin or Trash, with a box to delete for good | MDM | — (deleted for good) |
+| The whole list exported to one file and imported back | MDM | ◐ `reidm export`/`import` carry the addresses only |
+| An unfinished download taken to another computer | MDM | — |
+| Speeds in bits per second | MDM | — |
+| Mark of the Web on videos, streams and torrents too; a switch to turn it off | Prism | ◐ all three are marked; no switch |
+| A per-download speed limit kept | Prism | ✔ |
+| *When done* counts down before acting | MDM | ✔ |
+| Shortcut files (`.url`) dropped on the window add their address | MDM | ✔ |
+| Downloads dragged onto a queue | MDM | — |
+| Finished downloads dragged out onto the desktop or into an app | MDM | ✗ the window's toolkit (egui) can't start a drag out of the window |
+| **Videos** | | |
+| Save as MKV; *Video only* (no sound); *Subtitles only* | MDM | — |
+| Playlists: a subtitles row; file names from a template (number, title, channel, date, id) | MDM | — |
+| Cookies for video sites from a cookie file | MDM | — (the browser's own cookies are passed to yt-dlp) |
+| A look-up that fails for want of a JavaScript runtime says so | MDM | ✔ Deno is fetched when none is installed |
+| A streamed video previewed while it downloads | MDM | — |
+| A stream known only by its bitrate given a size from the start | MDM | — |
+| A daily yt-dlp update check | Prism | ✔ |
+| Douyin | Prism | ◐ through yt-dlp; untested |
+| **Browser extension** | | |
+| Pause capturing on a site until the browser closes | MDM | ◐ *Never on this site* only |
+| Works in Chrome/Edge 109 and Firefox ESR 115 (Windows 7's browsers) | MDM | — reIDM's extension needs Chrome 120 or Firefox 128 |
+| A second button in download windows whose action is chosen | Prism | ◐ a *Download later…* menu |
+| **Window and platform** | | |
+| Software drawing (View › Draw with › Software) | MDM | — |
+| Statistics: a switch to keep no record | MDM | — (*Reset* ✔) |
+| macOS: Cmd+W closes dialogs, the window hides to the menu bar | MDM | — |
+| Flatpak metadata (AppStream, desktop entry) | MDM | — |
+| Bangla | Prism | ✗ egui can't yet shape Bengali script, as with Arabic |
+| Themes' own title bars (Luna, Aero, Aqua, Adwaita, Breeze) | MDM | ✗ skins after other systems' looks; reIDM has accent colours |
+| An Android app | MDM | ✗ outside this repository; the phone page instead |
+
+Of these, about 30 are missing or partial and could be ported. The ones worth most: choosing a
+torrent's files again, a watched `.torrent` folder, deleting to the Trash, *Video only* / MKV /
+*Subtitles only*, playlist name templates, a cookie file for video sites, changing a running
+download's connections, and time taken with average speed.
 
 ## Licences
 
