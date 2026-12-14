@@ -9,6 +9,42 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — The window your way: mini window, speed graph, columns, sidebar, colours, sounds (0.20.0)
+
+**Context.** Prism has a mini window and a per-download speed graph; Prism and Mister let the
+list's columns be reordered and hidden, the sidebar trimmed, the accent colour changed, and sounds
+played on completion.
+
+**Decision.** All of it is the window's own preference (`gui.json`), not the service's: these
+describe one user's window. **Columns:** the table became a loop over `Prefs::columns()` (each
+once, *File Name* always), and the table's id includes the layout, so another order starts with
+fresh widths instead of mismatched ones. A *Columns…* window with Up/Down rather than dragging
+headers, which `egui_extras` doesn't offer. **Accent:** `palette_with` darkens (fills, light-theme
+text) or lightens (dark-theme text) the chosen colour in small steps until WCAG's 4.5:1 holds
+against white labels and every background — tested for the presets and for white, black, yellow,
+cyan and pink. **Sounds:** a chime written as a WAV in code (two rising notes, two falling for a
+failure) and any file of the user's, played by the system's player (`afplay`; `pw-play`, `paplay`
+or `aplay`; PowerShell's `Media.SoundPlayer` with the path in the environment, never in the
+script), at most once every two seconds — no audio library, so no ALSA headers to build against.
+**Mini window:** an egui immediate viewport, always on top. **Speed graph:** one sample a second
+per running download, five minutes kept in the window, drawn in Properties.
+
+**Alternatives.** `rodio` for sound (pulls in cpal and ALSA development files on Linux CI).
+Column drag-and-drop in the header (not supported by the table widget; Up/Down is also
+keyboard-reachable). Accent colours as given (a yellow accent would make white labels unreadable).
+
+**Evidence.** Unit: the accent stays readable for 13 colours in both themes; the chime is a valid
+WAV of the right length; column preferences dedupe, keep *File Name*, and read an old `gui.json` as
+before. Under Xvfb (screenshots checked): a purple accent with columns reordered, *Last Try*
+hidden and the grabber section hidden; the Columns and Colours windows; Properties' speed graph;
+the mini window (a separate window — under Xvfb, with no window manager, "always on top" has no one
+to obey). The mini window first showed a box for its "↓": the window's font has no arrow glyphs,
+and torrents' "↑" in the list had the same box; both are words now.
+
+**Follow-ups.** The mini window from the tray menu; remembering its position.
+
+---
+
 ## 2026-12-12 — Debrid accounts (0.19.0)
 
 **Context.** Mister Download Manager downloads file hosts' links through debrid accounts

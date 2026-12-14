@@ -21,6 +21,7 @@ mod playlist;
 mod torrent;
 mod prefs;
 mod queue;
+mod sound;
 mod theme;
 mod tray;
 mod view;

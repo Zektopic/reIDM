@@ -8,6 +8,50 @@ fn yes() -> bool {
     true
 }
 
+/// A column of the download list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Col {
+    Name,
+    Size,
+    Status,
+    TimeLeft,
+    Rate,
+    LastTry,
+    Address,
+}
+
+impl Col {
+    pub const ALL: [Col; 7] = [Col::Name, Col::Size, Col::Status, Col::TimeLeft, Col::Rate, Col::LastTry, Col::Address];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Col::Name => "File Name",
+            Col::Size => "Size",
+            Col::Status => "Status",
+            Col::TimeLeft => "Time Left",
+            Col::Rate => "Transfer Rate",
+            Col::LastTry => "Last Try",
+            Col::Address => "Address",
+        }
+    }
+}
+
+fn all_columns() -> Vec<Col> {
+    Col::ALL.to_vec()
+}
+
+/// A sound for a finished or failed download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Sound {
+    #[default]
+    Off,
+    /// reIDM's own chime.
+    Chime,
+    /// A sound file of the user's (WAV everywhere; what the system plays elsewhere).
+    File(std::path::PathBuf),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(default)]
@@ -54,6 +98,29 @@ pub struct Prefs {
     /// reIDM has been used already, so it reads as seen.
     #[serde(default = "yes")]
     pub welcomed: bool,
+    /// The list's columns, in order; the ones left out are hidden. *File Name* is always there.
+    #[serde(default = "all_columns")]
+    pub columns: Vec<Col>,
+    /// The sidebar's sections shown: categories, queues, grabber.
+    #[serde(default = "yes")]
+    pub side_categories: bool,
+    #[serde(default = "yes")]
+    pub side_queues: bool,
+    #[serde(default = "yes")]
+    pub side_grabber: bool,
+    /// The whole sidebar.
+    #[serde(default = "yes")]
+    pub sidebar: bool,
+    /// The accent colour, when not the theme's own blue.
+    #[serde(default)]
+    pub accent: Option<[u8; 3]>,
+    #[serde(default)]
+    pub sound_done: Sound,
+    #[serde(default)]
+    pub sound_failed: Sound,
+    /// The mini window (speed and what's downloading, always on top) is shown.
+    #[serde(default)]
+    pub mini: bool,
 }
 
 impl Default for Prefs {
@@ -74,6 +141,15 @@ impl Default for Prefs {
             queue_column: false,
             // Only when there is no gui.json at all: a first run.
             welcomed: false,
+            columns: all_columns(),
+            side_categories: true,
+            side_queues: true,
+            side_grabber: true,
+            sidebar: true,
+            accent: None,
+            sound_done: Sound::Off,
+            sound_failed: Sound::Off,
+            mini: false,
         }
     }
 }
@@ -97,6 +173,20 @@ impl Prefs {
         self
     }
 
+    /// The columns to show, in order: each once, *File Name* always.
+    pub fn columns(&self) -> Vec<Col> {
+        let mut out: Vec<Col> = Vec::new();
+        for c in &self.columns {
+            if !out.contains(c) {
+                out.push(*c);
+            }
+        }
+        if !out.contains(&Col::Name) {
+            out.insert(0, Col::Name);
+        }
+        out
+    }
+
     /// What a finished download does.
     pub fn on_finish(&self, tray: bool) -> OnFinish {
         self.on_finish.unwrap_or(if tray { OnFinish::Notification } else { OnFinish::Dialog })
@@ -116,6 +206,17 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_columns_keep_each_once_and_always_the_name() {
+        let mut p = Prefs { columns: vec![Col::Rate, Col::Size, Col::Rate], ..Prefs::default() };
+        assert_eq!(p.columns(), vec![Col::Name, Col::Rate, Col::Size], "File Name can't be hidden; duplicates go");
+        p.columns = vec![Col::Address, Col::Name];
+        assert_eq!(p.columns(), vec![Col::Address, Col::Name], "but it can move");
+        let old: Prefs = serde_json::from_str("{\"dark\":true}").unwrap();
+        assert_eq!(old.columns(), Col::ALL.to_vec(), "a gui.json from before shows every column");
+        assert!(old.sidebar && old.side_queues && old.accent.is_none() && old.sound_done == Sound::Off);
+    }
 
     #[test]
     fn a_07_file_keeps_its_meaning() {
