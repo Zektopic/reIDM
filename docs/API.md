@@ -468,6 +468,7 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
 | `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
@@ -738,6 +739,26 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## Debrid accounts
+
+From 0.19. Accounts are set with the `debrid` [setting](#settings).
+
+#### `GET /api/debrid`
+
+Every service reIDM knows: `[{ "service": "real-debrid", "name": "Real-Debrid", "token_page",
+"configured", "enabled", "endpoint" }]`. Never a token.
+
+#### `POST /api/debrid/check`
+
+`{ "service": "alldebrid" }` → `{ "service", "user", "premium", "expires" }` as the service says;
+`502` with its reason (a refused token, no such account).
+
+#### `POST /api/debrid/unrestrict`
+
+`{ "url": "https://1fichier.com/?abc" }` → `{ "link", "filename", "size", "service" }` from the
+first enabled account whose service supports the host; `404` when none does, `502` when it
+refuses.
 
 ## Image galleries
 

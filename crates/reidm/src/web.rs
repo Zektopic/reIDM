@@ -778,6 +778,59 @@ async fn gallery(State(app): State<App>, h: HeaderMap, Json(b): Json<GalleryBody
     }
 }
 
+/// Every debrid service reIDM knows, and whether there is an account for it (never its token).
+async fn debrid(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    let saved = app.mgr.settings().debrid;
+    let out: Vec<serde_json::Value> = reidm_core::debrid::Service::ALL
+        .iter()
+        .map(|s| {
+            let a = saved.iter().find(|a| a.service == *s);
+            serde_json::json!({ "service": s, "name": s.name(), "token_page": s.token_page(), "configured": a.is_some(), "enabled": a.is_some_and(|a| a.enabled), "endpoint": a.and_then(|a| a.endpoint.clone()) })
+        })
+        .collect();
+    Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct DebridCheckBody {
+    service: reidm_core::debrid::Service,
+}
+
+/// Ask a service about its account: does the token work, is it premium, until when.
+async fn debrid_check(State(app): State<App>, h: HeaderMap, Json(b): Json<DebridCheckBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.mgr.debrid_check(b.service).await {
+        Ok(i) => Json(i).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnrestrictBody {
+    url: String,
+}
+
+/// A file host's link made direct by the account that supports it: to try an account on a link.
+async fn debrid_unrestrict(State(app): State<App>, h: HeaderMap, Json(b): Json<UnrestrictBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match url::Url::parse(b.url.trim()) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => {}
+        _ => return (StatusCode::BAD_REQUEST, "give an http(s) link").into_response(),
+    }
+    match app.mgr.debrid_unrestrict(b.url.trim()).await {
+        Ok(Some(d)) => Json(d).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no debrid account supports that link's host").into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
 /// The feeds, each with what it last did.
 async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, false) {
@@ -1478,6 +1531,25 @@ struct SettingsBody {
     /// Every RSS feed: one left out is deleted.
     #[serde(default)]
     feeds: Option<Vec<reidm_core::feeds::FeedDef>>,
+    /// Every debrid account: one left out is deleted. A `token` left out or empty keeps the one
+    /// saved for that service, since tokens are never sent back.
+    #[serde(default)]
+    debrid: Option<Vec<DebridBody>>,
+}
+
+#[derive(Deserialize)]
+struct DebridBody {
+    service: reidm_core::debrid::Service,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default = "reidm_yes")]
+    enabled: bool,
+    #[serde(default)]
+    endpoint: Option<String>,
+}
+
+fn reidm_yes() -> bool {
+    true
 }
 
 /// The folders, as the window's Folders tab and the extension's dialog show them: each
@@ -1586,6 +1658,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         return c.into_response();
     }
     let s = app.mgr.settings();
+    let debrid_shown: Vec<serde_json::Value> = s.debrid.iter().map(|a| serde_json::json!({ "service": a.service, "enabled": a.enabled, "endpoint": a.endpoint, "token_set": !a.token.is_empty() })).collect();
     Json(serde_json::json!({
         "default_dir": s.default_dir.to_string_lossy(),
         "connections": s.connections,
@@ -1627,6 +1700,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "remote_password_set": !s.remote_password_hash.is_empty(),
         "queues": s.queues,
         "feeds": s.feeds,
+        // The accounts without their tokens: only whether one is saved.
+        "debrid": debrid_shown,
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     }))
@@ -1707,6 +1782,24 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_password_hash,
         queues: b.queues,
         feeds: b.feeds,
+        debrid: match b.debrid {
+            None => None,
+            Some(list) => {
+                let saved = app.mgr.settings().debrid;
+                let mut out = Vec::new();
+                for d in list {
+                    let token = match d.token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+                        Some(t) => t,
+                        None => match saved.iter().find(|a| a.service == d.service) {
+                            Some(a) => a.token.clone(),
+                            None => return (StatusCode::BAD_REQUEST, format!("give the {} token", d.service.name())).into_response(),
+                        },
+                    };
+                    out.push(reidm_core::debrid::Account { service: d.service, token, enabled: d.enabled, endpoint: d.endpoint.filter(|e| !e.trim().is_empty()) });
+                }
+                Some(out)
+            }
+        },
     };
     let other = b.other_extensions;
     let listening = [
@@ -2073,6 +2166,9 @@ pub fn router(app: App) -> Router {
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
         .route("/api/galleries", post(gallery))
+        .route("/api/debrid", get(debrid))
+        .route("/api/debrid/check", post(debrid_check))
+        .route("/api/debrid/unrestrict", post(debrid_unrestrict))
         .route("/api/feeds", get(feeds))
         .route("/api/feeds/preview", post(feed_preview))
         .route("/api/feeds/:id/check", post(feed_check))
@@ -2823,6 +2919,32 @@ mod tests {
         assert_eq!(r.status(), 400);
         let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
         assert_eq!(shown["feeds"][0]["include"], "episode");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn debrid_tokens_are_kept_but_never_shown() {
+        let s = server("debrid", 0).await;
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "real-debrid", "token": "SECRETTOKEN123" }] })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let shown = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(!shown.contains("SECRETTOKEN123"), "the token never comes back");
+        assert!(shown.contains("\"token_set\":true"), "{shown}");
+        // Turned off without giving the token again: the saved one stays.
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "real-debrid", "enabled": false }] })).send().await.unwrap();
+        assert!(r.status().is_success());
+        let saved = s.mgr.settings().debrid;
+        assert_eq!((saved[0].token.as_str(), saved[0].enabled), ("SECRETTOKEN123", false));
+        // A new service needs its token.
+        let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "torbox" }] })).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let list: serde_json::Value = s.get("/api/debrid").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 4);
+        assert_eq!((list[0]["name"].as_str(), list[0]["configured"].as_bool(), list[0]["enabled"].as_bool()), (Some("Real-Debrid"), Some(true), Some(false)));
+        assert!(!list.to_string().contains("SECRETTOKEN123"));
+        // Nothing enabled handles a link: 404.
+        let r = s.post("/api/debrid/unrestrict", serde_json::json!({ "url": "https://1fichier.com/?x" })).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        assert_eq!(s.post("/api/debrid/check", serde_json::json!({ "service": "alldebrid" })).send().await.unwrap().status(), 502, "no such account");
     }
 
     #[tokio::test(flavor = "multi_thread")]

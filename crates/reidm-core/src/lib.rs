@@ -7,6 +7,7 @@
 
 pub mod category;
 pub mod checksum;
+pub mod debrid;
 mod disk;
 pub mod extract;
 pub mod feeds;
@@ -509,6 +510,8 @@ struct Inner {
     queue_limiters: Mutex<HashMap<u32, Arc<Limiter>>>,
     /// What each RSS feed has seen and taken.
     feeds: feeds::Store,
+    /// Which hosts each debrid service supports.
+    debrid_hosts: debrid::Hosts,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -986,6 +989,7 @@ impl Manager {
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
             feeds: feeds::Store::load(data_dir),
+            debrid_hosts: debrid::Hosts::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
             faults: Arc::default(),
@@ -1100,6 +1104,9 @@ impl Manager {
                 bail!("the temporary folder must be a full path, not {}", d.display());
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the temporary folder", d.display()))?;
+        }
+        if patch.debrid.is_some() {
+            self.0.debrid_hosts.clear();
         }
         let limit = {
             let mut s = self.0.settings.lock().unwrap();
@@ -2338,6 +2345,27 @@ impl Manager {
         if ftp::is_ftp(&item.request.url) {
             return self.run_ftp(id, live, item).await;
         }
+        // A file host one of the debrid accounts supports: this run fetches the account's direct
+        // link (asked afresh each time, since they expire), and the list keeps the host's link.
+        let (mut debrid_name, mut debrid_req) = (None, None);
+        let accounts = self.settings().debrid;
+        if accounts.iter().any(|a| a.enabled) {
+            let http = self.http();
+            if let Some(a) = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await {
+                let d = tokio::select! {
+                    d = debrid::unrestrict(&http, &a, &item.request.url) => d?,
+                    _ = live.cancel.cancelled() => return Ok(false),
+                };
+                tracing::info!("download {id}: through {}", a.service.name());
+                // The host's cookies and page mean nothing to the service's servers.
+                item.request.url = d.link;
+                item.request.cookie = None;
+                item.request.referer = None;
+                item.request.authorization = None;
+                debrid_name = d.filename.map(|n| sanitize_filename(&n));
+                debrid_req = Some(item.request.clone());
+            }
+        }
         // Downloaded, but it failed its checksum: resuming it checks the file again (the
         // expected value may have been the wrong one) rather than fetching it a second time.
         if item.checksum_ok == Some(false) && item.path.is_file() && !item.segments.is_empty() && item.segments.iter().all(Segment::complete) {
@@ -2353,7 +2381,7 @@ impl Manager {
             };
             // The server's name can say a different type than the address did: file it in that
             // type's folder, unless a folder was asked for.
-            let server_name = p.filename.as_deref().filter(|_| item.request.filename.is_none()).map(sanitize_filename);
+            let server_name = p.filename.as_deref().map(sanitize_filename).or(debrid_name).filter(|_| item.request.filename.is_none());
             let dir = match (&server_name, &item.request.dir) {
                 (None, _) => None,
                 (Some(_), Some(d)) => Some(d.clone()),
@@ -2387,6 +2415,10 @@ impl Manager {
                 slot.last_modified = p.last_modified;
                 slot.segments = initial_segments(p.size, p.resumable, n);
                 item = (**slot).clone();
+            }
+            // The list keeps the host's link; this run goes on with the direct one.
+            if let Some(r) = &debrid_req {
+                item.request = r.clone();
             }
             // Now that its size is known.
             if let Some(why) = self.short_of_space(&item).await {

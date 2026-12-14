@@ -56,6 +56,7 @@ impl Default for OptionsDialog {
 struct Asked {
     integration: bool,
     scheduler: bool,
+    debrid: bool,
     check_updates: bool,
 }
 
@@ -191,6 +192,9 @@ impl App {
         });
         if asked.integration {
             self.show_integration = true;
+        }
+        if asked.debrid {
+            self.open_debrid();
         }
         if asked.scheduler {
             self.open_scheduler();
@@ -390,6 +394,12 @@ impl App {
             ui.add_enabled(f.limit_on, egui::DragValue::new(&mut f.limit_kb).range(1..=10_000_000).suffix(" KB/s"));
         });
         caption(ui, p, "Shared by every download, and applied at once. One download can have a lower limit of its own in its Properties.");
+
+        section(ui, "File hosts");
+        if ui.button("Debrid accounts…").clicked() {
+            asked.debrid = true;
+        }
+        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize or TorBox: file hosts' links at full speed through your own account.");
 
         section(ui, "Schedule");
         if ui.button("Queues and schedules…").clicked() {

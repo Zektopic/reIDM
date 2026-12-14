@@ -216,6 +216,15 @@ enum Cmd {
         #[arg(long)]
         at_once: Option<usize>,
     },
+    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox) for file hosts' links: list
+    /// them, `set` one's token (read from standard input, or REIDM_DEBRID_TOKEN), turn one `on` or
+    /// `off`, `remove` it, `check` it, or `test` a link.
+    Debrid {
+        /// `list` (the default), `set`, `on`, `off`, `remove`, `check` or `test`.
+        action: Option<String>,
+        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
+        target: Option<String>,
+    },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
     Gallery {
@@ -426,6 +435,87 @@ async fn api_call(method: reqwest::Method, path: &str, body: Option<serde_json::
 async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
     let text = api_call(reqwest::Method::POST, path, Some(body), Duration::from_secs(120)).await?;
     serde_json::from_str(&text).context("decoding the daemon's reply")
+}
+
+async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
+    use reidm_core::debrid::Service;
+    let service = || -> Result<Service> {
+        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize or torbox"))?;
+        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize or torbox"))
+    };
+    let saved = || async {
+        let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+        Ok::<Vec<serde_json::Value>, anyhow::Error>(v["debrid"].as_array().cloned().unwrap_or_default())
+    };
+    // The accounts as the settings take them back: tokens left out are kept.
+    let resend = |list: Vec<serde_json::Value>| list.into_iter().map(|a| serde_json::json!({ "service": a["service"], "enabled": a["enabled"], "endpoint": a["endpoint"] })).collect::<Vec<_>>();
+    match action {
+        "list" | "ls" => {
+            let v: serde_json::Value = serde_json::from_str(&api_get("/api/debrid").await?)?;
+            for a in v.as_array().into_iter().flatten() {
+                let state = match (a["configured"].as_bool(), a["enabled"].as_bool()) {
+                    (Some(true), Some(true)) => "on".to_string(),
+                    (Some(true), _) => "off".to_string(),
+                    _ => format!("not set (token: {})", a["token_page"].as_str().unwrap_or("")),
+                };
+                println!("{:<12} {state}", a["name"].as_str().unwrap_or(""));
+            }
+        }
+        "set" => {
+            let svc = service()?;
+            // Never an argument: other users can read a command line.
+            let token = match std::env::var("REIDM_DEBRID_TOKEN").ok().filter(|t| !t.trim().is_empty()) {
+                Some(t) => t,
+                None => {
+                    eprint!("{} token (from {}): ", svc.name(), svc.token_page());
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            let mut list: Vec<serde_json::Value> = resend(saved().await?).into_iter().filter(|a| a["service"] != serde_json::json!(svc)).collect();
+            list.push(serde_json::json!({ "service": svc, "token": token, "enabled": true }));
+            api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
+            match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {
+                Ok(i) => println!("{}: signed in as {}{}", svc.name(), i["user"].as_str().unwrap_or("?"), if i["premium"].as_bool() == Some(true) { ", premium" } else { ", not premium: file hosts' links need a premium account" }),
+                Err(e) => println!("{}: saved, but the check failed: {e:#}", svc.name()),
+            }
+        }
+        "on" | "off" | "remove" | "delete" => {
+            let svc = service()?;
+            let mut list = resend(saved().await?);
+            let Some(i) = list.iter().position(|a| a["service"] == serde_json::json!(svc)) else { bail!("there is no {} account: `reidm debrid set {}`", svc.name(), target.unwrap_or("")) };
+            if action == "on" || action == "off" {
+                list[i]["enabled"] = serde_json::json!(action == "on");
+            } else {
+                list.remove(i);
+            }
+            api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
+            println!("{}: {}", svc.name(), if action == "on" { "on" } else if action == "off" { "off" } else { "removed" });
+        }
+        "check" => {
+            let services: Vec<Service> = match target {
+                Some(_) => vec![service()?],
+                None => saved().await?.iter().filter_map(|a| serde_json::from_value(a["service"].clone()).ok()).collect(),
+            };
+            if services.is_empty() {
+                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox)");
+            }
+            for svc in services {
+                match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {
+                    Ok(i) => println!("{}: {}{}{}", svc.name(), i["user"].as_str().unwrap_or("?"), if i["premium"].as_bool() == Some(true) { ", premium" } else { ", not premium" }, i["expires"].as_str().map(|e| format!(" until {e}")).unwrap_or_default()),
+                    Err(e) => println!("{}: {e:#}", svc.name()),
+                }
+            }
+        }
+        "test" => {
+            let Some(url) = target else { bail!("`reidm debrid test LINK`") };
+            let d = api_post("/api/debrid/unrestrict", serde_json::json!({ "url": url })).await?;
+            println!("{} → {}{}", d["service"].as_str().unwrap_or(""), d["link"].as_str().unwrap_or(""), d["filename"].as_str().map(|f| format!("  ({f})")).unwrap_or_default());
+        }
+        other => bail!("unknown `reidm debrid {other}`: use list, set, on, off, remove, check or test"),
+    }
+    Ok(())
 }
 
 /// `1,3,5-9` (counted from 1) → the places `[0, 2, 4, 5, 6, 7, 8]`.
@@ -1386,6 +1476,7 @@ async fn main() -> Result<()> {
                 _ => println!("Click'n'Load: off"),
             }
         }
+        Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
         Cmd::Gallery { url, list, only, later, queue, dir } => {
             let queue = queue_number(queue.as_deref()).await?;
             let indices = only.as_deref().map(parse_numbers).transpose()?;

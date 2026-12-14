@@ -9,6 +9,47 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — Debrid accounts (0.19.0)
+
+**Context.** Mister Download Manager downloads file hosts' links through debrid accounts
+(Real-Debrid, AllDebrid, Premiumize, TorBox, and Mega-Debrid as experimental). Mister is GPL-3.0;
+this is written from each service's public API documentation, not its code.
+
+**Decision.** **Resolve at run time, not at add time.** The list keeps the file host's link (its
+key, what Properties shows, what Mark of the Web records); each run asks the account for a direct
+link, because direct links expire within hours and a download resumed tomorrow must still work.
+The run then is an ordinary HTTP download of the direct link — many connections, resume — with the
+host's cookies, Referer and authorization dropped, since they belong to the host. **Which links:**
+those whose host the service lists as supported (fetched per service, kept six hours), for the
+first enabled account that supports it; no account is asked about links it can't take, and a host
+both don't list is fetched directly as before. **Waiting:** AllDebrid's *delayed* links and
+TorBox's web downloads are polled every 5 s for up to five minutes. **Tokens** live in the
+settings file (written 0600 on Unix); the settings answer and `/api/debrid` give only
+`token_set`, and a patch that leaves a token out keeps the saved one — so the window can save a
+change without ever having the token, and never shows it. The CLI reads a token from standard input
+or `REIDM_DEBRID_TOKEN`, never an argument. Mega-Debrid is left out: Mister itself marks it
+experimental and its API is the least documented.
+
+**Alternatives.** Replacing the link at add time (expires; a resumed download would fail). Asking
+every account about every link (slow, and tells services about links that aren't theirs).
+Keeping tokens in the OS keychain (better on a desktop, but a server or Docker install has none;
+a follow-up).
+
+**Evidence.** Against a local stand-in for each API: Real-Debrid (Bearer token, form body,
+user), AllDebrid (a delayed link polled until ready), Premiumize (a folder, the largest file
+taken), TorBox (create, then request); refusals (a hoster error with its code, a 401 pointing at
+the token page, a host not supported, a non-http link refused). End to end: a
+`www.filehost.example` link (an unreachable host) downloaded through the account byte-for-byte,
+named *Holiday Movie.mkv* as the service said, the list keeping the host's link; with the token
+refused, the download failed saying so. That test first found the run going back to the host's
+link after the probe reloaded the item — fixed. Service: tokens never in any answer, kept when left
+out, required for a new service; 404 with no account for a host. Window under Xvfb (screenshot
+checked; the token fields were too narrow in the grid, fixed).
+
+**Follow-ups.** Magnets through a debrid account; the OS keychain for tokens.
+
+---
+
 ## 2026-12-12 — Image galleries through gallery-dl (0.18.0)
 
 **Context.** Mister Download Manager downloads image galleries through gallery-dl; reIDM had no

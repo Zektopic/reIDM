@@ -31,6 +31,10 @@ impl App {
                             self.open_gallery();
                             ui.close();
                         }
+                        if ui.button("Debrid accounts…").on_hover_text("File hosts' links through Real-Debrid, AllDebrid, Premiumize or TorBox").clicked() {
+                            self.open_debrid();
+                            ui.close();
+                        }
                         if ui.button("RSS feeds…").on_hover_text("Download new episodes and releases as their feeds list them").clicked() {
                             self.open_feeds();
                             ui.close();
