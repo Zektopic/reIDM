@@ -156,8 +156,11 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
     let mut files = 0;
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
-        let Some(out) = safe_path(dest, e.name()) else {
-            tracing::warn!("{}: skipped {:?}, which would land outside its folder", archive.display(), e.name());
+        // Names come from the archive's directory, as other programs read them, and must stay
+        // under the folder; a name that can't be decoded means a damaged archive.
+        let name = e.name().context("the archive is damaged: an entry's name can't be read")?.into_owned();
+        let Some(out) = safe_path(dest, &name) else {
+            tracing::warn!("{}: skipped {:?}, which would land outside its folder", archive.display(), name);
             continue;
         };
         if e.is_dir() {
@@ -178,7 +181,7 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
         let size = e.size();
         let copied = std::io::copy(&mut (&mut e).take(size.saturating_add(1)), &mut w)?;
         if copied > size {
-            bail!("{} is larger than the archive says; the archive is damaged", e.name());
+            bail!("{name} is larger than the archive says; the archive is damaged");
         }
         files += 1;
     }
