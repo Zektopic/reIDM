@@ -28,6 +28,10 @@ fn spawn_reaped(c: &mut Command) {
 }
 
 pub fn open_url(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        tracing::warn!("refusing to open non-http(s) URL");
+        return;
+    }
     #[cfg(windows)]
     let mut c = {
         let mut c = Command::new("rundll32");

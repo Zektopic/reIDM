@@ -452,8 +452,8 @@ impl Manager {
                         if let Some(t) = &it.torrent {
                             let folder = t.folder.clone().or_else(|| it.path.parent().map(Path::to_path_buf));
                             for f in t.files.iter().filter(|f| f.selected) {
-                                if let Some(dir) = &folder {
-                                    crate::disk::mark_from_internet(&dir.join(&f.path), &it.request.url, it.request.referer.as_deref());
+                                if let (Some(dir), Some(rel)) = (&folder, safe_relative_path(&f.path)) {
+                                    crate::disk::mark_from_internet(&dir.join(rel), &it.request.url, it.request.referer.as_deref());
                                 }
                             }
                         }
@@ -763,6 +763,24 @@ fn choose_target(
     }
 }
 
+/// Keep only strictly relative paths inside a torrent folder so tampered metadata or lists
+/// cannot touch files outside `folder`.
+fn safe_relative_path(raw: &str) -> Option<PathBuf> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let norm = raw.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for c in Path::new(&norm).components() {
+        match c {
+            std::path::Component::Normal(p) => out.push(p),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
 /// Delete the files a torrent's status records, and the directories that become empty — used
 /// when the engine has no copy of the torrent to delete (one finished before a restart). Anything
 /// else in the folder (another download's file, the user's) stays, and so does a folder that
@@ -770,7 +788,11 @@ fn choose_target(
 fn delete_recorded_files(t: &TorrentStatus, item_path: &Path) {
     let Some(folder) = &t.folder else { return };
     for f in t.files.iter().filter(|f| f.selected) {
-        let from = folder.join(f.path.replace('\\', "/"));
+        let Some(rel) = safe_relative_path(&f.path) else {
+            tracing::warn!("ignoring unsafe torrent file path {:?}", f.path);
+            continue;
+        };
+        let from = folder.join(rel);
         if let Err(e) = std::fs::remove_file(&from) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("could not delete {}: {e}", from.display());
@@ -976,5 +998,38 @@ mod tests {
     fn magnet_names() {
         assert_eq!(magnet_name("magnet:?xt=urn:btih:abc&dn=Big+Buck+Bunny%20%282008%29").as_deref(), Some("Big Buck Bunny (2008)"));
         assert_eq!(magnet_name("magnet:?xt=urn:btih:abc"), None);
+    }
+
+    #[test]
+    fn unsafe_torrent_paths_are_rejected_before_deletion() {
+        assert_eq!(safe_relative_path("sub/file.bin"), Some(PathBuf::from("sub/file.bin")));
+        assert_eq!(safe_relative_path(r"sub\file.bin"), Some(PathBuf::from("sub/file.bin")));
+        assert_eq!(safe_relative_path("../escape.txt"), None);
+        assert_eq!(safe_relative_path("a/../../escape.txt"), None);
+        assert_eq!(safe_relative_path("/etc/passwd"), None);
+        assert_eq!(safe_relative_path("a\0b"), None);
+
+        let d = std::env::temp_dir().join(format!("reidm-tor-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let folder = d.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = d.join("keep.txt");
+        let inside = folder.join("ok.bin");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::fs::write(&inside, b"bye").unwrap();
+
+        let status = TorrentStatus {
+            folder: Some(folder.clone()),
+            files: vec![
+                TorrentFile { path: "../keep.txt".into(), size: 4, done: 4, selected: true },
+                TorrentFile { path: outside.to_string_lossy().into_owned(), size: 4, done: 4, selected: true },
+                TorrentFile { path: "ok.bin".into(), size: 3, done: 3, selected: true },
+            ],
+            ..Default::default()
+        };
+        delete_recorded_files(&status, &folder);
+        assert!(outside.exists(), "files outside the torrent folder must never be deleted");
+        assert!(!inside.exists(), "valid files inside the folder are deleted");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

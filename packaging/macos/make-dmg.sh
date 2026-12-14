@@ -35,6 +35,8 @@ sign() {  # sign <path> [--deep]
 command -v dmgbuild >/dev/null || { echo "dmgbuild not found: python3 -m pip install dmgbuild" >&2; exit 1; }
 
 WORK=$(mktemp -d)
+ICONSET_DIR=$(mktemp -d)
+trap 'rm -rf "$WORK" "$ICONSET_DIR"' EXIT
 APP="$WORK/reIDM.app"
 BIN="$APP/Contents/MacOS"
 mkdir -p "$BIN" "$APP/Contents/Resources"
@@ -53,7 +55,7 @@ codesign -dv "$APP/Contents/MacOS/reidm-gui" 2>&1 | grep -E "^Identifier|^Signat
 
 # Icon: assemble an .icns from the PNGs we ship. Each slot gets the size drawn for it rather
 # than a resampled large one: the small sizes are drawn differently (bolder arrow, no letters).
-ICONSET=$(mktemp -d)/reidm.iconset
+ICONSET="$ICONSET_DIR/reidm.iconset"
 mkdir -p "$ICONSET"
 I="$ROOT/packaging/icon"
 cp "$I/reidm-16.png"   "$ICONSET/icon_16x16.png"
