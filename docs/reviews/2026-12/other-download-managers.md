@@ -42,6 +42,7 @@ Nothing was run on the host from these repositories: no `npm install`, no build,
 | Image galleries (gallery-dl) | — | — | ✔ | — |
 | Torrents and magnets | ✔ | ✔ | ✔ | — |
 | Queues, scheduler, speed limiter, *when done* | ✔ | ✔ | ✔ | ◐ |
+| Several named queues, each with a schedule and a speed limit | — | ✔ | ✔ | — |
 | Site grabber / link grabber | ✔ | ✔ | ✔ (packages) | — |
 | Archive extraction after download | — | — | ✔ (zip; 7z/rar via 7-Zip) | — |
 | Clipboard watch, drop target | ✔ | ✔ | ✔ | — |
@@ -118,6 +119,7 @@ Details worth knowing, met while making reIDM answer them:
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
 | — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
+| — | ✔ 0.16 — **Named queues**, each with its own schedule, speed limit and downloads at once | Prism, MDM | Asked for: "all the features" | medium |
 
 Not recommended now: debrid accounts and RSS (niche, account handling), Windows 7 builds, an
 Android app.

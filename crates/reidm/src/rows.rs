@@ -42,6 +42,9 @@ pub struct Row<'a> {
     pub resumable: bool,
     pub speed_limit: Option<u64>,
     pub scheduled: bool,
+    /// With `scheduled`: the named queue, when not *Download Later*.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'a str>,
     /// Its place in the queue; the lowest queued download starts first.
@@ -95,6 +98,7 @@ impl<'a> Row<'a> {
             resumable: it.resumable(),
             speed_limit: it.speed_limit,
             scheduled: it.scheduled,
+            queue: it.queue,
             note: it.note.as_deref(),
             order: it.order,
             checksum_ok: it.checksum_ok,

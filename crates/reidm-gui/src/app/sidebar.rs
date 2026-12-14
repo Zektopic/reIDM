@@ -9,6 +9,8 @@ impl App {
             .resizable(false)
             .frame(egui::Frame::NONE.fill(p.panel).inner_margin(egui::Margin::symmetric(6, 8)))
             .show(ui, |ui| {
+                // Many queues, or a short window: the tree scrolls rather than being cut off.
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.label(RichText::new("CATEGORIES").size(12.0).color(p.text_dim).strong());
                 ui.add_space(2.0);
 
@@ -70,12 +72,22 @@ impl App {
                 if tree_row(ui, p, 4.0, q.label(), Some(self.vm.counts.of(q)), self.view == q, |pt, r| icons::clock(pt, r, qcol)) {
                     self.view = q;
                 }
+                for (id, name) in self.named_queues() {
+                    let v = View::Named(id);
+                    if tree_row(ui, p, 4.0, &name, Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::clock(pt, r, qcol)) {
+                        self.view = v;
+                    }
+                }
+                if tree_row(ui, p, 4.0, "Queues and schedules…", None, false, |pt, r| icons::clock(pt, r, qcol)) {
+                    self.open_scheduler();
+                }
                 ui.add_space(8.0);
                 ui.label(RichText::new("GRABBER").size(12.0).color(p.text_dim).strong());
                 let gcol = p.text_dim;
                 if tree_row(ui, p, 4.0, "Site grabber…", None, false, |pt, r| icons::grabber(pt, r, gcol)) {
                     self.show_grabber = true;
                 }
+                });
             });
     }
 }

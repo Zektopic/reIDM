@@ -9,7 +9,7 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let c = &self.vm.counts;
-                    let (active, done, failed, queued) = (c.running, c.done, c.failed, c.queued);
+                    let (active, done, failed, queued) = (c.running, c.done, c.failed, c.queued + c.named.values().sum::<usize>());
 
                     let mut parts = vec![format!("{} total", c.total)];
                     if active > 0 {

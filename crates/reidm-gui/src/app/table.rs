@@ -37,6 +37,8 @@ impl App {
                                 "No downloads yet — use Add URL, or start a download in your browser."
                             } else if self.view == View::Queue {
                                 "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to queue."
+                            } else if matches!(self.view, View::Named(_)) {
+                                "This queue is empty. Add downloads with Download later…, or right-click a download › Move to this queue."
                             } else {
                                 "Nothing in this category."
                             })
@@ -348,6 +350,7 @@ impl App {
                     } else {
                         Vec::new()
                     };
+                    let named = self.named_queues();
                     match self.item(id).cloned() {
                         Some(it) => {
                             let area = egui::Area::new(egui::Id::new("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -385,6 +388,17 @@ impl App {
                                         pick(ui, "Remove from the scheduled queue", CtxCmd::Unqueue);
                                     } else if it.status != Status::Done {
                                         pick(ui, "Add to the scheduled queue", CtxCmd::Queue);
+                                    }
+                                    // With named queues: move into any of them.
+                                    if it.status != Status::Done && !named.is_empty() {
+                                        if it.queue.is_some() {
+                                            pick(ui, "Move to Download Later", CtxCmd::ToQueue(1, "Download Later".into()));
+                                        }
+                                        for (q, name) in &named {
+                                            if it.queue != Some(*q) {
+                                                pick(ui, &format!("Move to {name}"), CtxCmd::ToQueue(*q, name.clone()));
+                                            }
+                                        }
                                     }
                                     for (to, can) in &moves {
                                         if ui.add_enabled(*can, egui::Button::new(to.label())).clicked() {
@@ -432,6 +446,7 @@ impl App {
                     }
                     Some(CtxCmd::Queue) => self.set_queued(true),
                     Some(CtxCmd::Unqueue) => self.set_queued(false),
+                    Some(CtxCmd::ToQueue(q, name)) => self.move_to_queue(q, name),
                     Some(CtxCmd::Move(to)) => self.move_selected(to),
                     Some(CtxCmd::Props) => {
                         if let Some(id) = self.focus {
@@ -463,6 +478,8 @@ pub(super) enum CtxCmd {
     Refresh,
     Queue,
     Unqueue,
+    /// Into a queue, by number and name.
+    ToQueue(u32, String),
     Props,
     CopyUrl(String),
     Remove,

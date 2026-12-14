@@ -69,6 +69,9 @@ enum Cmd {
         /// Add to the scheduled queue without starting.
         #[arg(long)]
         later: bool,
+        /// Add to this queue (its name or number, as `reidm queue list` shows) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
         /// The addresses are pages with a video (YouTube and the many other sites yt-dlp
         /// supports): fetch the video through yt-dlp, which reIDM downloads on first use.
         /// FORMAT is a yt-dlp format selector; without one, the best video with its sound.
@@ -189,10 +192,29 @@ enum Cmd {
         /// `on` or `off`.
         action: Option<String>,
     },
-    /// Start or stop the scheduled queue now.
+    /// The queues: list them, start or stop one now, make, change or delete one, or move a
+    /// download into one. Without a queue, `start` and `stop` mean *Download Later*.
     Queue {
-        /// `start` or `stop`.
-        action: String,
+        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete` or `move`.
+        action: Option<String>,
+        /// The queue's name or number (`new`: its name); `move`: the download's number, then
+        /// the queue (`none` for no queue).
+        args: Vec<String>,
+        /// `new`/`set`: start the queue at this time of day (HH:MM); `off` for no start time.
+        #[arg(long)]
+        start: Option<String>,
+        /// `new`/`set`: stop the queue at this time of day (HH:MM); `off` for no stop time.
+        #[arg(long)]
+        stop: Option<String>,
+        /// `new`/`set`: the days the schedule runs, e.g. `mon,tue,fri`, `weekdays`, `weekend`; `all` for every day.
+        #[arg(long)]
+        days: Option<String>,
+        /// `new`/`set`: a speed limit its running downloads share, in KiB/s (0 for none).
+        #[arg(long)]
+        limit: Option<u64>,
+        /// `new`/`set`: how many of its downloads run at once (0 for no limit of its own).
+        #[arg(long)]
+        at_once: Option<usize>,
     },
     /// Give an unfinished download a new address for the same file (an expired link, a mirror).
     Refresh {
@@ -351,6 +373,165 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
 }
 
 /// GET from the daemon and return the body.
+/// `reidm queue new|set` options.
+struct QueueEdit {
+    start: Option<String>,
+    stop: Option<String>,
+    days: Option<String>,
+    limit: Option<u64>,
+    at_once: Option<usize>,
+}
+
+/// `mon,tue` / `weekdays` / `weekend` / `all` → Monday = 0 … Sunday = 6.
+fn parse_days(s: &str) -> Result<Vec<u8>> {
+    const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "all" | "every" | "daily" => return Ok(Vec::new()),
+        "weekdays" => return Ok(vec![0, 1, 2, 3, 4]),
+        "weekend" | "weekends" => return Ok(vec![5, 6]),
+        _ => {}
+    }
+    let mut out = Vec::new();
+    for d in s.split(',') {
+        let d = d.trim().to_ascii_lowercase();
+        // `mon`, `Monday`, `tues`: the first three letters name the day.
+        let Some(i) = NAMES.iter().position(|n| d.starts_with(n)) else { bail!("{d:?} is not a day (use mon,tue,… or weekdays, weekend, all)") };
+        if !out.contains(&(i as u8)) {
+            out.push(i as u8);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The queues as the service lists them.
+async fn queue_rows() -> Result<Vec<serde_json::Value>> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/queues").await?)?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+/// A queue named by its number or its name (any case), as its number.
+async fn queue_number(q: Option<&str>) -> Result<Option<u32>> {
+    let Some(q) = q.map(str::trim).filter(|q| !q.is_empty()) else { return Ok(None) };
+    let rows = queue_rows().await?;
+    let found = rows.iter().find(|r| r["id"].as_u64().map(|n| n.to_string()).as_deref() == Some(q) || r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(q)));
+    match found.and_then(|r| r["id"].as_u64()) {
+        Some(n) => Ok(Some(n as u32)),
+        None => bail!("there is no queue {q:?} (see `reidm queue list`)"),
+    }
+}
+
+fn describe_schedule(s: &serde_json::Value) -> String {
+    if !s["enabled"].as_bool().unwrap_or(false) {
+        return "no schedule".into();
+    }
+    let mut parts = Vec::new();
+    if let Some(t) = s["start"].as_str() {
+        parts.push(format!("starts {t}"));
+    }
+    if let Some(t) = s["stop"].as_str() {
+        parts.push(format!("stops {t}"));
+    }
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let days: Vec<&str> = s["days"].as_array().into_iter().flatten().filter_map(|d| d.as_u64()).filter_map(|d| NAMES.get(d as usize).copied()).collect();
+    if !days.is_empty() {
+        parts.push(days.join(","));
+    }
+    parts.join(", ")
+}
+
+async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result<()> {
+    let first = args.first().map(String::as_str);
+    match action {
+        "list" | "ls" => {
+            for r in queue_rows().await? {
+                let limit = r["speed_limit"].as_u64().unwrap_or(0);
+                let at_once = r["max_concurrent"].as_u64().unwrap_or(0);
+                let mut extra = Vec::new();
+                if limit > 0 {
+                    extra.push(format!("{} KiB/s", limit / 1024));
+                }
+                if at_once > 0 {
+                    extra.push(format!("{at_once} at once"));
+                }
+                let extra = if extra.is_empty() { String::new() } else { format!("; {}", extra.join(", ")) };
+                println!("{:>3}  {}  ({} download(s), {} running) — {}{extra}", r["id"], r["name"].as_str().unwrap_or(""), r["downloads"], r["running"], describe_schedule(&r["schedule"]));
+            }
+        }
+        "start" | "stop" => {
+            let n = match queue_number(first).await? {
+                // Download Later through its own endpoint, as before named queues.
+                None | Some(1) => api_post(&format!("/api/queue/{action}"), serde_json::json!({})).await?,
+                Some(q) => api_post(&format!("/api/queues/{q}/{action}"), serde_json::json!({})).await?,
+            };
+            println!("{} download(s) {}", n["count"].as_u64().unwrap_or(0), if action == "start" { "started" } else { "stopped" });
+        }
+        "new" | "set" | "delete" | "remove" => {
+            let settings: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+            let mut queues: Vec<reidm_core::QueueDef> = serde_json::from_value(settings["queues"].clone()).unwrap_or_default();
+            let Some(name) = first else { bail!("which queue? `reidm queue {action} NAME`") };
+            if args.len() > 1 {
+                bail!("put a name with spaces in quotes: `reidm queue {action} \"Night downloads\"`");
+            }
+            let idx = if action == "new" {
+                let id = queues.iter().map(|q| q.id).max().unwrap_or(reidm_core::DEFAULT_QUEUE) + 1;
+                queues.push(reidm_core::QueueDef { id, name: name.trim().to_string(), schedule: Default::default(), speed_limit: 0, max_concurrent: 0 });
+                queues.len() - 1
+            } else {
+                match queue_number(Some(name)).await? {
+                    Some(1) => bail!("Download Later is always there: its schedule is in Options › Scheduler"),
+                    Some(q) => queues.iter().position(|d| d.id == q).ok_or_else(|| anyhow::anyhow!("there is no queue {name:?}"))?,
+                    None => bail!("there is no queue {name:?}"),
+                }
+            };
+            if action == "delete" || action == "remove" {
+                let gone = queues.remove(idx);
+                api_post_empty("/api/settings", serde_json::json!({ "queues": queues })).await?;
+                println!("deleted {}; its downloads are in Download Later now", gone.name);
+                return Ok(());
+            }
+            let q = &mut queues[idx];
+            let time = |t: Option<String>, was: Option<String>| -> Result<Option<String>> {
+                match t.as_deref().map(str::trim) {
+                    None => Ok(was),
+                    Some("off" | "none" | "") => Ok(None),
+                    Some(t) => reidm_core::schedule::parse_hhmm(t).map(|_| Some(t.to_string())).ok_or_else(|| anyhow::anyhow!("{t:?} is not a time of day (use HH:MM)")),
+                }
+            };
+            let timed = edit.start.is_some() || edit.stop.is_some() || edit.days.is_some();
+            q.schedule.start = time(edit.start, q.schedule.start.take())?;
+            q.schedule.stop = time(edit.stop, q.schedule.stop.take())?;
+            if let Some(d) = edit.days {
+                q.schedule.days = parse_days(&d)?;
+            }
+            if timed {
+                q.schedule.enabled = q.schedule.start.is_some() || q.schedule.stop.is_some();
+            }
+            if let Some(l) = edit.limit {
+                q.speed_limit = l * 1024;
+            }
+            if let Some(n) = edit.at_once {
+                q.max_concurrent = n;
+            }
+            let shown = format!("{} (queue {})", q.name, q.id);
+            api_post_empty("/api/settings", serde_json::json!({ "queues": queues })).await?;
+            println!("{} {shown}", if action == "new" { "made" } else { "changed" });
+        }
+        "move" => {
+            let (Some(id), Some(q)) = (first, args.get(1)) else { bail!("`reidm queue move DOWNLOAD QUEUE` (QUEUE `none` for no queue)") };
+            let id: u64 = id.parse().map_err(|_| anyhow::anyhow!("{id:?} is not a download number"))?;
+            let queue = if q.eq_ignore_ascii_case("none") { None } else { queue_number(Some(q)).await? };
+            api_post_empty(&format!("/api/downloads/{id}/queue"), serde_json::json!({ "queue": queue })).await?;
+            match queue {
+                Some(_) => println!("download #{id} is in {q} now"),
+                None => println!("download #{id} is in no queue now"),
+            }
+        }
+        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete or move"),
+    }
+    Ok(())
+}
+
 async fn api_get(path: &str) -> Result<String> {
     api_call(reqwest::Method::GET, path, None, Duration::from_secs(30)).await
 }
@@ -687,10 +868,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, video: None, checksum: Some(sum) } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum) } => {
+            let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
             let sum = reidm_core::Checksum::parse(&sum)?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "checksum": sum });
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -709,7 +891,8 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, video: Some(format), checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None } => {
+            let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
@@ -719,7 +902,7 @@ async fn main() -> Result<()> {
             let mut results = Vec::new();
             for url in urls {
                 // Without --output, yt-dlp names the file after the video's title.
-                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "media": { "format": format } });
+                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": { "format": format } });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": url, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
@@ -727,7 +910,8 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, video: None, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: None } => {
+            let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
@@ -737,7 +921,7 @@ async fn main() -> Result<()> {
             for f in files {
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&f).with_context(|| format!("cannot read {f}"))?);
-                let body = serde_json::json!({ "url": "", "later": later, "torrent": { "data": data } });
+                let body = serde_json::json!({ "url": "", "later": later || queue.is_some(), "torrent": { "data": data } });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": f, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": f, "error": format!("{e:#}") }),
@@ -749,7 +933,7 @@ async fn main() -> Result<()> {
             }
             // `referer` applies to the whole batch; `output` (a file name) is only meaningful
             // for one URL.
-            let mut body = serde_json::json!({ "urls": urls, "later": later });
+            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue });
             if let Some(r) = referer {
                 body["referer"] = serde_json::Value::String(r);
             }
@@ -976,13 +1160,7 @@ async fn main() -> Result<()> {
                 _ => println!("Click'n'Load: off"),
             }
         }
-        Cmd::Queue { action } => {
-            if action != "start" && action != "stop" {
-                bail!("use `reidm queue start` or `reidm queue stop`");
-            }
-            let v = api_post(&format!("/api/queue/{action}"), serde_json::json!({})).await?;
-            println!("{} download(s) {}", v["count"].as_u64().unwrap_or(0), if action == "start" { "started" } else { "stopped" });
-        }
+        Cmd::Queue { action, args, start, stop, days, limit, at_once } => queue_command(action.as_deref().unwrap_or("list"), &args, QueueEdit { start, stop, days, limit, at_once }).await?,
         Cmd::Refresh { id, url } => {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");

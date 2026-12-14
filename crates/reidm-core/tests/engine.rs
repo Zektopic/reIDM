@@ -591,6 +591,67 @@ async fn stop_queue_pauses_only_scheduled_downloads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_named_queue_keeps_to_its_own_limits_and_leaves_the_others_alone() {
+    let srv = serve(Cfg::default());
+    {
+        let mut f = srv.cfg.files.lock().unwrap();
+        f.insert("/n1.bin".into(), body(384 << 10, 21));
+        f.insert("/n2.bin".into(), body(384 << 10, 22));
+        f.insert("/later.bin".into(), body(64 << 10, 23));
+        f.insert("/n3.bin".into(), body(64 << 10, 24));
+    }
+    let (m, dl, _dir) = manager("named", 2);
+    let night = reidm_core::QueueDef { id: 2, name: "Night".into(), schedule: Default::default(), speed_limit: 256 << 10, max_concurrent: 1 };
+    m.update_settings(SettingsPatch { max_concurrent: Some(4), queues: Some(vec![night]), ..Default::default() }).unwrap();
+    let into = |path: &str, queue: Option<u32>| m.add_with(Request { url: srv.url(path), dir: Some(dl.clone()), ..Default::default() }, AddOptions { queue, ..Default::default() }).unwrap().id;
+    let a = into("/n1.bin", Some(2));
+    let b = into("/n2.bin", Some(2));
+    let later = into("/later.bin", Some(1));
+    std::thread::sleep(Duration::from_millis(300));
+    for id in [a, b, later] {
+        assert_eq!(state(&m, id), Status::Paused, "a download added into a queue waits for it");
+    }
+    assert_eq!(m.get(a).unwrap().queue, Some(2));
+    assert_eq!(m.get(later).unwrap().queue, None, "queue 1 is Download Later");
+
+    // Starting Night starts only Night, one at a time, sharing its 256 KiB/s.
+    let t0 = Instant::now();
+    assert_eq!(m.start_queue_id(2), 2);
+    let mut both = false;
+    wait_until("Night finishes", || {
+        both |= state(&m, a) == Status::Running && state(&m, b) == Status::Running;
+        state(&m, a) == Status::Done && state(&m, b) == Status::Done
+    });
+    assert!(!both, "Night runs one download at a time");
+    // 768 KiB at 256 KiB/s, less the half-second burst, is at least 2.5 s.
+    assert!(t0.elapsed() >= Duration::from_millis(2300), "Night's limit was not kept: {:?}", t0.elapsed());
+    assert_eq!(state(&m, later), Status::Paused, "Download Later was not started with Night");
+
+    // A queue that is deleted hands its downloads to Download Later.
+    assert_eq!(m.get(a).unwrap().queue, None, "a finished download leaves its queue");
+    let c = into("/n3.bin", Some(2));
+    assert!(m.set_queue(c, Some(7)).is_err(), "there is no queue 7");
+    m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
+    let it = m.get(c).unwrap();
+    assert!(it.scheduled && it.queue.is_none(), "{it:?}");
+    assert_eq!(m.start_queue(), 2, "Download Later now holds both");
+    wait_until("Download Later finishes", || state(&m, c) == Status::Done && state(&m, later) == Status::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queues_that_clash_are_refused() {
+    let (m, _, _dir) = manager("queues", 1);
+    let q = |id: u32, name: &str| reidm_core::QueueDef { id, name: name.into(), schedule: Default::default(), speed_limit: 0, max_concurrent: 0 };
+    for bad in [vec![q(1, "Mine")], vec![q(2, "A"), q(3, "a")], vec![q(2, "A"), q(2, "B")], vec![q(2, " ")], vec![q(2, "Download later")]] {
+        assert!(m.update_settings(SettingsPatch { queues: Some(bad.clone()), ..Default::default() }).is_err(), "{bad:?}");
+    }
+    let bad_time = reidm_core::QueueDef { schedule: reidm_core::schedule::Schedule { enabled: true, start: Some("25:00".into()), ..Default::default() }, ..q(2, "Night") };
+    assert!(m.update_settings(SettingsPatch { queues: Some(vec![bad_time]), ..Default::default() }).is_err());
+    m.update_settings(SettingsPatch { queues: Some(vec![q(2, "Night"), q(5, "Work")]), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().queues.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn invalid_schedules_are_refused() {
     let (m, _, _dir) = manager("sched", 1);
     let bad = reidm_core::schedule::Schedule { enabled: true, start: Some("26:00".into()), ..Default::default() };

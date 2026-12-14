@@ -97,6 +97,8 @@ pub struct Item {
     pub speed_limit: Option<u64>,
     /// In the scheduled queue (*Download Later*).
     pub scheduled: bool,
+    /// With `scheduled`: the named queue, when not *Download Later*.
+    pub queue: Option<u32>,
     /// What a running download is busy with ("looking up the video"), when progress can't say.
     pub note: Option<String>,
     /// Connections transferring right now.
@@ -150,6 +152,8 @@ struct RowWire {
     #[serde(default)]
     scheduled: bool,
     #[serde(default)]
+    queue: Option<u32>,
+    #[serde(default)]
     note: Option<String>,
     #[serde(default)]
     connections: usize,
@@ -193,6 +197,7 @@ impl From<RowWire> for Item {
             resumable: w.resumable,
             speed_limit: w.speed_limit,
             scheduled: w.scheduled,
+            queue: w.queue,
             note: w.note,
             connections: w.connections,
             parts: w.parts,
@@ -333,6 +338,8 @@ pub enum View {
     Finished,
     /// The scheduled queue: everything added with *Download Later*.
     Queue,
+    /// A named queue, by number.
+    Named(u32),
 }
 
 impl View {
@@ -341,7 +348,8 @@ impl View {
             View::Category(c) => c.matches(it),
             View::Unfinished => it.status != Status::Done,
             View::Finished => it.status == Status::Done,
-            View::Queue => it.scheduled && it.status != Status::Done,
+            View::Queue => it.scheduled && it.queue.is_none() && it.status != Status::Done,
+            View::Named(q) => it.scheduled && it.queue == Some(*q) && it.status != Status::Done,
         }
     }
 
@@ -350,7 +358,8 @@ impl View {
             View::Category(c) => c.label(),
             View::Unfinished => "Unfinished",
             View::Finished => "Finished",
-            View::Queue => "Scheduled queue",
+            View::Queue => "Download Later",
+            View::Named(_) => "Queue",
         }
     }
 }
@@ -384,6 +393,9 @@ pub struct Settings {
     pub limit_enabled: bool,
     #[serde(default)]
     pub schedule: Schedule,
+    /// Named queues besides *Download Later*.
+    #[serde(default)]
+    pub queues: Vec<reidm_core::QueueDef>,
     #[serde(default)]
     pub folders: Folders,
     #[serde(default)]

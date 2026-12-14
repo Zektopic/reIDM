@@ -37,6 +37,7 @@ fn tools() -> Value {
                     "folder": { "type": "string", "description": "Folder to save into; reIDM's category folders when left out." },
                     "filename": { "type": "string", "description": "File name, for a single link." },
                     "later": { "type": "boolean", "description": "Add to Download Later instead of starting now." },
+                    "queue": { "type": "string", "description": "Add to this queue (its name, as reIDM shows it) instead of starting now; it starts with that queue's schedule." },
                     "quality": { "type": "string", "description": "For video pages: \"best\", \"audio\" (sound only, MP3), or a height such as \"720\". Video sites get \"best\" when left out." },
                     "referer": { "type": "string", "description": "The page the links come from, for servers that check it." }
                 },
@@ -309,6 +310,22 @@ impl<A: Api> Server<A> {
                     return Err("give between 1 and 100 links".into());
                 }
                 let filename = args["filename"].as_str().filter(|_| urls.len() == 1);
+                // A queue by its name (or number), as the user sees it.
+                let queue = match args["queue"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+                    None => None,
+                    Some(q) => {
+                        let all = self.api.get("/api/queues").await.map_err(e)?;
+                        let all = all.as_array().cloned().unwrap_or_default();
+                        let found = all.iter().find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(q)) || r["id"].as_u64().map(|n| n.to_string()).as_deref() == Some(q));
+                        match found {
+                            Some(r) => r["id"].as_u64(),
+                            None => {
+                                let names: Vec<&str> = all.iter().filter_map(|r| r["name"].as_str()).collect();
+                                return Err(format!("there is no queue {q:?}; the queues are: {}", names.join(", ")));
+                            }
+                        }
+                    }
+                };
                 let mut lines = Vec::new();
                 let mut data = Vec::new();
                 for url in &urls {
@@ -318,6 +335,7 @@ impl<A: Api> Server<A> {
                         "dir": args["folder"].as_str(),
                         "filename": filename,
                         "later": args["later"].as_bool().unwrap_or(false),
+                        "queue": queue,
                         "referer": args["referer"].as_str(),
                         "media": media,
                     });
@@ -570,6 +588,7 @@ mod tests {
                 "/api/downloads" => Value::Array(items),
                 "/api/status" => json!({ "version": "9.9.9", "free_space": [{ "free": 1u64 << 30 }] }),
                 "/api/settings" => json!({ "limit_enabled": false, "default_dir": "/dl" }),
+                "/api/queues" => json!([{ "id": 1, "name": "Download Later" }, { "id": 2, "name": "Night" }]),
                 p => {
                     let id: u64 = p.rsplit('/').next().unwrap().parse()?;
                     items.into_iter().find(|i| i["id"] == id).unwrap_or(Value::Null)
@@ -597,6 +616,18 @@ mod tests {
 
     async fn call(f: &Fake, m: Value) -> Value {
         Server::new(f).answer(&m).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_download_goes_into_a_queue_by_its_name() {
+        let f = Fake::with(vec![]);
+        let r = call(&f, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["https://h/a.iso"], "queue": "night" } } })).await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let calls = f.calls.lock().unwrap().clone();
+        assert_eq!(calls.last().unwrap().1["queue"], 2);
+        let r = call(&f, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["https://h/b.iso"], "queue": "Weekend" } } })).await;
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Download Later, Night"), "{r}");
     }
 
     #[tokio::test]

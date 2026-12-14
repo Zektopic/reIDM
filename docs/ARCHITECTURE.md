@@ -235,13 +235,22 @@ delivers nothing for `idle_timeout_secs` counts as failed. Errors that retrying 
 a disk error) stop the download at once.
 
 **Speed limits.** A token bucket (half a second of burst) shared by every connection of every
-download enforces the global limit; each download has its own bucket for its own limit, and a
-connection waits for both. Changing a limit applies to transfers already running.
+download enforces the global limit; each download has its own bucket for its own limit; a named
+queue with a limit has one bucket its running downloads share; and a connection waits for each
+that applies. Changing a limit applies to transfers already running.
 
-**Scheduler.** A task checks every 15 seconds whether the schedule's start or stop time was
-crossed since the last check — in local time, on the selected days — and starts or stops the
-scheduled queue. A stop time before the start time means the next morning. Missing a start
-while asleep starts the queue on waking, unless the stop time also passed.
+**Scheduler.** A task checks every 15 seconds whether a schedule's start or stop time was
+crossed since the last check — in local time, on the selected days — and starts or stops that
+queue: *Download Later*'s (`settings.schedule`), then each named queue's (`settings.queues`). A
+stop time before the start time means the next morning. Missing a start while asleep starts the
+queue on waking, unless the stop time also passed.
+
+**Queues.** *Download Later* is queue 1: `Item.scheduled` with no `Item.queue`. A named queue is
+`scheduled` plus `queue: Some(n)`, n ≥ 2, defined in `settings.queues` with its schedule, a shared
+speed limit and `max_concurrent`. `pump()` steps over a waiting download whose queue already runs
+its `max_concurrent`, and gives the ones it starts the queue's shared limiter. Deleting a queue
+from the settings moves its downloads to *Download Later* in the same update; a download that
+finishes leaves its queue.
 
 **Power.** Once a second the service looks at whether anything transfers (`power.rs`). While
 something does, and for 30 s after, it holds the system's sleep inhibitor (`keep_awake`; also
