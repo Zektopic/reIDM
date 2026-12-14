@@ -468,6 +468,9 @@ a new speed limit included, to transfers already running.
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
+| `browser_cookies` | which sites the browser's sign-in cookies are used for (from 0.21): `{ "mode": "all" \| "only" \| "except" \| "none", "sites": ["example.com"] }` (a site covers its subdomains). Others' downloads arrive without the browser's cookies |
+| `pause_when_metered` | wait while the connection is metered (Windows; Linux with NetworkManager) (from 0.21; off) |
+| `data_quota_mib`, `data_quota_per` | downloads wait once this many MiB were downloaded per `day` or `month` (from 0.21; 0 for none) |
 | `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
 | `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
@@ -739,6 +742,15 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
+
+## Statistics
+
+#### `GET /api/stats` · `DELETE /api/stats`
+
+From 0.21. `{ "today", "month", "total": { "bytes", "files", "failed" }, "days": [{ "date":
+"2026-12-12", "bytes", "files", "failed" }] (the last 30, oldest first), "hosts": [{ "host",
+"bytes" }] (the top 10) }`. `DELETE` forgets it all (`204`). `/api/status`'s `hold` says why
+downloads are waiting (a metered connection, a used-up data quota), or is `null`.
 
 ## Debrid accounts
 

@@ -245,6 +245,15 @@ queue: *Download Later*'s (`settings.schedule`), then each named queue's (`setti
 stop time before the start time means the next morning. Missing a start while asleep starts the
 queue on waking, unless the stop time also passed.
 
+**Statistics and holds.** Every three seconds a task adds what each running download received
+since the last look (and each run adds its last bytes as it ends) to today and to its site; files
+finished and failed are counted as runs end. The same task works out whether downloads should be
+held — the connection metered (asked once a minute, when the option is on), or the day's or month's
+bytes at the data quota. Holding stops each running download with `requeue` set, so it goes back
+to *waiting* when it stops, and makes `pump()` start nothing; lifting the hold just pumps.
+`/api/status` gives the reason. **Cookies:** every add path (`add`, `add_many_with`,
+`add_checked`) drops the request's cookie first unless `browser_cookies` allows its host.
+
 **Debrid.** When a plain HTTP download starts and an account is on, `run()` asks which enabled
 account's service lists the link's host (lists fetched once per six hours per service) and, if one
 does, that service's API for a direct link; the run then probes and fetches the direct link with
@@ -396,6 +405,8 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
 | `crates/reidm-gui/src/app/look.rs` | the window's look: the columns, colours and sounds windows, the mini window, speed history and its graph |
 | `crates/reidm-gui/src/sound.rs` | the chime (a WAV made in code), and playing a sound through the system's player |
+| `crates/reidm-core/src/stats.rs` | statistics: bytes per day and per site, files finished and failed (`stats.json`) |
+| `crates/reidm-core/src/network.rs` | whether the connection is metered, as Windows or NetworkManager says |
 | `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |

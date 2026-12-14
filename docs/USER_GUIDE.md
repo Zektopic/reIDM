@@ -16,6 +16,7 @@ Opening the window starts the service if it isn't running.
 - [Image galleries](#image-galleries)
 - [RSS feeds](#rss-feeds)
 - [Making the window yours](#making-the-window-yours)
+- [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
 - [Import and export](#import-and-export)
@@ -356,6 +357,30 @@ Everything here is under **View**, and saved for next time.
   is downloading; close it, or untick it, to put it away. **Open** shows the main window.
 
 A download's **Properties** show its speed over the last five minutes, with the peak.
+
+
+## Statistics, data quota and metered connections
+
+**Tasks › Statistics…** shows what was downloaded today, this month and in all (bytes, files
+finished, files failed), a bar a day for the last 30 days (hover a bar for its day), and the sites
+most downloaded from. Bytes count as they arrive, whatever the download is. **Clear statistics**
+forgets it all.
+
+**A data quota** (Options › Advanced › *Data quota*, in MiB; *Count the quota per month* for a
+monthly one): once that much was downloaded, downloads stop and wait — a bar across the top of the
+window says so — and carry on by themselves the next day (or month), or as soon as the quota is
+raised or set to 0.
+
+**Wait while the connection is metered** (Options › Advanced): when Windows, or NetworkManager on
+Linux, marks the connection as metered — a phone's hotspot, a capped mobile plan — downloads wait,
+and carry on by themselves on an unmetered one. reIDM asks the system once a minute. macOS doesn't
+say whether a connection is metered, so there this does nothing.
+
+**The browser's sign-in cookies** (Options › Advanced › *Use the browser's sign-in cookies only
+for*): sites separated by commas — `example.com` covers its subdomains. Empty is every site, as
+usual. Tick *… for every site except those instead* to turn the list around. A download from
+another site arrives without the browser's cookies, whichever extension, aria2 front-end or list
+it came from. From a terminal: `reidm cookies only example.com`, `reidm cookies none`.
 
 ## The speed limiter
 

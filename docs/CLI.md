@@ -20,6 +20,8 @@ reidm <command> [options]
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`limit`](#limit) | yes | show or set the speed limit |
+| [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
+| [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
 | [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
 | [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
@@ -267,6 +269,35 @@ already running. `RATE` is bytes per second, in binary units: `500K` = 500 KiB/s
 
 A limit for a single download is set in its Properties window, or with
 [`POST /api/downloads/{id}/limit`](API.md#per-download-speed-limit).
+
+### `stats`
+
+```text
+reidm stats           # today, this month, in all; the last 14 days; the top sites
+reidm stats --clear
+```
+
+```text
+$ reidm stats
+today         1.2 GiB      4 file(s)
+this month   13.4 GiB    174 file(s), 2 failed
+in all       53.8 GiB    674 file(s), 15 failed
+…
+```
+
+### `quota`, `metered`, `cookies`
+
+```text
+reidm quota                     # show it, and whether downloads are waiting for it
+reidm quota 5G                  # per day; 500M, 1.5T, or MiB
+reidm quota 50G --per month
+reidm quota off
+reidm metered on|off            # wait while the connection is metered (Windows, Linux)
+reidm cookies                   # which sites get the browser's sign-in cookies
+reidm cookies only example.com example.org
+reidm cookies except tracker.example
+reidm cookies all|none
+```
 
 ### `debrid`
 

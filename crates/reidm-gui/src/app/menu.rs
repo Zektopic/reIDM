@@ -35,6 +35,10 @@ impl App {
                             self.open_debrid();
                             ui.close();
                         }
+                        if ui.button("Statistics…").on_hover_text("What was downloaded each day, and from where").clicked() {
+                            self.open_stats();
+                            ui.close();
+                        }
                         if ui.button("RSS feeds…").on_hover_text("Download new episodes and releases as their feeds list them").clicked() {
                             self.open_feeds();
                             ui.close();

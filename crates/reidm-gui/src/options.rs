@@ -215,6 +215,14 @@ pub struct OptionsForm {
     pub extract_archives: Option<bool>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
+    pub pause_when_metered: Option<bool>,
+    pub quota_mib: Option<u64>,
+    /// The quota counts per month, not per day.
+    pub quota_monthly: Option<bool>,
+    /// The sites whose cookies may be used, comma-separated; empty for every site.
+    pub cookie_sites: Option<String>,
+    /// … every site but those.
+    pub cookie_except: Option<bool>,
     pub proxy: Option<ProxyForm>,
 }
 
@@ -267,6 +275,11 @@ impl OptionsForm {
             extract_archives: s.extract_archives,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
+            pause_when_metered: s.pause_when_metered,
+            quota_mib: s.data_quota_mib,
+            quota_monthly: s.data_quota_per.map(|p| p == reidm_core::QuotaPer::Month),
+            cookie_sites: s.browser_cookies.as_ref().map(|c| c.sites.join(", ")),
+            cookie_except: s.browser_cookies.as_ref().map(|c| c.mode == reidm_core::CookieMode::Except),
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
         }
     }
@@ -360,6 +373,18 @@ impl OptionsForm {
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
+        put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
+        put("data_quota_mib", opt(self.quota_mib, base.quota_mib), self.quota_mib.into());
+        put("data_quota_per", self.quota_monthly.is_some() && self.quota_monthly != base.quota_monthly, (if self.quota_monthly == Some(true) { "month" } else { "day" }).into());
+        if self.cookie_sites.is_some() && (self.cookie_sites != base.cookie_sites || self.cookie_except != base.cookie_except) {
+            let sites: Vec<String> = self.cookie_sites.as_deref().unwrap_or("").split([',', ' ', '\n']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let mode = match (sites.is_empty(), self.cookie_except == Some(true)) {
+                (true, _) => "all",
+                (false, true) => "except",
+                (false, false) => "only",
+            };
+            put("browser_cookies", true, serde_json::json!({ "mode": mode, "sites": sites }));
+        }
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
         }
@@ -579,6 +604,56 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.remote_access == Some(true),
     },
     Advanced {
+        key: "pause_when_metered",
+        label: "Wait while the connection is metered",
+        unit: "",
+        hint: "On a phone's hotspot or a capped plan, as the system marks it (Linux with NetworkManager, Windows), downloads wait and carry on by themselves on another connection.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.pause_when_metered.map(AdvValue::Flag),
+        set: |f, v| f.pause_when_metered = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "data_quota_mib",
+        label: "Data quota",
+        unit: "MiB",
+        hint: "Once this much was downloaded today (or this month), downloads wait until the next day (or month), or until the quota is raised. 0 for none. Tasks › Statistics shows what was used.",
+        kind: Kind::Num { min: 0, max: 1 << 40, default: 0 },
+        get: |f| f.quota_mib.map(AdvValue::Num),
+        set: |f, v| f.quota_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "data_quota_per",
+        label: "Count the quota per month",
+        unit: "",
+        hint: "Off: per day.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.quota_monthly.map(AdvValue::Flag),
+        set: |f, v| f.quota_monthly = Some(flag(v)),
+        applies: |f| f.quota_mib.is_some_and(|q| q > 0),
+    },
+    Advanced {
+        key: "browser_cookies",
+        label: "Use the browser's sign-in cookies only for",
+        unit: "",
+        hint: "Sites, separated by commas (example.com covers its subdomains). Empty: every site, as usual. A download from another site arrives without the browser's cookies.",
+        kind: Kind::Text { default: "", hint: "every site" },
+        get: |f| f.cookie_sites.clone().map(AdvValue::Text),
+        set: |f, v| f.cookie_sites = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "browser_cookies_except",
+        label: "… for every site except those instead",
+        unit: "",
+        hint: "Turns the list above around: the browser's cookies for every site but these.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.cookie_except.map(AdvValue::Flag),
+        set: |f, v| f.cookie_except = Some(flag(v)),
+        applies: |f| f.cookie_sites.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
         key: "extract_archives",
         label: "Extract archives when they finish",
         unit: "",
@@ -750,6 +825,7 @@ mod tests {
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
+            "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
@@ -918,6 +994,23 @@ mod tests {
         p.port = 8080;
         p.tidy_host();
         assert_eq!((p.host.as_str(), p.port), ("fe80::1", 8080), "a bare IPv6 address keeps its colons");
+    }
+
+    #[test]
+    fn the_cookie_rows_become_one_setting() {
+        let base = OptionsForm::from_settings(&loaded_08());
+        let mut f = base.clone();
+        f.cookie_sites = Some("a.com, b.org".into());
+        assert_eq!(f.changes(&base)["browser_cookies"], json!({ "mode": "only", "sites": ["a.com", "b.org"] }));
+        f.cookie_except = Some(true);
+        assert_eq!(f.changes(&base)["browser_cookies"]["mode"], "except");
+        f.cookie_sites = Some("  ".into());
+        assert_eq!(f.changes(&base)["browser_cookies"], json!({ "mode": "all", "sites": [] }), "empty is every site");
+        let mut q = base.clone();
+        q.quota_mib = Some(5120);
+        q.quota_monthly = Some(true);
+        let c = q.changes(&base);
+        assert_eq!((c["data_quota_mib"].as_u64(), c["data_quota_per"].as_str()), (Some(5120), Some("month")));
     }
 
     #[test]

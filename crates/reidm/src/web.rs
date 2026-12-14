@@ -831,6 +831,25 @@ async fn debrid_unrestrict(State(app): State<App>, h: HeaderMap, Json(b): Json<U
     }
 }
 
+/// What was downloaded: today, this month, in all; the last 30 days; the sites most downloaded
+/// from. `DELETE` clears it.
+async fn stats(State(app): State<App>, h: HeaderMap, method: axum::http::Method) -> Response {
+    let change = method == axum::http::Method::DELETE;
+    if let Err(c) = guard(&app, &h, change) {
+        return c.into_response();
+    }
+    if change {
+        let mgr = app.mgr.clone();
+        blocking(move || mgr.clear_statistics()).await;
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    Json(stats_json(&app.mgr)).into_response()
+}
+
+pub(crate) fn stats_json(mgr: &Manager) -> serde_json::Value {
+    serde_json::to_value(mgr.statistics().summary(30, 10)).unwrap_or_default()
+}
+
 /// The feeds, each with what it last did.
 async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, false) {
@@ -1535,6 +1554,14 @@ struct SettingsBody {
     /// saved for that service, since tokens are never sent back.
     #[serde(default)]
     debrid: Option<Vec<DebridBody>>,
+    #[serde(default)]
+    browser_cookies: Option<reidm_core::CookiePolicy>,
+    #[serde(default)]
+    pause_when_metered: Option<bool>,
+    #[serde(default)]
+    data_quota_mib: Option<u64>,
+    #[serde(default)]
+    data_quota_per: Option<reidm_core::QuotaPer>,
 }
 
 #[derive(Deserialize)]
@@ -1609,6 +1636,8 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         "offers": app.offers.lock().unwrap_or_else(|p| p.into_inner()).count(),
         // aria2 RPC and Click'n'Load: on or off, and why not when they should be on.
         "listeners": app.listeners.status(),
+        // Why downloads are held (a metered connection, a used-up data quota), if they are.
+        "hold": app.mgr.hold(),
     }))
     .into_response()
 }
@@ -1659,7 +1688,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     }
     let s = app.mgr.settings();
     let debrid_shown: Vec<serde_json::Value> = s.debrid.iter().map(|a| serde_json::json!({ "service": a.service, "enabled": a.enabled, "endpoint": a.endpoint, "token_set": !a.token.is_empty() })).collect();
-    Json(serde_json::json!({
+    let mut out = serde_json::json!({
         "default_dir": s.default_dir.to_string_lossy(),
         "connections": s.connections,
         "max_concurrent": s.max_concurrent,
@@ -1704,8 +1733,13 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "debrid": debrid_shown,
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
-    }))
-    .into_response()
+    });
+    // Beyond what one `json!` can nest.
+    out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
+    out["pause_when_metered"] = s.pause_when_metered.into();
+    out["data_quota_mib"] = s.data_quota_mib.into();
+    out["data_quota_per"] = serde_json::to_value(s.data_quota_per).unwrap_or_default();
+    Json(out).into_response()
 }
 
 /// The proxy as the API shows it: the password is never sent back, only whether there is one.
@@ -1800,6 +1834,10 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
                 Some(out)
             }
         },
+        browser_cookies: b.browser_cookies,
+        pause_when_metered: b.pause_when_metered,
+        data_quota_mib: b.data_quota_mib,
+        data_quota_per: b.data_quota_per,
     };
     let other = b.other_extensions;
     let listening = [
@@ -2166,6 +2204,7 @@ pub fn router(app: App) -> Router {
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
         .route("/api/galleries", post(gallery))
+        .route("/api/stats", get(stats).delete(stats))
         .route("/api/debrid", get(debrid))
         .route("/api/debrid/check", post(debrid_check))
         .route("/api/debrid/unrestrict", post(debrid_unrestrict))
@@ -2306,6 +2345,9 @@ mod tests {
     impl Server {
         fn get(&self, path: &str) -> reqwest::RequestBuilder {
             reqwest::Client::new().get(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token)
+        }
+        fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+            reqwest::Client::new().request(method, format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token)
         }
         fn post(&self, path: &str, body: serde_json::Value) -> reqwest::RequestBuilder {
             reqwest::Client::new().post(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token).json(&body)
@@ -2945,6 +2987,26 @@ mod tests {
         let r = s.post("/api/debrid/unrestrict", serde_json::json!({ "url": "https://1fichier.com/?x" })).send().await.unwrap();
         assert_eq!(r.status(), 404);
         assert_eq!(s.post("/api/debrid/check", serde_json::json!({ "service": "alldebrid" })).send().await.unwrap().status(), 502, "no such account");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn statistics_quota_metered_and_cookie_sites_round_trip() {
+        let s = server("stats", 0).await;
+        let body = serde_json::json!({ "browser_cookies": { "mode": "only", "sites": [" example.com ", ""] }, "pause_when_metered": true, "data_quota_mib": 2048, "data_quota_per": "month" });
+        let r = s.post("/api/settings", body).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+        let shown: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(shown["browser_cookies"], serde_json::json!({ "mode": "only", "sites": ["example.com"] }), "trimmed, empties dropped");
+        assert_eq!((shown["pause_when_metered"].as_bool(), shown["data_quota_mib"].as_u64(), shown["data_quota_per"].as_str()), (Some(true), Some(2048), Some("month")));
+        let r = s.post("/api/settings", serde_json::json!({ "browser_cookies": { "mode": "sometimes" } })).send().await.unwrap();
+        assert_eq!(r.status(), 422, "an unknown mode is refused");
+
+        let st: serde_json::Value = s.get("/api/stats").send().await.unwrap().json().await.unwrap();
+        assert_eq!(st["days"].as_array().unwrap().len(), 30);
+        assert!(st["today"]["bytes"].is_u64() && st["total"]["files"].is_u64() && st["hosts"].is_array(), "{st}");
+        assert_eq!(s.request(reqwest::Method::DELETE, "/api/stats").send().await.unwrap().status(), 204);
+        let status: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+        assert!(status["hold"].is_null(), "nothing held: {}", status["hold"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

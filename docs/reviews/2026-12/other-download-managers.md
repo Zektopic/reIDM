@@ -119,6 +119,7 @@ Details worth knowing, met while making reIDM answer them:
 | 9 | Interface languages | Prism, MDM | Reach | large, ongoing |
 | — | ✔ 0.15 — **Remote control from a phone**, **server / Docker** | MDM | "All the features" | medium |
 | — | ✔ 0.14 — **Hugging Face models by name**, **portable mode** | Prism; Prism, MDM, Awesome | Asked for: "all the features" | small |
+| — | ✔ 0.21 — **Statistics, data quota, metered-connection wait, per-site browser cookies** | Prism, MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.20 — **Mini window, speed graph, columns, sidebar sections, accent colours, sounds** | Prism, MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.19 — **Debrid accounts**: Real-Debrid, AllDebrid, Premiumize, TorBox | MDM | Asked for: "all the features" | medium |
 | — | ✔ 0.18 — **Image galleries** through gallery-dl, each file an ordinary download | MDM | Asked for: "all the features" | medium |

@@ -462,6 +462,15 @@ pub struct Settings {
     pub remote_port: Option<u16>,
     #[serde(default)]
     pub remote_password_set: Option<bool>,
+    /// Which sites the browser's cookies may be used for; `None` from a service that can't.
+    #[serde(default)]
+    pub browser_cookies: Option<reidm_core::CookiePolicy>,
+    #[serde(default)]
+    pub pause_when_metered: Option<bool>,
+    #[serde(default)]
+    pub data_quota_mib: Option<u64>,
+    #[serde(default)]
+    pub data_quota_per: Option<reidm_core::QuotaPer>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
