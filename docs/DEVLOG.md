@@ -9,6 +9,46 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-12 — Image galleries through gallery-dl (0.18.0)
+
+**Context.** Mister Download Manager downloads image galleries through gallery-dl; reIDM had no
+way to take a gallery's page.
+
+**Decision.** gallery-dl only *lists* (`--resolve-json`); every file becomes an ordinary reIDM
+download, so a 2,000-image profile gets many connections, resume, the queue, the speed limits and
+one row each, instead of disappearing into a child process. Names come from gallery-dl's metadata
+(`filename`, `extension`), made unique within the gallery; the folder is `Images/<site>/<gallery>`
+from the directory metadata (title, album, id, owner), slashes replaced so a title can't make
+folders. Each file carries the Referer gallery-dl asks for (`_http_headers`), else the gallery's
+page. `ytdl:` entries go through yt-dlp; `text:` entries are skipped. **Getting gallery-dl:** the
+project's stable executables are now on Codeberg with GPG signatures only; its official nightly
+builds (`gdl-org/builds`, linked from its README) are on GitHub, where the release API gives each
+file's SHA-256. reIDM fetches that build (Windows x64/x86, Linux x64, macOS), refuses a file whose
+SHA-256 differs, and checks daily, as for yt-dlp; elsewhere the `PATH`'s. A proxy goes to gallery-dl
+in a config file readable by this user only (never on the command line), and the browser's
+cookies, when given, in a cookies file likewise, both deleted after.
+
+**Alternatives.** Letting gallery-dl download (`gallery-dl -d`): one opaque process per gallery,
+no per-file progress, resume or queue. Verifying Codeberg's GPG signatures: an OpenPGP
+implementation for one file. Requiring the user to install gallery-dl: Windows users mostly
+can't.
+
+**Evidence.** Unit: a listing with a directory message, two files of one name, a `text:` entry,
+a `ytdl:` video, a percent-encoded name and a queued child gallery → the right names, folder,
+Referers; empty and non-JSON answers refused. Fetching, against a local stand-in for GitHub: a file
+whose SHA-256 differs is not installed; a matching one is, with its version stamp. Engine, with a
+stand-in gallery-dl script and a local image server: listing (arguments, cookies file removed
+after), adding one file into Download Later, adding all and both arriving byte-for-byte in
+`Images/examplesite/Trip_ Day 1/`, each with the right Referer, and gallery-dl's own error shown.
+MCP: `add_gallery` (twelve tools). Window under Xvfb: 24 files listed and ticked (screenshot
+checked); it also showed the *Download later ▾* glyph missing from the window's font, fixed to
+*Download later…* (also in #20).
+
+**Follow-ups.** The browser extension's "download this gallery"; gallery-dl's archive (skip what
+was downloaded before) for galleries that grow.
+
+---
+
 ## 2026-12-12 — RSS and Atom feeds (0.17.0)
 
 **Context.** Mister Download Manager watches RSS feeds and downloads what matches; reIDM had

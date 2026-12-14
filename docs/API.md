@@ -739,6 +739,18 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
 with `"ok": true`.
 
+## Image galleries
+
+#### `POST /api/galleries`
+
+From 0.18. `{ "url": "https://imgur.com/a/abc", "list": true }` lists a gallery through
+gallery-dl: `{ "url", "site", "title", "folder": "imgur/Holiday", "files": [{ "url", "name",
+"video", "referer", "user_agent" }] }`. Without `list`, adds them: `indices` (places in that list;
+all when missing), `dir` (a full path, instead of `<Images>/<site>/<gallery>`), `later`, `queue`,
+and `cookie` (the browser's, for a site behind a sign-in) →
+`{ "title", "folder", "results": [{ "name", "id", "outcome" } | { "name", "error" }] }`. `502` when
+gallery-dl can't read the page, with its reason. Listing a big profile can take minutes.
+
 ## RSS feeds
 
 From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once.

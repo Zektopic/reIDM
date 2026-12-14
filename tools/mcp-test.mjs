@@ -2,7 +2,7 @@
 // End-to-end test of `reidm mcp`, as an AI agent uses it: over stdin/stdout, against a
 // throw-away reIDM service (API on 61902) that `reidm mcp` has to start itself, and a local site.
 //
-//   1. the MCP handshake, and the eleven tools listed with their schemas;
+//   1. the MCP handshake, and the twelve tools listed with their schemas;
 //   2. the first tool call starts reIDM's service;
 //   3. add_download of two files, wait_for_download until done, byte for byte;
 //   4. list_downloads (finished, search), get_download;
@@ -116,7 +116,7 @@ async function main() {
   check('the handshake answers with the protocol version and reIDM', init.result?.protocolVersion === '2025-06-18' && init.result.serverInfo.name === 'reidm', JSON.stringify(init.result?.serverInfo));
   c.notify('notifications/initialized', {});
   const tools = (await c.request('tools/list', {})).result.tools;
-  check('eleven tools, each with a schema', tools.length === 11 && tools.every((t) => t.inputSchema?.type === 'object'), tools.map((t) => t.name).join(', '));
+  check('twelve tools, each with a schema', tools.length === 12 && tools.every((t) => t.inputSchema?.type === 'object'), tools.map((t) => t.name).join(', '));
 
   check('reIDM is not running before the first call', !(await portOpen(UI_PORT)));
   const add = await c.tool('add_download', { urls: [`${SITE}/a.bin`, `${SITE}/b.bin`] });
@@ -162,7 +162,7 @@ async function main() {
     await client.connect(new StdioClientTransport({ command: path.join(BIN, 'reidm'), args: ['mcp'], env }));
     const listed = await client.listTools();
     const status = await client.callTool({ name: 'get_status', arguments: {} });
-    check('the official MCP client connects, lists the tools and calls one', listed.tools.length === 11 && /reIDM/.test(status.content[0].text), status.content[0].text);
+    check('the official MCP client connects, lists the tools and calls one', listed.tools.length === 12 && /reIDM/.test(status.content[0].text), status.content[0].text);
     await client.close();
   }
 }
