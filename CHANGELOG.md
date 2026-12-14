@@ -15,6 +15,11 @@
   line with Rust's `x86_64-win7-windows-msvc` target (the window doesn't build for it yet); see
   BUILDING.md. Not tested on Windows 7, not in releases.
 
+### Security
+
+* Updated three libraries with published security advisories: **zip** 9 (unpacking downloaded
+  archives), **rustls** 0.23.49 (every encrypted connection) and **cookie** 0.18.4.
+
 ## 0.23.0
 
 ### Added
