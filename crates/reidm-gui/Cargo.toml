@@ -18,7 +18,7 @@ directories.workspace = true
 
 egui = "0.36"
 egui_extras = "0.36"
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Window icon only; the packaged formats carry their own copies.
 png = "0.18"
