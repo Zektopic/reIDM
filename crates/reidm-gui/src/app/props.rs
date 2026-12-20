@@ -30,6 +30,8 @@ impl App {
         let (mut limit_on, mut limit_kb) = (st.limit_on, st.limit_kb);
         let (mut algo, mut expected, verifying, verified) = (st.algo, st.expected.clone(), st.verifying.is_some(), st.verified.clone());
         let mut verify = false;
+        let mut ticks = st.ticks.clone();
+        let mut apply_files: Option<Vec<usize>> = None;
         egui::Window::new(it.file_name())
             .id(egui::Id::new("props"))
             .open(&mut open)
@@ -202,15 +204,27 @@ impl App {
                     let empty = std::collections::VecDeque::new();
                     look::speed_graph(ui, p, self.speed_hist.get(&it.id).unwrap_or(&empty));
                 }
-                // A torrent's files, each with its own progress.
+                // A torrent's files, each with its own progress, ticked to download: the choice
+                // made when it was added can be changed here.
                 if let Some(t) = detail.as_ref().and_then(|d| d.torrent.as_ref()).filter(|t| t.files.len() > 1 || t.files.iter().any(|f| !f.selected)) {
+                    let service: Vec<bool> = t.files.iter().map(|f| f.selected).collect();
+                    // Once the service has the choice the window made, the service's is shown again.
+                    if ticks.as_ref() == Some(&service) {
+                        ticks = None;
+                    }
+                    let mut shown = ticks.clone().unwrap_or_else(|| service.clone());
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Files").strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Files").strong());
+                        let chosen: u64 = t.files.iter().zip(&shown).filter(|(_, on)| **on).map(|(f, _)| f.size).sum();
+                        label(ui, p, &format!("{} of {} chosen · {}", shown.iter().filter(|on| **on).count(), t.files.len(), size_human(chosen)));
+                    });
+                    let mut changed = false;
                     // Only the files in view are laid out: a torrent can hold tens of thousands.
                     egui::ScrollArea::vertical().max_height(160.0).show_rows(ui, 18.0, t.files.len(), |ui, range| {
                         egui::Grid::new("torrent-files").num_columns(3).spacing(Vec2::new(10.0, 3.0)).min_row_height(15.0).show(ui, |ui| {
-                            for f in &t.files[range] {
-                                ui.label(RichText::new(&f.path).size(12.0).color(if f.selected { p.text } else { p.text_dim }));
+                            for (f, on) in t.files[range.clone()].iter().zip(shown[range].iter_mut()) {
+                                changed |= ui.checkbox(on, RichText::new(&f.path).size(12.0).color(if *on { p.text } else { p.text_dim })).changed();
                                 ui.label(RichText::new(size_human(f.size)).size(12.0).color(p.text_dim));
                                 let txt = if !f.selected { "skipped".to_string() } else if f.size == 0 { "100%".into() } else { format!("{:.0}%", f.done as f64 * 100.0 / f.size as f64) };
                                 ui.label(RichText::new(txt).size(12.0));
@@ -218,6 +232,21 @@ impl App {
                             }
                         });
                     });
+                    if changed {
+                        ticks = Some(shown.clone());
+                    }
+                    if ticks.is_some() {
+                        ui.horizontal(|ui| {
+                            let any = shown.iter().any(|on| *on);
+                            if ui.add_enabled(any, egui::Button::new("Apply")).clicked() {
+                                apply_files = Some(shown.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect());
+                            }
+                            if ui.button("Undo").clicked() {
+                                ticks = None;
+                            }
+                            label(ui, p, if any { "Ticked files are downloaded; unticked ones stop and keep what they have." } else { "Tick at least one file." });
+                        });
+                    }
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -250,6 +279,7 @@ impl App {
                 });
             });
         if let Some(st) = &mut self.props {
+            st.ticks = ticks;
             st.limit_on = limit_on;
             st.limit_kb = limit_kb;
             st.algo = algo;
@@ -272,6 +302,20 @@ impl App {
                         None => "This download's own limit is off".into(),
                     }),
                     Err(e) => app.toast(format!("Could not set the limit: {e}")),
+                })
+            });
+        }
+        if let Some(files) = apply_files {
+            self.cmd.run(move |c| {
+                let r = c.post(&format!("/api/downloads/{id}/files"), serde_json::json!({ "files": files }));
+                reply(move |app: &mut App| match r {
+                    Ok(_) => app.toast("The torrent's files are chosen"),
+                    Err(e) => {
+                        app.toast(format!("Could not choose its files: {e}"));
+                        if let Some(st) = app.props.as_mut().filter(|st| st.id == id) {
+                            st.ticks = None;
+                        }
+                    }
                 })
             });
         }

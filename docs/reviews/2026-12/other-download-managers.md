@@ -143,11 +143,11 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | Feature | From | reIDM 0.24 |
 |---|---|---|
 | **Torrents** | | |
-| Choose a torrent's files again after adding it | Prism, MDM | — (librqbit can: `update_only_files`) |
+| Choose a torrent's files again after adding it | Prism, MDM | ✔ 0.25: Properties or *Choose files…*; a finished torrent downloads a file ticked later |
 | Priorities per file and folder (Maximum, High, Normal, Skip) | MDM | ◐ each file is downloaded or skipped; librqbit has no priority levels |
-| A folder watched for `.torrent` files; several opened at once | MDM | — |
-| File names to leave out, unticked in *Add torrent* and skipped by RSS rules | MDM | — |
-| A magnet's named peers (`x.pe`), a peer added by address | MDM | — (librqbit takes peers when a torrent is added) |
+| A folder watched for `.torrent` files; several opened at once | MDM | ✔ 0.25: Options › Torrents › *Watched folder*; *Browse .torrent…* and dropping take several |
+| File names to leave out, unticked in *Add torrent* and skipped by RSS rules | MDM | ✔ 0.25: *Files to leave out*, for every torrent whose files aren't chosen by hand |
+| A magnet's named peers (`x.pe`), a peer added by address | MDM | ✔ 0.25: `x.pe`, and *Peers to try first* in Add torrent (librqbit takes peers only when a torrent is added) |
 | Edit a running torrent's trackers, ban a peer, rename a file inside a torrent | MDM | ✗ librqbit 9 has no calls for them |
 | Protocol encryption (MSE/PE), web seeds | MDM | ✗ librqbit 9 implements neither |
 | Stop seeding once enough other seeds share | MDM | ◐ the share ratio |

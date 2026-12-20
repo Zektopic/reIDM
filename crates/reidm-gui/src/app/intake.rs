@@ -161,7 +161,7 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        let mut torrents = 0;
+        let mut torrents = Vec::new();
         let mut refused = Vec::new();
         for d in classify(&dropped, |path| {
             // Shortcut files are a few hundred bytes; anything big isn't one.
@@ -180,19 +180,16 @@ impl App {
                     self.add.urls = text;
                     self.open_add();
                 }
-                Dropped::Torrent(path) => {
-                    torrents += 1;
-                    if torrents == 1 {
-                        self.torrent.open_with_file(&path, &self.client);
-                    }
-                }
+                Dropped::Torrent(path) => torrents.push(path),
                 Dropped::Import(path) => self.import_path(&path),
                 Dropped::Unsupported(name) => refused.push(name),
             }
         }
-        if torrents > 1 {
-            self.toast(format!("Opened the first of {torrents} torrents; add the others one at a time"));
-        } else if !refused.is_empty() {
+        // Several: Add torrent offers them one after another.
+        if !torrents.is_empty() {
+            self.torrent.open_with_files(torrents, &self.client);
+        }
+        if !refused.is_empty() {
             self.toast(format!("reIDM can't add {}: drop links, .torrent files, or .txt lists", refused.join(", ")));
         }
     }

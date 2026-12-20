@@ -99,6 +99,63 @@ pub fn magnet_name(url: &str) -> Option<String> {
     q.split('&').find_map(|kv| kv.strip_prefix("dn=")).map(|v| percent_encoding::percent_decode_str(&v.replace('+', " ")).decode_utf8_lossy().into_owned()).filter(|n| !n.is_empty())
 }
 
+/// The peers a magnet link names (`x.pe=host:port`), to try before any others: a seeder on
+/// the same network, say, or one the link's site runs. At most [`NAMED_PEERS`] of them.
+pub fn magnet_peers(url: &str) -> Vec<String> {
+    let u = url.trim();
+    if !(u.len() >= 7 && u[..7].eq_ignore_ascii_case("magnet:")) {
+        return Vec::new();
+    }
+    let Some((_, q)) = u.split_once('?') else { return Vec::new() };
+    q.split('&')
+        .filter_map(|kv| kv.strip_prefix("x.pe="))
+        .map(|v| percent_encoding::percent_decode_str(v).decode_utf8_lossy().trim().to_string())
+        .filter(|v| !v.is_empty())
+        .take(NAMED_PEERS)
+        .collect()
+}
+
+/// The most peers taken from a magnet link or a request: a link is a stranger's text, and each
+/// named host may cost a look-up.
+const NAMED_PEERS: usize = 20;
+
+/// Peers as the engine takes them. `ip:port` is used as it is; `host:port` is looked up, briefly,
+/// and a name that doesn't resolve in time is left out rather than waited on.
+async fn peer_addrs(peers: &[String]) -> Vec<std::net::SocketAddr> {
+    let mut out: Vec<std::net::SocketAddr> = Vec::new();
+    for p in peers.iter().take(NAMED_PEERS) {
+        match p.parse::<std::net::SocketAddr>() {
+            Ok(a) => out.push(a),
+            Err(_) => match tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host(p.as_str())).await {
+                Ok(Ok(found)) => out.extend(found.take(2)),
+                _ => tracing::info!("torrent peer {p:?} was left out: it is not an address, or its name did not resolve"),
+            },
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|a| seen.insert(*a));
+    out
+}
+
+/// Whether the settings' patterns leave out a torrent's file. `path` is the file's path inside
+/// the torrent, with `/` between folders; a pattern with a `/` is matched against all of it,
+/// any other against the file's name alone.
+pub fn left_out(patterns: &[String], path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    patterns.iter().any(|p| crate::hf::glob(p, if p.contains('/') { path } else { name }))
+}
+
+/// Which of a torrent's files to download when none were chosen by hand: all but those the
+/// patterns leave out. `None` means every file — also when the patterns would leave out all of
+/// them, which is likelier a pattern too wide than a wish to download nothing.
+pub fn leave_out_selection(patterns: &[String], paths: &[String]) -> Option<Vec<bool>> {
+    if patterns.is_empty() {
+        return None;
+    }
+    let keep: Vec<bool> = paths.iter().map(|p| !left_out(patterns, p)).collect();
+    (keep.iter().any(|k| *k) && keep.iter().any(|k| !*k)).then_some(keep)
+}
+
 fn hash_hex(h: &librqbit::dht::Id20) -> String {
     h.as_string()
 }
@@ -176,7 +233,8 @@ impl Manager {
 
     /// Add a torrent from a `.torrent` file's bytes: a copy is kept in the data folder, and the
     /// download is known by its info hash, as one added by magnet link is.
-    pub fn add_torrent_file(&self, bytes: &[u8], files: Option<Vec<usize>>, later: bool) -> Result<AddOutcome> {
+    /// `peers` (`ip:port` or `host:port`) are tried before any others.
+    pub fn add_torrent_file(&self, bytes: &[u8], files: Option<Vec<usize>>, peers: Vec<String>, later: bool) -> Result<AddOutcome> {
         if bytes.len() > MAX_TORRENT_FILE {
             bail!("that file is larger than {} MiB, too large to be a .torrent", MAX_TORRENT_FILE >> 20);
         }
@@ -186,7 +244,7 @@ impl Manager {
         let file = self.keep_torrent_file(&hash, bytes)?;
         let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
         let url = format!("magnet:?xt=urn:btih:{hash}{}", if name.is_empty() { String::new() } else { format!("&dn={}", enc(&name)) });
-        let req = Request { url, torrent: Some(TorrentRequest { files, file: Some(file), peers: Vec::new() }), ..Default::default() };
+        let req = Request { url, torrent: Some(TorrentRequest { files, file: Some(file), peers }), ..Default::default() };
         self.add_with(req, AddOptions { later, ..Default::default() })
     }
 
@@ -316,17 +374,29 @@ impl Manager {
             (None, Some(_)) => None,
             (None, None) => bail!("give a magnet link, a .torrent address, or a .torrent file"),
         };
+        let peers = match bytes {
+            None => peer_addrs(&magnet_peers(url.unwrap_or_default())).await,
+            Some(_) => Vec::new(),
+        };
         let add = match bytes {
             Some(b) => AddTorrent::from_bytes(b),
             None => AddTorrent::from_url(url.unwrap_or_default().trim().to_string()),
         };
-        let r = tokio::time::timeout(Duration::from_secs(120), s.add_torrent(add, Some(AddTorrentOptions { list_only: true, ..Default::default() })))
+        let opts = AddTorrentOptions { list_only: true, initial_peers: (!peers.is_empty()).then_some(peers), ..Default::default() };
+        let r = tokio::time::timeout(Duration::from_secs(120), s.add_torrent(add, Some(opts)))
             .await
             .context("no peer described the torrent within two minutes; it may have no one sharing it")??;
         let AddTorrentResponse::ListOnly(l) = r else {
             bail!("that torrent is already in reIDM");
         };
-        let files: Vec<TorrentFile> = l.info.iter_file_details().map(|f| TorrentFile { path: f.filename.to_vec().join("/"), size: f.len, done: 0, selected: true }).collect();
+        let mut files: Vec<TorrentFile> = l.info.iter_file_details().map(|f| TorrentFile { path: f.filename.to_vec().join("/"), size: f.len, done: 0, selected: true }).collect();
+        // Those the settings leave out come unticked; the user may still tick them.
+        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+        if let Some(keep) = leave_out_selection(&self.settings().torrent_leave_out, &paths) {
+            for (f, k) in files.iter_mut().zip(keep) {
+                f.selected = k;
+            }
+        }
         Ok(TorrentInfo {
             name: l.info.name().map(|n| n.to_string()).unwrap_or_default(),
             info_hash: hash_hex(&l.info_hash),
@@ -474,8 +544,10 @@ impl Manager {
     /// files go, and add it. `None` when stopped meanwhile.
     async fn add_to_session(&self, id: u64, live: &Live, s: &Arc<Session>, item: &Item) -> Result<Option<Arc<librqbit::ManagedTorrent>>> {
         let req = item.request.torrent.clone().unwrap_or_default();
-        let peers: Vec<std::net::SocketAddr> = req.peers.iter().filter_map(|p| p.parse().ok()).collect();
         let url = item.request.url.trim();
+        // The request's own peers, then those the magnet link names.
+        let named: Vec<String> = req.peers.iter().cloned().chain(magnet_peers(url)).collect();
+        let peers = peer_addrs(&named).await;
         // Its description first. A magnet link's comes from peers, which can take a while; it
         // is then kept as a .torrent, so this is asked of them only once.
         let bytes = match &req.file {
@@ -524,11 +596,18 @@ impl Manager {
         };
         let name = l.info.name().map(|n| n.to_string()).unwrap_or_default();
         let details: Vec<(PathBuf, u64)> = l.info.iter_file_details().map(|f| (f.filename.to_pathbuf(), f.len)).collect();
-        let selected = req.files.clone();
+        // Files not chosen by hand: all of them, but those the settings leave out.
+        let selected: Option<Vec<usize>> = req.files.clone().or_else(|| {
+            let paths: Vec<String> = l.info.iter_file_details().map(|f| f.filename.to_vec().join("/")).collect();
+            let keep = leave_out_selection(&self.settings().torrent_leave_out, &paths)?;
+            tracing::info!("download {id}: {} of the torrent's {} files left out, as Options › Torrents says", keep.iter().filter(|k| !**k).count(), keep.len());
+            Some(keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect())
+        });
+        let wanted: HashSet<usize> = selected.iter().flatten().copied().collect();
         let files: Vec<TorrentFile> = details
             .iter()
             .enumerate()
-            .map(|(i, (p, len))| TorrentFile { path: p.to_string_lossy().into_owned(), size: *len, done: 0, selected: selected.as_ref().is_none_or(|s| s.contains(&i)) })
+            .map(|(i, (p, len))| TorrentFile { path: p.to_string_lossy().into_owned(), size: *len, done: 0, selected: selected.is_none() || wanted.contains(&i) })
             .collect();
 
         // Where: recorded, and saved, before the engine creates a single file — so that from
@@ -565,6 +644,8 @@ impl Manager {
             it.path = target.path.clone();
             if let Some(r) = it.request.torrent.as_mut() {
                 r.file = Some(file);
+                // Kept, so the engine is given the same choice when it adds the torrent again.
+                r.files = selected.clone();
             }
             let t = it.torrent.get_or_insert_with(Default::default);
             t.info_hash = hash.clone();
@@ -578,7 +659,7 @@ impl Manager {
 
         let opts = AddTorrentOptions {
             output_folder: Some(target.folder.to_string_lossy().into_owned()),
-            only_files: req.files.clone(),
+            only_files: selected,
             // Only reIDM's own files are ever written over: those of a torrent it began, which
             // it is carrying on. A new torrent's files are created new, and the engine refuses
             // to touch any file that is already there.
@@ -729,6 +810,154 @@ impl Manager {
 /// or the user's own: a torrent of several files gets a folder of its own named after it
 /// (`Name (1)` when `Name` is taken), and a torrent of one file goes into the download's folder,
 /// or, when a file of that name is already there, into a folder of its own beside it.
+impl Manager {
+    /// Choose again which of a torrent's files to download, after adding it. Files chosen now
+    /// that are not complete make a finished torrent a download again; files no longer chosen
+    /// stop downloading and keep what they have.
+    pub async fn set_torrent_files(&self, id: u64, files: Vec<usize>) -> Result<()> {
+        let it = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
+        let t = it
+            .torrent
+            .as_ref()
+            .filter(|t| !t.files.is_empty() && !t.info_hash.is_empty())
+            .context("a torrent's files are known once it has started: start it first, or choose them in Add torrent")?;
+        let count = t.files.len();
+        let chosen: std::collections::BTreeSet<usize> = files.into_iter().collect();
+        if chosen.is_empty() {
+            bail!("choose at least one file; to download none of it, remove the torrent");
+        }
+        if let Some(bad) = chosen.iter().find(|i| **i >= count) {
+            bail!("this torrent has {count} file(s); there is no file {bad}");
+        }
+        // The engine first. It keeps its own record of which files it fetches and would carry
+        // on with the old choice when it next starts, so it is started now if need be.
+        let s = self.session().await?;
+        if let Some(h) = Self::handle(&s, &t.info_hash) {
+            if matches!(h.stats().state, librqbit::TorrentStatsState::Initializing { .. }) {
+                bail!("it is checking what is already on disk; choose its files once that is done");
+            }
+            let set: HashSet<usize> = chosen.iter().copied().collect();
+            bounded(s.update_only_files(&h, &set)).await?;
+        }
+        let more = {
+            let mut db = self.0.db.lock().unwrap();
+            let it = db.items.get_mut(&id).context("the download was removed")?;
+            if let Some(r) = it.request.torrent.as_mut() {
+                r.files = (chosen.len() < count).then(|| chosen.iter().copied().collect());
+            }
+            let done = it.status == Status::Done;
+            let t = it.torrent.as_mut().context("the download is no longer a torrent")?;
+            for (i, f) in t.files.iter_mut().enumerate() {
+                f.selected = chosen.contains(&i);
+            }
+            let size = t.files.iter().filter(|f| f.selected).map(|f| f.size).sum();
+            let more = done && t.files.iter().any(|f| f.selected && f.done < f.size);
+            if more {
+                t.seeding = false;
+                t.peers = 0;
+                it.status = Status::Queued;
+                it.finished_at = None;
+            }
+            it.size = Some(size);
+            more
+        };
+        self.save_now();
+        if more {
+            self.pump();
+        }
+        Ok(())
+    }
+
+    /// Add the `.torrent` files put in the watched folder (Options › Torrents), each once: an
+    /// added one is renamed to `….torrent.added`, one that isn't a torrent to
+    /// `….torrent.invalid`. A file changed in the last two seconds may still be being written,
+    /// and waits for the next look. Returns how many were added.
+    pub async fn check_watched_folder(&self) -> usize {
+        let Some(dir) = self.settings().torrent_watch_dir else { return 0 };
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.add_watched(&dir)).await.unwrap_or(0)
+    }
+
+    fn add_watched(&self, dir: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        let mut added = 0;
+        for e in entries.flatten() {
+            let path = e.path();
+            if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("torrent")) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(changed) = meta.modified() else { continue };
+            if !meta.is_file() || changed.elapsed().is_ok_and(|age| age < Duration::from_secs(2)) {
+                continue;
+            }
+            // One that could not be added or renamed is tried again only once it changes, so
+            // a read-only folder doesn't add it, and log it, every few seconds.
+            if WATCH_SKIPPED.lock().unwrap().get(&path) == Some(&changed) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let suffix = match self.add_torrent_file(&bytes, None, Vec::new(), false) {
+                Ok(o) => {
+                    // One already in the list is renamed as well, but not counted.
+                    if matches!(o.outcome, Outcome::New) {
+                        added += 1;
+                    }
+                    "added"
+                }
+                Err(e) if librqbit::torrent_from_bytes(&bytes).is_err() || bytes.len() > MAX_TORRENT_FILE => {
+                    tracing::warn!("{}: {e:#}", path.display());
+                    "invalid"
+                }
+                Err(e) => {
+                    tracing::warn!("{} could not be added: {e:#}; it is tried again once it changes", path.display());
+                    WATCH_SKIPPED.lock().unwrap().insert(path, changed);
+                    continue;
+                }
+            };
+            if let Err(e) = rename_aside(&path, suffix) {
+                tracing::warn!("{} could not be renamed to show it was looked at ({e}); it won't be added again until it changes", path.display());
+                WATCH_SKIPPED.lock().unwrap().insert(path, changed);
+            }
+        }
+        added
+    }
+
+    /// Look at the watched folder every few seconds for as long as the service runs.
+    pub(crate) fn spawn_torrent_watch(&self) {
+        let me = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH_EVERY).await;
+                let Some(inner) = me.upgrade() else { return };
+                let n = Manager(inner).check_watched_folder().await;
+                if n > 0 {
+                    tracing::info!("added {n} torrent(s) from the watched folder");
+                }
+            }
+        });
+    }
+}
+
+/// How often the watched folder is looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+
+/// Watched `.torrent` files that could not be added or renamed, with the time each was last
+/// changed: left alone until that changes.
+static WATCH_SKIPPED: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, std::time::SystemTime>>> = std::sync::LazyLock::new(Default::default);
+
+/// Rename `path` to `<its name>.<suffix>`, or `<its name>.<n>.<suffix>` when that is taken.
+fn rename_aside(path: &Path, suffix: &str) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 1..100 {
+        let to = path.with_file_name(if n == 1 { format!("{name}.{suffix}") } else { format!("{name}.{n}.{suffix}") });
+        if !to.exists() {
+            return std::fs::rename(path, to);
+        }
+    }
+    Err(std::io::Error::other("too many earlier copies beside it"))
+}
+
 fn choose_target(
     it: &Item,
     hash: &str,
@@ -998,6 +1227,37 @@ mod tests {
     fn magnet_names() {
         assert_eq!(magnet_name("magnet:?xt=urn:btih:abc&dn=Big+Buck+Bunny%20%282008%29").as_deref(), Some("Big Buck Bunny (2008)"));
         assert_eq!(magnet_name("magnet:?xt=urn:btih:abc"), None);
+    }
+
+    #[test]
+    fn a_magnet_links_named_peers() {
+        let m = "magnet:?xt=urn:btih:abc&x.pe=192.168.1.9%3A6881&dn=x&x.pe=[::1]:51413&x.pe=seed.example.org:6881&x.pe=";
+        assert_eq!(magnet_peers(m), ["192.168.1.9:6881", "[::1]:51413", "seed.example.org:6881"]);
+        assert!(magnet_peers("https://example.com/a.torrent?x.pe=1.2.3.4:1").is_empty(), "only a magnet link names peers");
+        let many = format!("magnet:?xt=urn:btih:abc{}", "&x.pe=10.0.0.1:1".repeat(100));
+        assert_eq!(magnet_peers(&many).len(), NAMED_PEERS, "a link can't make reIDM look up hundreds of hosts");
+    }
+
+    #[tokio::test]
+    async fn named_peers_become_addresses_and_unresolvable_ones_are_left_out() {
+        let got = peer_addrs(&["127.0.0.1:6881".into(), "[::1]:6881".into(), "127.0.0.1:6881".into(), "no port".into(), "localhost:7000".into()]).await;
+        assert_eq!(&got[..2], &["127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(), "[::1]:6881".parse().unwrap()], "kept as given, once each");
+        assert!(got[2..].iter().all(|a| a.port() == 7000 && a.ip().is_loopback()), "{got:?}");
+    }
+
+    #[test]
+    fn the_settings_leave_out_files_by_name_or_by_path() {
+        let pats = vec!["*.nfo".to_string(), "sample*".into(), "Extras/*".into()];
+        assert!(left_out(&pats, "Film/film.NFO"), "by name, ignoring case, in any folder");
+        assert!(left_out(&pats, "Film/Sample-film.mkv"));
+        assert!(left_out(&pats, "Extras/making-of.mkv"), "a pattern with a / is matched against the path");
+        assert!(!left_out(&pats, "Film/Extras/making-of.mkv"), "…all of it");
+        assert!(!left_out(&pats, "Film/film.mkv"));
+        let paths: Vec<String> = ["Film/film.mkv", "Film/film.nfo", "Film/sample.mkv"].map(String::from).to_vec();
+        assert_eq!(leave_out_selection(&pats, &paths), Some(vec![true, false, false]));
+        assert_eq!(leave_out_selection(&[], &paths), None, "no patterns: every file");
+        assert_eq!(leave_out_selection(&["*".into()], &paths), None, "patterns that leave out everything leave out nothing");
+        assert_eq!(leave_out_selection(&["*.iso".into()], &paths), None, "nothing left out: every file");
     }
 
     #[test]

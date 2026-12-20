@@ -251,11 +251,15 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - click a **magnet link** in the browser (reIDM's extension takes it; Alt+click leaves it to
   another program), or download a **`.torrent` file** — reIDM fetches it with your cookies, so a
   private tracker's work too, and adds the torrent it describes;
-- **Tasks › Add torrent…**: paste a magnet link or a `.torrent` address, or *Browse .torrent…*.
+- **Tasks › Add torrent…**: paste a magnet link or a `.torrent` address, or *Browse .torrent…*
+  (one file or several; several are offered one after another, with *Skip this one*).
   **Show files** lists what is in it — tick only the files you want — then **Download** or
   **Download later**. For a magnet link, the list waits until a peer describes the torrent, which
   can take minutes in a quiet swarm (up to 30 before it gives up and says so; *Resume* keeps
-  looking);
+  looking). *Peers to try first* takes the `address:port` of computers known to share it — one
+  on your own network, say; a magnet link's own `x.pe` peers are tried first anyway;
+- drop `.torrent` files on the window, or put them in the **watched folder** (Options ›
+  Torrents): each one put there is added and starts, and is renamed `….torrent.added`;
 - `reidm add 'magnet:?xt=…'` or `reidm add file.torrent` in a terminal.
 
 A torrent sits in the list like any download: it takes a turn in *Downloads at the same time*,
@@ -269,6 +273,17 @@ can't be in the list twice, whether its link is a magnet (in either form of its 
 Properties shows its info hash, what it has uploaded, its share ratio, its peers and — for a
 torrent of several files — each file's progress.
 
+**Choosing its files again.** In Properties (or right-click › **Choose files…**), tick or untick
+a torrent's files and **Apply**. A file ticked later is downloaded, even after the torrent has
+finished — it becomes a download again until that file is complete; one unticked stops and keeps
+what it has.
+
+**Files to leave out.** Options › Torrents › *Files to leave out* takes names, one a line, with `*`
+for any letters: `*.nfo`, `sample*`, `*.txt`. A torrent's files with those names come unticked in
+*Add torrent*, and aren't downloaded when a torrent is added without choosing its files — from a
+feed, the watched folder, the browser or *Download all*. A name with a `/` is matched against the
+file's path in the torrent (`Extras/*`). Names that would leave out every file leave out none.
+
 **Seeding.** When a torrent is complete, it goes on sharing it with others until it has uploaded
 as much as its own size (a *ratio* of 1.0), then stops: *Seeding · ratio 0.45 · 12 peers*.
 Right-click › **Stop seeding** or **Seed again** for one torrent; Options › Torrents for all (the
@@ -278,6 +293,8 @@ port and the DHT are under *Advanced settings*):
 |---|---|
 | When a torrent is complete | don't share it, share it until it has sent 0.5, 1, 2 or 5 times its size, or for as long as reIDM runs |
 | Upload limit | the cap on what torrents send, in KB/s (0: none). The download limit is the speed limiter's |
+| Watched folder | `.torrent` files put here are added and start, then renamed `….torrent.added`; one that isn't a torrent is renamed `….torrent.invalid`. Looked at every few seconds |
+| Files to leave out | names of files not to download unless ticked, one a line (see above) |
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
 | Use the DHT to find peers (Advanced) | needed for most magnet links |
 
@@ -641,7 +658,7 @@ or later.
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
 | **Torrents** tab: | |
-| When a torrent is complete, Upload limit | see [Torrents](#torrents) |
+| When a torrent is complete, Upload limit, Watched folder, Files to leave out | see [Torrents](#torrents) |
 
 **Advanced settings** (bottom left; reIDM remembers the choice) adds a sixth tab, a grid of
 everything else, each with its unit and a **Default** button. Hover over a name for what it does.

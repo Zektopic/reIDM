@@ -394,7 +394,7 @@ async fn one_torrent_is_one_download_whatever_form_its_link_takes() {
     let b32 = base32(&hex(&hash));
     let b = m.add_with(Request { url: format!("magnet:?xt=urn:btih:{b32}&dn=song.mp3"), ..Default::default() }, later()).unwrap();
     assert_eq!(b.id, a.id, "hex and base32 name the same torrent");
-    assert_eq!(m.add_torrent_file(&bytes, None, true).unwrap().id, a.id);
+    assert_eq!(m.add_torrent_file(&bytes, None, Vec::new(), true).unwrap().id, a.id);
 
     // Under an address the list can't tell is the same: refused when it starts, not run twice.
     m.resume(a.id).unwrap();
@@ -456,4 +456,142 @@ fn base32(b: &[u8]) -> String {
         }
     }
     out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrents_files_can_be_chosen_again_after_it_is_added() {
+    let dir = tmp("rechoose");
+    let album = dir.join("seeder").join("Album");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::write(album.join("one.flac"), vec![1u8; 70_000]).unwrap();
+    std::fs::write(album.join("two.flac"), vec![2u8; 50_000]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&album).await;
+    let m = quiet_manager(&dir);
+    let info = m.inspect_torrent(None, Some(bytes.clone())).await.unwrap();
+    let one = info.files.iter().position(|f| f.path.ends_with("one.flac")).unwrap();
+    let two = 1 - one;
+
+    // Added with one file of two.
+    let mut req = from_peer(&dir, "t", &bytes, &hash, &peer);
+    req.torrent.as_mut().unwrap().files = Some(vec![one]);
+    let id = m.add(req).unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    let folder = it.path.clone();
+    assert_eq!(std::fs::read(folder.join("one.flac")).unwrap(), vec![1u8; 70_000]);
+    assert!(std::fs::read(folder.join("two.flac")).map_or(true, |b| b != vec![2u8; 50_000]), "the other file wasn't downloaded");
+
+    // Both, now: the finished torrent becomes a download again and fetches the other file.
+    m.set_torrent_files(id, vec![two, one]).await.unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(std::fs::read(folder.join("two.flac")).unwrap(), vec![2u8; 50_000], "the file chosen later is the seeder's");
+    assert_eq!(std::fs::read(folder.join("one.flac")).unwrap(), vec![1u8; 70_000], "the first is untouched");
+    assert!(it.torrent.as_ref().unwrap().files.iter().all(|f| f.selected));
+    assert_eq!(it.request.torrent.as_ref().unwrap().files, None, "every file: no list kept");
+    assert_eq!(it.size, Some(120_000));
+
+    // Fewer files of a finished torrent: still finished, and what it has stays.
+    m.set_torrent_files(id, vec![one]).await.unwrap();
+    let it = m.get(id).unwrap();
+    assert_eq!(it.status, Status::Done);
+    assert_eq!(it.request.torrent.unwrap().files, Some(vec![one]));
+    assert!(folder.join("two.flac").exists());
+    // Nothing at all, or a file it doesn't have, is refused.
+    assert!(m.set_torrent_files(id, vec![]).await.is_err());
+    assert!(format!("{:#}", m.set_torrent_files(id, vec![one, 7]).await.unwrap_err()).contains("no file 7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_the_settings_leave_out_are_not_downloaded() {
+    let dir = tmp("leaveout");
+    let rel = dir.join("seeder").join("Release");
+    std::fs::create_dir_all(&rel).unwrap();
+    std::fs::write(rel.join("film.mkv"), vec![3u8; 60_000]).unwrap();
+    std::fs::write(rel.join("film.NFO"), b"release notes").unwrap();
+    std::fs::write(rel.join("Sample.mkv"), vec![4u8; 20_000]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&rel).await;
+    let m = quiet_manager(&dir);
+    m.update_settings(SettingsPatch { torrent_leave_out: Some(vec!["*.nfo".into(), " sample* ".into(), "".into()]), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_leave_out, ["*.nfo", "sample*"], "trimmed, blanks dropped");
+
+    // Add torrent shows them unticked.
+    let info = m.inspect_torrent(None, Some(bytes.clone())).await.unwrap();
+    let ticked: Vec<&str> = info.files.iter().filter(|f| f.selected).map(|f| f.path.as_str()).collect();
+    assert!(ticked.len() == 1 && ticked[0].ends_with("film.mkv"), "{:?}", info.files);
+
+    // Added without choosing (a feed's rule, the watched folder, Download all): left out.
+    let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    let t = it.torrent.clone().unwrap();
+    let wanted: Vec<&str> = t.files.iter().filter(|f| f.selected).map(|f| f.path.as_str()).collect();
+    assert_eq!(wanted.len(), 1, "{:?}", t.files);
+    assert!(wanted[0].ends_with("film.mkv"));
+    assert_eq!(std::fs::read(it.path.join("film.mkv")).unwrap(), vec![3u8; 60_000]);
+    // Pieces it shares with a wanted file arrive; the rest of it doesn't.
+    assert!(std::fs::read(it.path.join("Sample.mkv")).map_or(true, |b| b != vec![4u8; 20_000]));
+    let kept = it.request.torrent.unwrap().files.unwrap();
+    assert_eq!(kept.len(), 1, "the choice is kept for when the engine adds it again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_magnet_link_finds_the_peers_it_names() {
+    let dir = tmp("xpe");
+    std::fs::create_dir_all(dir.join("seeder")).unwrap();
+    let data: Vec<u8> = (0..90_000u32).map(|i| (i % 241) as u8).collect();
+    std::fs::write(dir.join("seeder").join("named.bin"), &data).unwrap();
+    let (_bytes, hash, peer, _seeder) = seed(&dir.join("seeder").join("named.bin")).await;
+    // No DHT, no trackers, no peers of reIDM's own: only the link's `x.pe` leads to the seeder.
+    let m = quiet_manager(&dir);
+    let id = m.add(Request { url: format!("magnet:?xt=urn:btih:{hash}&dn=named.bin&x.pe={}", peer.replace(':', "%3A")), ..Default::default() }).unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn torrents_put_in_the_watched_folder_are_added_once() {
+    let dir = tmp("watch");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src").join("movie.mkv"), vec![7u8; 40_000]).unwrap();
+    let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+    let created = librqbit::create_torrent(&dir.join("src").join("movie.mkv"), CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16384) }, &spawner).await.unwrap();
+    let bytes = created.as_bytes().unwrap().to_vec();
+    let hash = created.info_hash().as_string();
+    let watch = dir.join("watch");
+    std::fs::create_dir_all(&watch).unwrap();
+    let m = quiet_manager(&dir);
+    m.update_settings(SettingsPatch { torrent_watch_dir: Some(watch.clone()), ..Default::default() }).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(10);
+    let put = |name: &str, b: &[u8], aged: bool| {
+        let p = watch.join(name);
+        std::fs::write(&p, b).unwrap();
+        if aged {
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        }
+    };
+    put("movie.torrent", &bytes, true);
+    put("broken.TORRENT", b"not a torrent at all", true);
+    put("fresh.torrent", &bytes, false);
+    put("notes.txt", b"hi", true);
+    assert_eq!(m.check_watched_folder().await, 1);
+    let listed = || m.list().into_iter().filter(|i| i.request.url.contains(&hash)).count();
+    assert_eq!(listed(), 1);
+    assert!(watch.join("movie.torrent.added").exists() && !watch.join("movie.torrent").exists());
+    assert!(watch.join("broken.TORRENT.invalid").exists(), "looked at once, and set aside");
+    assert!(watch.join("fresh.torrent").exists(), "a file just written may still be being written: the next look takes it");
+    assert!(watch.join("notes.txt").exists(), "only .torrent files");
+
+    // The same torrent again, a while later: set aside, not listed twice.
+    std::fs::File::options().write(true).open(watch.join("fresh.torrent")).unwrap().set_modified(old).unwrap();
+    assert_eq!(m.check_watched_folder().await, 0, "already in the list");
+    assert_eq!(listed(), 1);
+    assert!(watch.join("fresh.torrent.added").exists());
+    // And once more by the first one's name: the earlier copy beside it is kept.
+    put("movie.torrent", &bytes, true);
+    m.check_watched_folder().await;
+    assert!(watch.join("movie.torrent.added").exists() && watch.join("movie.torrent.2.added").exists());
+    m.update_settings(SettingsPatch { torrent_watch_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_watch_dir, None, "an empty folder turns the watch off");
 }

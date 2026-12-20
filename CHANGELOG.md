@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.25.0
+
+### Added
+
+* **A torrent's files chosen again after adding it**: tick or untick them in Properties (or
+  right-click › *Choose files…*) and *Apply*. A file ticked later is downloaded even once the
+  torrent has finished; one unticked stops and keeps what it has. API:
+  `POST /api/downloads/{id}/files`.
+* **A watched folder for `.torrent` files** (Options › Torrents): each one put there is added and
+  starts, then renamed `….torrent.added`.
+* **Several `.torrent` files at once**: *Browse .torrent…* takes several, and dropping several on
+  the window no longer opens only the first; *Add torrent* offers them one after another.
+* **Files to leave out** (Options › Torrents): names such as `*.nfo` or `sample*` come unticked in
+  *Add torrent* and aren't downloaded from torrents added without choosing — from feeds, the
+  watched folder, the browser or *Download all*.
+* **A magnet link's own peers** (`x.pe`) are tried first, and *Add torrent* takes peers to try
+  first by address (`192.168.1.20:6881`).
+
+### Fixed
+
+* A remote-control test could fail on a busy machine: its unoptimised password hashing outlasted
+  the one-minute window the sign-in throttle counts guesses in. The hashing is now optimised in
+  test builds too.
+
 ## 0.24.0
 
 ### Added

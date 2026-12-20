@@ -308,6 +308,15 @@ pub struct Settings {
     /// Find torrents' peers through the DHT too, not only their trackers.
     #[serde(default = "yes")]
     pub torrent_dht: bool,
+    /// A folder watched for `.torrent` files: each one put there is added, then renamed to
+    /// `….torrent.added` so it is added once. `None`: no folder is watched.
+    #[serde(default)]
+    pub torrent_watch_dir: Option<PathBuf>,
+    /// Files of a torrent not to download unless chosen by hand: shell-style patterns (`*.nfo`,
+    /// `sample*`), matched against each file's name, or against its path in the torrent when the
+    /// pattern has a `/`.
+    #[serde(default)]
+    pub torrent_leave_out: Vec<String>,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -498,6 +507,8 @@ impl Settings {
             upload_limit: 0,
             torrent_port: default_torrent_port(),
             torrent_dht: true,
+            torrent_watch_dir: None,
+            torrent_leave_out: Vec::new(),
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -689,6 +700,12 @@ impl Settings {
         if let Some(v) = patch.torrent_dht {
             self.torrent_dht = v;
         }
+        if let Some(v) = patch.torrent_watch_dir {
+            self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.torrent_leave_out {
+            self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
+        }
         if let Some(v) = patch.retries {
             self.retries = v;
         }
@@ -829,6 +846,12 @@ pub struct SettingsPatch {
     pub torrent_port: Option<u16>,
     #[serde(default)]
     pub torrent_dht: Option<bool>,
+    /// The folder to watch for `.torrent` files; an empty path watches none.
+    #[serde(default)]
+    pub torrent_watch_dir: Option<PathBuf>,
+    /// Replaces the whole list; blank patterns are dropped.
+    #[serde(default)]
+    pub torrent_leave_out: Option<Vec<String>>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]

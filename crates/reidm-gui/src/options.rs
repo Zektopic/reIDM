@@ -188,6 +188,10 @@ pub struct OptionsForm {
     pub up_kb: u64,
     pub port: u16,
     pub dht: bool,
+    /// The folder watched for `.torrent` files; empty for none.
+    pub watch_dir: Option<String>,
+    /// Names of torrents' files to leave out, one pattern a line.
+    pub leave_out: Option<String>,
     pub limit_on: bool,
     /// The total speed limit in KB/s, kept while the limiter is off.
     pub limit_kb: u64,
@@ -244,6 +248,8 @@ impl OptionsForm {
             up_kb: s.upload_limit / 1024,
             port: s.torrent_port,
             dht: s.torrent_dht,
+            watch_dir: s.torrent_watch_dir.clone(),
+            leave_out: s.torrent_leave_out.as_ref().map(|l| l.join("\n")),
             limit_on: s.limit_enabled,
             // With no rate chosen yet, offer 1 MB/s rather than a limit of nothing.
             limit_kb: if s.speed_limit >= 1024 { s.speed_limit / 1024 } else { 1024 },
@@ -347,6 +353,10 @@ impl OptionsForm {
         put("upload_limit", self.up_kb != base.up_kb, (self.up_kb * 1024).into());
         put("torrent_port", self.port != base.port, self.port.into());
         put("torrent_dht", self.dht != base.dht, self.dht.into());
+        let trim = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
+        put("torrent_watch_dir", self.watch_dir.is_some() && trim(&self.watch_dir) != trim(&base.watch_dir), trim(&self.watch_dir).unwrap_or_default().into());
+        let patterns = |v: &Option<String>| v.as_deref().unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+        put("torrent_leave_out", self.leave_out.is_some() && patterns(&self.leave_out) != patterns(&base.leave_out), patterns(&self.leave_out).into());
         // Both or neither: turning the limiter on must carry the rate shown, which may be the
         // suggested 1 MB/s rather than anything the service has (a limit of 0 limits nothing).
         let limit = self.limit_on != base.limit_on || self.limit_kb != base.limit_kb;
@@ -875,6 +885,26 @@ mod tests {
         // And no Advanced row for what it lacks.
         let shown: Vec<&str> = ADVANCED.iter().filter(|a| a.get(&base).is_some()).map(|a| a.key).collect();
         assert_eq!(shown, ["connections", "torrent_port", "torrent_dht"]);
+    }
+
+    #[test]
+    fn the_watched_folder_and_names_left_out_go_only_to_a_service_that_has_them() {
+        let old = OptionsForm::from_settings(&loaded_08());
+        assert!(old.watch_dir.is_none() && old.leave_out.is_none(), "a 0.24 service has neither: both are hidden");
+        let mut s = loaded_08();
+        s.torrent_watch_dir = Some(String::new());
+        s.torrent_leave_out = Some(vec!["*.nfo".into()]);
+        let base = OptionsForm::from_settings(&s);
+        assert_eq!(base.leave_out.as_deref(), Some("*.nfo"));
+        let mut f = base.clone();
+        f.watch_dir = Some(" /home/me/Torrents ".into());
+        f.leave_out = Some("*.nfo\n\n  sample*  \n".into());
+        let c = f.changes(&base);
+        assert_eq!(serde_json::Value::Object(c), json!({ "torrent_watch_dir": "/home/me/Torrents", "torrent_leave_out": ["*.nfo", "sample*"] }));
+        // Blank lines and spaces alone are no change.
+        let mut f = base.clone();
+        f.leave_out = Some("  *.nfo\n".into());
+        assert!(f.changes(&base).is_empty());
     }
 
     #[test]

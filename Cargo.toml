@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/reidm-core", "crates/reidm", "crates/reidm-host", "crates/reidm-gui"]
 
 [workspace.package]
-version = "0.24.0"
+version = "0.25.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Zektopic/reIDM"
@@ -29,3 +29,9 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "s"
+
+# The remote-control tests check passwords as the service does, with 100,000 rounds of SHA-256.
+# Unoptimised, a check took seconds on a busy CI runner, and the guesses the login throttle
+# counts outlived its one-minute window before the test asked for the 429.
+[profile.dev.package.sha2]
+opt-level = 3

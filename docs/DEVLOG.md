@@ -9,6 +9,49 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-21 — Torrents: files chosen again, a watched folder, files left out, named peers (0.25.0)
+
+**Context.** Since the first comparison, Prism 1.3.4 and Mister 0.6.0 added torrent features
+reIDM lacked: changing a torrent's files after adding it, a watched folder, file names to leave
+out, and peers named in a magnet link or by address (`docs/reviews/2026-12/other-download-managers.md`,
+"Checked again on 2026-12-14"). Mister is GPL-3.0, so these were written from what they do, not
+from its code.
+
+**Decision.** *Files chosen again* uses librqbit's `update_only_files`, which works on a live or
+a paused torrent; the session is started first if need be, because librqbit keeps its own record of
+the choice and would otherwise restore the old one at its next start. A file ticked on a finished
+torrent puts it back in the queue (the engine creates every file of a torrent when adding it, so a
+file chosen later has somewhere to go), and `choose_target` already resumes into the torrent's own
+folder. *Files to leave out* apply only where nobody chose the files: the service unticks them in
+`inspect`'s answer, so the window shows the choice without knowing the patterns, and
+`add_to_session` applies them to torrents added without a choice, keeping the result in the request
+so a re-add gets the same files. Patterns that would leave out every file leave out none (more
+likely a pattern too wide than a wish for nothing). The *watched folder* is looked at every 5 s;
+a file changed in the last two seconds waits (it may still be being written); an added one is
+renamed `.added`, one that isn't a torrent `.invalid`, and one that can't be added or renamed is
+remembered with its modification time so a read-only folder doesn't add it and log it every look.
+*Named peers*: librqbit's magnet parser ignores `x.pe`, so reIDM reads it, resolves names briefly,
+and passes at most 20 as `initial_peers` (also kept for unpausing).
+
+**Alternatives.** Leaving out files by editing librqbit's selection after adding (the files would
+be created and fetched first); renaming watched files to a hidden folder instead of a suffix
+(Transmission's `.added` is the familiar convention); deleting them (loses the user's copy).
+
+**Evidence.** New tests against a local seeder: a torrent added with one file of two finishes, has
+its other file chosen, downloads it and is complete again, with both files the seeder's; fewer files
+keep it finished; an empty choice or a file it lacks is refused. Leave-out: *Add torrent*'s list
+comes unticked, a torrent added without choosing downloads only the wanted file and keeps the
+choice. A magnet whose only route to the seeder is its `x.pe` completes. The watched folder adds
+one torrent, sets aside a broken one, leaves a just-written one for the next look, ignores other
+files, renames a second copy beside the first, and doesn't list a torrent twice. Unit tests for
+`x.pe` parsing (capped at 20), peer look-ups and the patterns; the window's Options send the two
+settings only when changed and only to a service that has them.
+
+The remote-control test failed once on the self-hosted runner (69/70; 221 s for the suite): its
+100,000-round PBKDF2 checks, unoptimised in a test build, took long enough that the five guesses
+the throttle counts outlived its one-minute window. `sha2` is now built with `opt-level = 3` in
+the dev profile; the test runs in under 3 s.
+
 ## 2026-12-12 — Phone home screen, store material, Windows 7 build (0.24.0)
 
 **Context.** Three items from the "all the features" list can't be finished inside this

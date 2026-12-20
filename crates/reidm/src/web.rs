@@ -394,6 +394,9 @@ struct TorrentBody {
     /// A `.torrent` file, base64.
     #[serde(default)]
     data: Option<String>,
+    /// Peers to try before any others, `ip:port` or `host:port`.
+    #[serde(default)]
+    peers: Vec<String>,
 }
 
 fn decode_torrent(data: &str) -> Result<Vec<u8>, String> {
@@ -412,7 +415,8 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
         let (mgr, files, later) = (app.mgr.clone(), b.torrent.as_ref().and_then(|t| t.files.clone()), b.later);
-        return match blocking(move || mgr.add_torrent_file(&bytes, files, later)).await {
+        let peers = b.torrent.as_ref().map(|t| t.peers.clone()).unwrap_or_default();
+        return match blocking(move || mgr.add_torrent_file(&bytes, files, peers, later)).await {
             Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
             Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
         };
@@ -425,7 +429,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         user_agent: b.user_agent,
         dir: b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from),
         media: b.media,
-        torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), ..Default::default() }),
+        torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
     };
@@ -670,6 +674,26 @@ async fn set_limit(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Js
     }
     let mgr = app.mgr.clone();
     match blocking(move || mgr.set_speed_limit(id, b.limit)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FilesBody {
+    /// The files to download, by their place in the torrent's list (from 0).
+    files: Vec<usize>,
+}
+
+/// Choose again which of a torrent's files to download.
+async fn set_files(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<FilesBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    match app.mgr.set_torrent_files(id, b.files).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -1497,6 +1521,11 @@ struct SettingsBody {
     torrent_port: Option<u16>,
     #[serde(default)]
     torrent_dht: Option<bool>,
+    /// The folder watched for `.torrent` files; empty watches none.
+    #[serde(default)]
+    torrent_watch_dir: Option<String>,
+    #[serde(default)]
+    torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
     performance: Option<Performance>,
     #[serde(default)]
@@ -1702,6 +1731,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "upload_limit": s.upload_limit,
         "torrent_port": s.torrent_port,
         "torrent_dht": s.torrent_dht,
+        "torrent_watch_dir": s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        "torrent_leave_out": s.torrent_leave_out,
         "performance": s.performance,
         // What each preset sets, so the window shows the numbers without keeping its own copy.
         "profiles": profiles_json(),
@@ -1793,6 +1824,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
         torrent_dht: b.torrent_dht,
+        torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),
+        torrent_leave_out: b.torrent_leave_out,
         performance: b.performance,
         write_buffer_kib: b.write_buffer_kib,
         retries: b.retries,
@@ -2203,6 +2236,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/move", post(move_one))
         .route("/api/downloads/:id/verify", post(verify))
         .route("/api/downloads/:id/limit", post(set_limit))
+        .route("/api/downloads/:id/files", post(set_files))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
@@ -2355,6 +2389,25 @@ mod tests {
         fn post(&self, path: &str, body: serde_json::Value) -> reqwest::RequestBuilder {
             reqwest::Client::new().post(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token).json(&body)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrents_files_and_the_torrent_settings_go_through_the_api() {
+        let s = server("torrent-files", 1).await;
+        // Only a torrent whose files are known can have them chosen again.
+        let r = s.post("/api/downloads/1/files", serde_json::json!({ "files": [0] })).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert!(r.text().await.unwrap().contains("once it has started"));
+        assert_eq!(s.post("/api/downloads/9/files", serde_json::json!({ "files": [0] })).send().await.unwrap().status(), 404);
+        assert_eq!(s.post("/api/downloads/1/files", serde_json::json!({ "files": "all" })).send().await.unwrap().status(), 422);
+
+        let body = serde_json::json!({ "torrent_watch_dir": " /srv/torrents ", "torrent_leave_out": ["*.nfo", " ", "sample*"] });
+        assert_eq!(s.post("/api/settings", body).send().await.unwrap().status(), 204);
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!((v["torrent_watch_dir"].as_str(), &v["torrent_leave_out"]), (Some("/srv/torrents"), &serde_json::json!(["*.nfo", "sample*"])));
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "torrent_watch_dir": "" })).send().await.unwrap().status(), 204);
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["torrent_watch_dir"], "", "none watched");
     }
 
     #[tokio::test(flavor = "multi_thread")]

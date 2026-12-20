@@ -514,8 +514,8 @@ impl Client {
     }
 
     /// Add a torrent: by link, or a `.torrent` file's bytes (base64); `files` picks some.
-    pub fn add_torrent_async(&self, url: &str, data: Option<String>, files: Option<Vec<usize>>, later: bool) -> Receiver<Result<(), String>> {
-        let body = serde_json::json!({ "url": url, "later": later, "torrent": { "files": files, "data": data } });
+    pub fn add_torrent_async(&self, url: &str, data: Option<String>, files: Option<Vec<usize>>, peers: Vec<String>, later: bool) -> Receiver<Result<(), String>> {
+        let body = serde_json::json!({ "url": url, "later": later, "torrent": { "files": files, "data": data, "peers": peers } });
         self.in_background(Duration::from_secs(60), move |c| c.post("/api/downloads", body).map(|_| ()))
     }
 
