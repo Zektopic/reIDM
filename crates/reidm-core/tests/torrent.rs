@@ -86,19 +86,7 @@ async fn a_torrent_downloads_from_a_peer_seeds_and_is_removed_with_its_files() {
     let created = librqbit::create_torrent(&seed_dir.join("payload.bin"), CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(65536) }, &spawner).await.unwrap();
     let bytes = created.as_bytes().unwrap();
     let hash = created.info_hash().as_string();
-    // A free port on localhost (librqbit announces no port for a loopback address).
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let seeder = Session::new_with_opts(
-        seed_dir.clone(),
-        SessionOptions {
-            dht: None,
-            disable_trackers: true,
-            listen: Some(ListenerOptions { listen_addr: (std::net::Ipv4Addr::LOCALHOST, port).into(), ..Default::default() }),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let (seeder, port) = seeder_session(&seed_dir).await;
     let h = seeder
         .add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(AddTorrentOptions { output_folder: Some(seed_dir.to_string_lossy().into()), overwrite: true, ..Default::default() }))
         .await
@@ -205,6 +193,22 @@ async fn a_torrent_file_on_the_web_is_added_as_a_torrent_with_the_browsers_cooki
     assert_eq!(it.path.parent().unwrap(), dir.join("dl").join("Video"), "and filed by what it holds");
 }
 
+/// A torrent session listening on a free port on localhost (librqbit announces no port for a
+/// loopback address), and that port. A port found free can be taken by another test's session
+/// before this one listens on it, so a refused port is followed by another.
+async fn seeder_session(dir: &std::path::Path) -> (std::sync::Arc<Session>, u16) {
+    let mut last = None;
+    for _ in 0..10 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let opts = SessionOptions { dht: None, disable_trackers: true, listen: Some(ListenerOptions { listen_addr: (std::net::Ipv4Addr::LOCALHOST, port).into(), ..Default::default() }), ..Default::default() };
+        match Session::new_with_opts(dir.to_path_buf(), opts).await {
+            Ok(s) => return (s, port),
+            Err(e) => last = Some(e),
+        }
+    }
+    panic!("no free port for the seeder: {last:?}");
+}
+
 /// Another client on this machine seeding `what` (a file, or a folder of files): the torrent's
 /// bytes, its info hash, and the `ip:port` to reach it at. The session is returned so it lives
 /// as long as the test.
@@ -213,13 +217,7 @@ async fn seed(what: &std::path::Path) -> (Vec<u8>, String, String, std::sync::Ar
     let created = librqbit::create_torrent(what, CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16384) }, &spawner).await.unwrap();
     let bytes = created.as_bytes().unwrap().to_vec();
     let hash = created.info_hash().as_string();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let seeder = Session::new_with_opts(
-        what.parent().unwrap().to_path_buf(),
-        SessionOptions { dht: None, disable_trackers: true, listen: Some(ListenerOptions { listen_addr: (std::net::Ipv4Addr::LOCALHOST, port).into(), ..Default::default() }), ..Default::default() },
-    )
-    .await
-    .unwrap();
+    let (seeder, port) = seeder_session(what.parent().unwrap()).await;
     // A folder's files are inside it; a single file is beside the others.
     let out = if what.is_dir() { what.to_path_buf() } else { what.parent().unwrap().to_path_buf() };
     let h = seeder
