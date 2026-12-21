@@ -9,6 +9,7 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+<<<<<<< HEAD
 ## 2026-12-22 — Extension 1.10: pause on a site, a magnet switch, Windows 7's browsers (0.28.0)
 
 **Context.** The extension rows of the 2026-12-14 comparison:
@@ -40,6 +41,9 @@ reload outside a browser start could leave a site paused.
   (`withResolvers`, `fromAsync`, `URL.canParse`, regex `v` flags…).
 
 ## 2026-12-22 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
+=======
+## 2026-12-21 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
+>>>>>>> feature/video-choices
 
 **Context.** Mister 0.6.0's video choices from the 2026-12-14 comparison:
 - MKV, *Video only*, *Subtitles only*;
