@@ -9,7 +9,7 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
-## 2026-12-22 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
+## 2026-12-21 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
 
 **Context.** Mister 0.6.0's video choices from the 2026-12-14 comparison:
 - MKV, *Video only*, *Subtitles only*;
