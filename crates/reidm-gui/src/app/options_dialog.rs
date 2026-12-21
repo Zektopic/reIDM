@@ -487,6 +487,28 @@ impl App {
             label(ui, p, if f.up_kb == 0 { "(none)" } else { "" });
         });
         caption(ui, p, "How fast torrents may send. Their download speed follows the speed limit in Downloads.");
+        let mut pick_watch = None;
+        if let Some(dir) = f.watch_dir.as_mut() {
+            section(ui, "Watched folder");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(dir).hint_text("none").desired_width(400.0));
+                if ui.button("Browse…").clicked() {
+                    pick_watch = Some(dir.clone());
+                }
+                if ui.add_enabled(!dir.is_empty(), egui::Button::new("None").small()).on_hover_text("Watch no folder").clicked() {
+                    dir.clear();
+                }
+            });
+            caption(ui, p, "Each .torrent file put in this folder is added and starts, then renamed to “….torrent.added” so it is added once. Several can be put there at a time.");
+        }
+        if let Some(pats) = f.leave_out.as_mut() {
+            section(ui, "Files to leave out");
+            ui.add(egui::TextEdit::multiline(pats).hint_text("*.nfo\nsample*\n*.txt").desired_rows(3).desired_width(400.0));
+            caption(ui, p, "One name a line; * stands for any letters. A torrent's files with these names come unticked in Add torrent, and aren't downloaded from feeds, the watched folder or the browser unless ticked later in Properties.");
+        }
+        if let Some(start) = pick_watch {
+            self.picker.open(&self.ctx, PickFor::WatchDir, Ask::Folder { start });
+        }
         if !self.prefs.advanced_settings {
             label(ui, p, "The listening port and DHT are under Advanced settings.");
         }

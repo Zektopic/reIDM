@@ -418,7 +418,7 @@ finished download or a queue that isn't there; `204` when done.
     "temp_dir": "/home/me/.local/share/reidm/parts",
     "temp_custom": false
   },
-  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true,
+  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [],
   "performance": "balanced",
   "profiles": {
     "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
@@ -455,7 +455,7 @@ a new speed limit included, to transfers already running.
 | `sort_by_category` | file downloads into their category's folder |
 | `category_dirs` | `{ "Video": "/full/path", … }` — replaces every choice: a category left out, or empty, goes back to its default (under the download folder). Paths must be absolute; they are created |
 | `temp_dir` | where unfinished downloads wait; `""` is the default (`parts` in the data folder) |
-| `seed_ratio`, `upload_limit`, `torrent_port`, `torrent_dht` | torrents (the port and DHT from the next time the torrent session starts) |
+| `seed_ratio`, `upload_limit`, `torrent_port`, `torrent_dht`, `torrent_watch_dir`, `torrent_leave_out` | torrents (the port and DHT from the next time the torrent session starts); see [Torrents](#torrents) |
 | `performance` | `light`, `balanced` (the default), `maximum` or `custom`. A preset sets `connections`, `max_concurrent` and `write_buffer_kib` (and the peers per torrent, from the next torrent session) in the same change; any of those three given in the same request wins, and makes it `custom`, as does changing one later. A file from before presets whose numbers aren't a preset's reads as `custom` |
 | `write_buffer_kib` | what each connection collects before writing it, 64–4096 |
 | `retries` | tries per connection without progress, 0–99; 0 tries for ever |
@@ -606,10 +606,12 @@ A magnet link, or the address of a `.torrent` file, given to `POST /api/download
 `/ext/add`) is a torrent. To send a `.torrent` file itself, or to choose its files:
 
 ```json
-{ "url": "", "later": false, "torrent": { "data": "<the .torrent, base64>", "files": [0, 2] } }
+{ "url": "", "later": false, "torrent": { "data": "<the .torrent, base64>", "files": [0, 2], "peers": ["192.168.1.20:6881"] } }
 ```
 
-`files` are indices in the torrent (all when missing). A torrent's download carries `torrent` in
+`files` are indices in the torrent: all when missing, but those the `torrent_leave_out` setting
+leaves out. `peers` (`ip:port` or `host:port`, at most 20) are tried before any others, as are a
+magnet link's own `x.pe` peers. A torrent's download carries `torrent` in
 `GET /api/downloads`:
 
 ```json
@@ -619,13 +621,17 @@ A magnet link, or the address of a `.torrent` file, given to `POST /api/download
 
 | | |
 |---|---|
-| `POST /api/torrent/inspect` | `{ "url": "magnet:…" }` or `{ "data": "<base64>" }` → `{ "name", "info_hash", "size", "files": [ { "path", "size" } ] }`, without adding it. For a magnet link it waits for a peer to describe the torrent (up to two minutes) |
+| `POST /api/torrent/inspect` | `{ "url": "magnet:…" }` or `{ "data": "<base64>" }` → `{ "name", "info_hash", "size", "files": [ { "path", "size", "selected" } ] }`, without adding it; `selected` is false for a file `torrent_leave_out` leaves out. For a magnet link it waits for a peer to describe the torrent (up to two minutes) |
+| `POST /api/downloads/{id}/files` | `{ "files": [0, 2] }`: choose again which files to download (at least one). A file chosen now that isn't complete makes a finished torrent a download again; one no longer chosen stops and keeps what it has. `400` for a torrent whose files aren't known yet (not started) or one still checking its files |
 | `POST /api/downloads/{id}/seed` | share a finished torrent again |
 | `POST /api/downloads/{id}/stop-seeding` | stop sharing it |
 
 Settings: `seed_ratio` (0: don't seed; above 0: until that ratio; below 0: as long as reIDM runs),
 `upload_limit` (bytes per second, 0: none), `torrent_port` (0: any), `torrent_dht`. The port and
-the DHT take effect when the torrent engine next starts.
+the DHT take effect when the torrent engine next starts. `torrent_watch_dir`: a folder whose
+`.torrent` files are added (and renamed `….torrent.added`, or `….torrent.invalid`); `""` for none.
+`torrent_leave_out`: shell-style names (`*.nfo`, `sample*`; with a `/`, matched against the path
+in the torrent) of files not downloaded unless chosen; the list replaces the old one.
 
 ## Site grabber
 

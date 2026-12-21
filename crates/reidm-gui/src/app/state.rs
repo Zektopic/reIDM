@@ -21,6 +21,8 @@ pub(super) enum PickFor {
     DownloadDir,
     CategoryDir(&'static str),
     TempDir,
+    /// Options › Torrents' watched folder.
+    WatchDir,
     Import,
     Export,
     ExportFound(Vec<String>),
@@ -218,6 +220,9 @@ pub(super) struct PropsState {
     pub(super) expected: String,
     pub(super) verifying: Option<Receiver<Result<String, String>>>,
     pub(super) verified: Option<(crate::checksum::Algo, Result<String, String>)>,
+    /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
+    /// service's choice.
+    pub(super) ticks: Option<Vec<bool>>,
 }
 
 /// The site-grabber window's state. Every field defaults to empty/off.

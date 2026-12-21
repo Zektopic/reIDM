@@ -1,5 +1,6 @@
-//! *Tasks › Add torrent…*: a magnet link, a `.torrent` address or a `.torrent` file, and the
-//! files in it to download.
+//! *Tasks › Add torrent…*: a magnet link, a `.torrent` address or `.torrent` files, and the
+//! files in each to download. Several `.torrent` files (chosen together, or dropped on the
+//! window) are offered one after another.
 
 use crate::api::Client;
 use crate::model::size_human;
@@ -18,6 +19,14 @@ pub struct TorrentWindow {
     inspecting: Option<Receiver<Result<TorrentInfo, String>>>,
     info: Option<TorrentInfo>,
     picked: Vec<bool>,
+    /// How many files the settings' patterns left unticked.
+    left_out: usize,
+    /// Peers to try first, `address:port`, separated by spaces or commas.
+    peers: String,
+    /// The `.torrent` files still to come after this one, and how many there were in all.
+    pending: std::collections::VecDeque<std::path::PathBuf>,
+    batch: usize,
+    added: usize,
     error: Option<String>,
     sending: Option<Receiver<Result<(), String>>>,
     picker: crate::picker::Picker<()>,
@@ -45,15 +54,17 @@ impl TorrentWindow {
                 self.inspecting = None;
                 match r {
                     Ok(i) => {
-                        self.picked = vec![true; i.files.len()];
+                        // The service unticks the files Options › Torrents leaves out.
+                        self.picked = i.files.iter().map(|f| f.selected).collect();
+                        self.left_out = self.picked.iter().filter(|p| !**p).count();
                         self.info = Some(i);
                     }
                     Err(e) => self.error = Some(e),
                 }
             }
         }
-        if let Some(((), path)) = self.picker.poll() {
-            self.use_file(&path, api);
+        if let Some(((), paths)) = self.picker.poll_all() {
+            self.use_files(paths, api);
         }
         let mut done = None;
         if let Some(rx) = &self.sending {
@@ -61,8 +72,12 @@ impl TorrentWindow {
                 self.sending = None;
                 match r {
                     Ok(()) => {
-                        self.open = false;
-                        done = Some(format!("{} added to reIDM", self.info.as_ref().map(|i| i.name.clone()).unwrap_or_else(|| "The torrent".into())));
+                        self.added += 1;
+                        let name = self.info.as_ref().map(|i| i.name.clone()).unwrap_or_else(|| "The torrent".into());
+                        if !self.next_file(api) {
+                            self.open = false;
+                            done = Some(if self.added > 1 { format!("{} torrents added to reIDM", self.added) } else { format!("{name} added to reIDM") });
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -71,7 +86,17 @@ impl TorrentWindow {
 
         let mut open = true;
         let mut send: Option<bool> = None;
+        let mut skip = false;
         egui::Window::new("Add torrent").open(&mut open).collapsible(false).resizable(true).default_size(Vec2::new(720.0, 480.0)).show(ctx, |ui| {
+            if self.batch > 1 {
+                ui.horizontal(|ui| {
+                    let at = self.batch - self.pending.len();
+                    ui.label(RichText::new(format!("Torrent {at} of {}", self.batch)).color(p.text_dim));
+                    if !self.pending.is_empty() && ui.add_enabled(self.sending.is_none(), egui::Button::new("Skip this one")).clicked() {
+                        skip = true;
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 let hint = "magnet:?xt=urn:btih:…  or the address of a .torrent file";
                 match &self.file {
@@ -84,8 +109,8 @@ impl TorrentWindow {
                     }
                     None => {
                         ui.add(egui::TextEdit::singleline(&mut self.url).hint_text(hint).desired_width(480.0));
-                        if ui.button("Browse .torrent…").clicked() {
-                            self.picker.open(ctx, (), crate::picker::Ask::Open { title: "Add a torrent", filter: ("Torrent", &["torrent"]) });
+                        if ui.button("Browse .torrent…").on_hover_text("Choose one or several").clicked() {
+                            self.picker.open(ctx, (), crate::picker::Ask::OpenMany { title: "Add torrents", filter: ("Torrent", &["torrent"]) });
                         }
                     }
                 }
@@ -107,9 +132,14 @@ impl TorrentWindow {
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(p.err));
             }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Peers to try first").color(p.text_dim));
+                ui.add(egui::TextEdit::singleline(&mut self.peers).hint_text("optional: 192.168.1.20:6881, …").desired_width(320.0))
+                    .on_hover_text("Computers known to share this torrent — one on your network, say — as address:port. Others are still found as usual.");
+            });
             let Some(info) = &self.info else {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Or add it straight away — reIDM downloads every file.").color(p.text_dim).size(12.0));
+                ui.label(RichText::new("Or add it straight away — reIDM downloads every file, but those Options › Torrents leaves out.").color(p.text_dim).size(12.0));
                 ui.horizontal(|ui| {
                     let can = self.file.is_some() || !self.url.trim().is_empty();
                     if ui.add_enabled(can && self.sending.is_none(), egui::Button::new("Download all")).clicked() {
@@ -130,6 +160,9 @@ impl TorrentWindow {
                 }
                 if ui.button("Select none").clicked() {
                     self.picked.iter_mut().for_each(|b| *b = false);
+                }
+                if self.left_out > 0 {
+                    ui.label(RichText::new(format!("{} unticked by the names Options › Torrents leaves out", self.left_out)).color(p.text_dim).size(12.0));
                 }
             });
             ui.separator();
@@ -157,11 +190,15 @@ impl TorrentWindow {
                 }
             });
         });
+        if skip {
+            self.next_file(api);
+        }
         if let Some(later) = send {
             self.error = None;
             let files = self.info.as_ref().and_then(|_| (!self.picked.iter().all(|b| *b)).then(|| self.picked.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect::<Vec<_>>()));
             let data = self.file.as_ref().map(|(_, d)| d.clone());
-            self.sending = Some(api.add_torrent_async(self.url.trim(), data, files, later));
+            let peers: Vec<String> = self.peers.split([',', ' ', ';']).map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+            self.sending = Some(api.add_torrent_async(self.url.trim(), data, files, peers, later));
         }
         if !open {
             self.open = false;
@@ -169,10 +206,28 @@ impl TorrentWindow {
         done
     }
 
-    /// Open on a `.torrent` file (dropped on the window), and list what it holds.
-    pub fn open_with_file(&mut self, path: &std::path::Path, api: &Client) {
+    /// Open on `.torrent` files (dropped on the window): the first is listed, the others follow.
+    pub fn open_with_files(&mut self, paths: Vec<std::path::PathBuf>, api: &Client) {
         *self = TorrentWindow { open: true, ..Default::default() };
-        self.use_file(path, api);
+        self.use_files(paths, api);
+    }
+
+    /// Take these `.torrent` files in turn, starting with the first.
+    fn use_files(&mut self, paths: Vec<std::path::PathBuf>, api: &Client) {
+        self.batch = paths.len();
+        self.added = 0;
+        self.pending = paths.into();
+        self.next_file(api);
+    }
+
+    /// On to the next `.torrent` file waiting, if there is one.
+    fn next_file(&mut self, api: &Client) -> bool {
+        let Some(path) = self.pending.pop_front() else { return false };
+        self.info = None;
+        self.picked.clear();
+        self.left_out = 0;
+        self.use_file(&path, api);
+        true
     }
 
     fn use_file(&mut self, path: &std::path::Path, api: &Client) {

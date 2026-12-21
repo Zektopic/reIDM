@@ -1296,7 +1296,7 @@ impl Manager {
 
     async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, later)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), later)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
     }
 
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
@@ -2106,6 +2106,7 @@ impl Manager {
     pub fn spawn_scheduler(&self) {
         self.spawn_space_watch();
         self.spawn_network_watch();
+        self.spawn_torrent_watch();
         let me = self.clone();
         tokio::spawn(async move {
             let mut prev = chrono::Local::now().naive_local();

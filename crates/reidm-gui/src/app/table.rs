@@ -389,6 +389,9 @@ impl App {
                                             pick(ui, tr("Seed again"), CtxCmd::Seed(true));
                                         }
                                     }
+                                    if it.torrent.as_ref().is_some_and(|t| t.files > 1) {
+                                        pick(ui, tr("Choose files…"), CtxCmd::Props);
+                                    }
                                     pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
                                     if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() {
                                         pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);

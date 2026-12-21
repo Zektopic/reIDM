@@ -472,6 +472,12 @@ pub struct Settings {
     pub data_quota_mib: Option<u64>,
     #[serde(default)]
     pub data_quota_per: Option<reidm_core::QuotaPer>,
+    /// The folder watched for `.torrent` files, empty for none; `None` from a service that
+    /// can't watch one (before 0.25).
+    #[serde(default)]
+    pub torrent_watch_dir: Option<String>,
+    #[serde(default)]
+    pub torrent_leave_out: Option<Vec<String>>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
