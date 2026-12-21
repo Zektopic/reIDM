@@ -2,7 +2,7 @@
 //! its own binary: it points the Trash at its own folder through the environment.
 
 use reidm_core::listfile::{Entry, ListFile, FORMAT};
-use reidm_core::{Delete, Manager, Status};
+use reidm_core::{Manager, Status};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
@@ -59,7 +59,7 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
     // Removed with its file: to the Trash, from where it can be got back.
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        a.remove_with(done.id, Delete::Trash);
+        a.remove_with(done.id, reidm_core::Delete::Trash);
         assert!(!dl.join("done.iso").exists());
         assert_eq!(std::fs::read(dir.join("home-data/Trash/files/done.iso")).unwrap(), b"finished bytes");
         assert!(std::fs::read_to_string(dir.join("home-data/Trash/info/done.iso.trashinfo")).unwrap().contains("/dl/done.iso"));
