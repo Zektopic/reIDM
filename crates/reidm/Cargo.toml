@@ -47,6 +47,7 @@ assets = [
   ["../../target/release/reidm-host", "usr/bin/reidm-host", "755"],
   ["../../target/release/reidm-gui", "usr/bin/reidm-gui", "755"],
   ["../../packaging/linux/reidm.desktop", "usr/share/applications/reidm.desktop", "644"],
+  ["../../packaging/linux/in.zektopic.reidm.metainfo.xml", "usr/share/metainfo/in.zektopic.reidm.metainfo.xml", "644"],
   ["../../packaging/icon/reidm-256.png", "usr/share/icons/hicolor/256x256/apps/reidm.png", "644"],
   ["../../packaging/icon/reidm-512.png", "usr/share/icons/hicolor/512x512/apps/reidm.png", "644"],
   ["../../packaging/linux/reidm.service", "usr/lib/systemd/user/reidm.service", "644"],

@@ -94,6 +94,10 @@ pub struct Prefs {
     /// Speeds in bits per second (Mbit/s), as internet plans are sold, rather than bytes.
     #[serde(default)]
     pub speed_in_bits: bool,
+    /// Draw the window without the graphics card (Linux: Mesa's software renderer), for drivers
+    /// that draw it wrong or not at all. From the next start.
+    #[serde(default)]
+    pub software_drawing: bool,
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
@@ -145,6 +149,7 @@ impl Default for Prefs {
             notify_failures: true,
             watch_clipboard: false,
             speed_in_bits: false,
+            software_drawing: false,
             queue_column: false,
             // Only when there is no gui.json at all: a first run.
             welcomed: false,

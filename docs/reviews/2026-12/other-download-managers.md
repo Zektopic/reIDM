@@ -182,10 +182,10 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | Works in Chrome/Edge 109 and Firefox ESR 115 (Windows 7's browsers) | MDM | ✔ 0.28 (extension 1.10), not tried on those versions: it uses no newer API; on Firefox 115 the page hook (128+) falls back to what `webRequest` sees |
 | A second button in download windows whose action is chosen | Prism | ◐ a *Download later…* menu |
 | **Window and platform** | | |
-| Software drawing (View › Draw with › Software) | MDM | — |
-| Statistics: a switch to keep no record | MDM | — (*Reset* ✔) |
-| macOS: Cmd+W closes dialogs, the window hides to the menu bar | MDM | — |
-| Flatpak metadata (AppStream, desktop entry) | MDM | — |
+| Software drawing (View › Draw with › Software) | MDM | ◐ 0.29: Linux (Mesa's software renderer), Options › General or `--software`; reIDM draws with OpenGL only, which has no software fallback on Windows |
+| Statistics: a switch to keep no record | MDM | ✔ 0.29: Advanced › *Keep download statistics* |
+| macOS: Cmd+W closes dialogs, the window hides to the menu bar | MDM | ✔ 0.29: ⌘W; the window closes into the menu bar icon, as its close button does |
+| Flatpak metadata (AppStream, desktop entry) | MDM | ✔ 0.29: `in.zektopic.reidm.metainfo.xml`, validated; no Flatpak manifest yet |
 | Bangla | Prism | ✗ egui can't yet shape Bengali script, as with Arabic |
 | Themes' own title bars (Luna, Aero, Aqua, Adwaita, Breeze) | MDM | ✗ skins after other systems' looks; reIDM has accent colours |
 | An Android app | MDM | ✗ outside this repository; the phone page instead |

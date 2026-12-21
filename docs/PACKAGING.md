@@ -8,7 +8,7 @@ build each one are in [BUILDING.md](BUILDING.md#packaging).
 | Artifact | Built by | Contents |
 |---|---|---|
 | `reIDM-setup-<v>.exe` | Inno Setup, `packaging/windows/reidm.iss` | `reidm.exe`, `reidm-gui.exe`, `reidm-host.exe`, the browser extension, docs, icon; registers the native-messaging host (`com.zektopic.reidm` for Chrome, Edge, Brave, Vivaldi and Firefox) and a login autostart; Start-menu entries for the user guide and the extension folder |
-| `reidm_<v>-1_amd64.deb` | `cargo deb -p reidm` | the three binaries, the browser extension in `/usr/share/reidm/extension`, a `.desktop` entry, hicolor icons, a systemd user unit, the native-messaging host system-wide for Chrome, Chromium and Edge, and the docs |
+| `reidm_<v>-1_amd64.deb` | `cargo deb -p reidm` | the three binaries, the browser extension in `/usr/share/reidm/extension`, a `.desktop` entry, AppStream metadata, hicolor icons, a systemd user unit, the native-messaging host system-wide for Chrome, Chromium and Edge, and the docs |
 | `reIDM-<v>-universal.dmg` | `packaging/macos/make-dmg.sh` | a drag-to-Applications disk image holding `reIDM.app` (universal, with icon): the window, the service and the native host in `Contents/MacOS`, the extension in `Contents/Resources` |
 | `reidm-extension-<v>.zip` | `zip` in the release workflow | the browser extension alone |
 
@@ -51,6 +51,23 @@ updating reIDM updates the extension without the user re-loading it. Its ID,
 `pgeonmdaagbiccimgojpafdjcipcfnlc`, is fixed by the public `key` in `extension/manifest.json`,
 which is what lets the `com.zektopic.reidm` host manifests name it in `allowed_origins` ahead of
 time.
+
+## Linux software centres and Flatpak
+
+`packaging/linux/in.zektopic.reidm.metainfo.xml` is reIDM's AppStream metadata, which GNOME
+Software, KDE Discover and Flathub show: summary, description, screenshots, links, releases.
+The `.deb` installs it in `/usr/share/metainfo`; with `reidm.desktop` it is what a Flatpak
+manifest needs (the app ID is `in.zektopic.reidm`; Flatpak wants the desktop file renamed to
+match). Check both after editing:
+
+```sh
+appstreamcli validate --no-net packaging/linux/in.zektopic.reidm.metainfo.xml
+desktop-file-validate packaging/linux/reidm.desktop
+```
+
+Add a `<release>` to the metadata with each version. There is no Flatpak manifest yet: building
+one needs the project's choice of runtime and how the native-messaging host reaches browsers
+outside the sandbox.
 
 ## macOS signing
 

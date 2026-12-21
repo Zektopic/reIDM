@@ -1042,6 +1042,8 @@ impl Manager {
         };
         let limiter = Arc::new(Limiter::new(settings.effective_limit()));
         let rev = Arc::new(AtomicU64::new(1));
+        let stats = stats::Stats::load(data_dir);
+        stats.set_keep(settings.keep_statistics);
         Ok(Self(Arc::new(Inner {
             db: DbCell::start(db, db_path.clone(), rev.clone()),
             rev,
@@ -1060,7 +1062,7 @@ impl Manager {
             queue_limiters: Mutex::default(),
             feeds: feeds::Store::load(data_dir),
             debrid_hosts: debrid::Hosts::default(),
-            stats: stats::Stats::load(data_dir),
+            stats,
             hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             #[cfg(test)]
@@ -1193,6 +1195,7 @@ impl Manager {
         };
         self.0.limiter.set_rate(limit);
         self.torrent_limits();
+        self.0.stats.set_keep(self.0.settings.lock().unwrap().keep_statistics);
         self.queues_changed();
         self.feeds_changed();
         // Raising the limit should let waiting downloads start now, not at the next completion.

@@ -502,6 +502,8 @@ pub struct Settings {
     pub torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
     pub mark_downloads: Option<bool>,
+    #[serde(default)]
+    pub keep_statistics: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,

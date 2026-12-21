@@ -74,6 +74,15 @@ fn main() -> eframe::Result<()> {
     }
 
     let dark = args.iter().any(|a| a == "--dark");
+    // Drawn without the graphics card: chosen in Options, or once with `--software` for a window
+    // that doesn't draw. Mesa's software renderer is used for OpenGL when this is set before the
+    // first context is made, which is now; nothing else runs yet to read the environment.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let software = args.iter().any(|a| a == "--software") || prefs::Prefs::load().software_drawing;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if software {
+        std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1080.0, 640.0])
         .with_min_inner_size([720.0, 420.0])
@@ -81,6 +90,8 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
+    // Not `HardwareAcceleration::Off` as well: that asks EGL for a "slow" configuration, which
+    // Mesa's software renderer needn't offer, and the window would then not open at all.
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark)))))
 }

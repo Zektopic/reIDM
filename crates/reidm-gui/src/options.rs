@@ -219,6 +219,7 @@ pub struct OptionsForm {
     pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
     pub mark_downloads: Option<bool>,
+    pub keep_statistics: Option<bool>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
     pub pause_when_metered: Option<bool>,
@@ -283,6 +284,7 @@ impl OptionsForm {
             video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
             mark_downloads: s.mark_downloads,
+            keep_statistics: s.keep_statistics,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
             pause_when_metered: s.pause_when_metered,
@@ -388,6 +390,7 @@ impl OptionsForm {
         put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
+        put("keep_statistics", self.keep_statistics.is_some() && self.keep_statistics != base.keep_statistics, self.keep_statistics.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
@@ -681,6 +684,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "keep_statistics",
+        label: "Keep download statistics",
+        unit: "",
+        hint: "How much was downloaded each day and from which sites (Tasks › Statistics). Off, none is kept and what there was is deleted; the data quota then counts from when reIDM started.",
+        kind: Kind::Flag { default: true },
+        get: |f| f.keep_statistics.map(AdvValue::Flag),
+        set: |f, v| f.keep_statistics = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "mark_downloads",
         label: "Mark downloads as from the internet",
         unit: "",
@@ -863,7 +876,7 @@ mod tests {
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
-            "mark_downloads": true,
+            "mark_downloads": true, "keep_statistics": true,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
