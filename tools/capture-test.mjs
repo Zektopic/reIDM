@@ -22,7 +22,9 @@
 //   7. with reIDM stopped, the extension starts it through the native host and still takes over;
 //   8. with reIDM stopped and no native host, the browser simply downloads the file;
 //   9. the resource grabber lists what the page offers, hides noise, and hands the selection over;
-//  10. a magnet link goes to reIDM as a torrent, and the browser does nothing with it;
+//  10. a magnet link goes to reIDM as a torrent, and the browser does nothing with it; with
+//      "Take magnet links" off it is left alone; a site paused from the popup keeps its
+//      downloads in the browser;
 //  11. the dialog: Enter on Cancel cancels; two downloads at once share one window and are both
 //      written down while held; the popup's "Download selected" survives the popup closing; the
 //      "best quality" video row; a refusal says the browser has it; a window closed at once, or
@@ -120,6 +122,7 @@ const body = (n, seed) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 7
 const FILES = {
   '/files/app.zip': body(3 << 20, 1),
   '/files/alt.zip': body(64 << 10, 2),
+  '/files/paused.zip': body(64 << 10, 3),
   '/dl/report': body(2 << 20, 3),
   '/dl/tiny': body(2048, 4),
   '/private/secret.bin': body(1 << 20, 5),
@@ -153,6 +156,7 @@ const PAGE = `<!doctype html><html><head><title>capture test</title>
 <a id="tiny" href="/dl/tiny?id=8">tiny (2 KB attachment)</a>
 <a id="private" href="/private/secret.bin">secret.bin (needs the login cookie)</a>
 <a id="alt" href="/files/alt.zip">alt.zip (Alt+click)</a>
+<a id="paused" href="/files/paused.zip">paused.zip (the site is paused)</a>
 <a id="fake" href="/files/fake.zip">fake.zip (really a web page)</a>
 <a id="launched" href="/dl/launched?id=9">launched (reIDM stopped, host registered)</a>
 <a id="fallback" href="/dl/fallback?id=10">fallback (reIDM stopped, no host)</a>
@@ -1326,6 +1330,26 @@ async function main() {
   check('magnet link: named after the link', !!tor && /Test Torrent\.bin$/.test(tor.path), tor && tor.path);
   check('magnet link: the page stayed where it was', (await evalPage('location.pathname')) === '/');
   if (tor) await fetch(`${API}/api/downloads/${tor.id}`, { method: 'DELETE', headers: { 'X-Reidm-Token': token() } });
+
+  // Options › "Take magnet links" off: a magnet link is left to whatever program has them.
+  await inWorker('chrome.storage.sync.set({ captureMagnets: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  const magnets = async () => (await reidmItems()).filter((i) => i.request.url.startsWith('magnet:')).length;
+  const magnetsBefore = await magnets();
+  await click('#magnet');
+  await sleep(1500);
+  check('magnets off: reIDM did not take the magnet link', (await magnets()) === magnetsBefore);
+  await inWorker('chrome.storage.sync.set({ captureMagnets: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await openPage(`http://127.0.0.1:${SITE_PORT}/`);
+
+  // The popup's "Pause here until the browser closes": the site's downloads stay with the
+  // browser, from session storage, which the browser empties when it closes.
+  await inWorker("chrome.storage.session.set({ pausedSites: ['127.0.0.1'] }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)");
+  await click('#paused');
+  const pausedFile = await waitFor('paused.zip in the browser folder', async () => browserFiles().find((f) => f.startsWith('paused')));
+  check('site paused: the browser downloaded it', !!pausedFile);
+  check('site paused: reIDM did not take it', !itemFor(await reidmItems(), '/files/paused.zip'));
+  await inWorker("chrome.storage.session.remove('pausedSites').then(() => new Promise(r => setTimeout(r, 300))).then(() => true)");
+  await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
   await requestIdChecks();
   await mediaChecks();

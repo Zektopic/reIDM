@@ -152,7 +152,7 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | Protocol encryption (MSE/PE), web seeds | MDM | ✗ librqbit 9 implements neither |
 | Stop seeding once enough other seeds share | MDM | ◐ the share ratio |
 | Torrents through the SOCKS5 proxy | Prism | ✔ |
-| Leave magnet links to another program | MDM | ◐ Alt+click, per link; no switch |
+| Leave magnet links to another program | MDM | ✔ 0.28: the extension's *Take magnet links*; Alt+click per link |
 | **Downloads** | | |
 | Change a running download's number of connections | MDM | ✔ 0.26: Properties › *Connections*, at once |
 | The clipboard skips links already in the list | MDM | ✔ 0.26 |
@@ -178,8 +178,8 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | A daily yt-dlp update check | Prism | ✔ |
 | Douyin | Prism | ◐ through yt-dlp; untested |
 | **Browser extension** | | |
-| Pause capturing on a site until the browser closes | MDM | ◐ *Never on this site* only |
-| Works in Chrome/Edge 109 and Firefox ESR 115 (Windows 7's browsers) | MDM | — reIDM's extension needs Chrome 120 or Firefox 128 |
+| Pause capturing on a site until the browser closes | MDM | ✔ 0.28: the popup's *Pause here until the browser closes* |
+| Works in Chrome/Edge 109 and Firefox ESR 115 (Windows 7's browsers) | MDM | ✔ 0.28 (extension 1.10), not tried on those versions: it uses no newer API; on Firefox 115 the page hook (128+) falls back to what `webRequest` sees |
 | A second button in download windows whose action is chosen | Prism | ◐ a *Download later…* menu |
 | **Window and platform** | | |
 | Software drawing (View › Draw with › Software) | MDM | — |

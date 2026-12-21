@@ -17,7 +17,7 @@ function setStatus(text, cls = '') {
 }
 
 function show(s) {
-  for (const k of ['capture', 'interceptClicks', 'captureAll', 'captureIncognito', 'launchReidm', 'notifications', 'askBeforeDownload', 'sniffMedia']) $(k).checked = !!s[k];
+  for (const k of ['capture', 'interceptClicks', 'captureAll', 'captureIncognito', 'captureMagnets', 'launchReidm', 'notifications', 'askBeforeDownload', 'sniffMedia']) $(k).checked = !!s[k];
   $('port').value = s.port;
   $('minSizeKB').value = s.minSizeKB;
   $('fileTypes').value = s.fileTypes;
@@ -29,7 +29,7 @@ function show(s) {
 /** Sub-options of "take over" mean nothing while it is off. */
 function syncEnabled() {
   const on = $('capture').checked;
-  for (const id of ['interceptClicks', 'captureAll', 'fileTypes', 'minSizeKB', 'skipHosts', 'captureIncognito']) $(id).disabled = !on;
+  for (const id of ['interceptClicks', 'captureAll', 'fileTypes', 'minSizeKB', 'skipHosts', 'captureIncognito', 'captureMagnets']) $(id).disabled = !on;
 }
 
 /** Whether the user has edited something not yet saved. Until then, a change made elsewhere
@@ -83,6 +83,7 @@ $('save').addEventListener('click', async () => {
     minSizeKB: Math.max(0, Number($('minSizeKB').value) || 0),
     skipHosts: lines('skipHosts').map((h) => h.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '')).filter(Boolean),
     captureIncognito: $('captureIncognito').checked,
+    captureMagnets: $('captureMagnets').checked,
     launchReidm: $('launchReidm').checked,
     notifications: $('notifications').checked,
     askBeforeDownload: $('askBeforeDownload').checked,

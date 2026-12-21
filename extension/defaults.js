@@ -23,6 +23,9 @@ globalThis.REIDM_DEFAULTS = Object.freeze({
   // Never take downloads from these hosts (and their subdomains).
   skipHosts: [],
   captureIncognito: false,
+  // Take magnet links on click (a torrent for reIDM). Off: they go to whichever program the
+  // system has for them, as without the extension.
+  captureMagnets: true,
   // Start reIDM through the native host when it is not running.
   launchReidm: true,
   // A desktop notification when reIDM takes a download, or can't.

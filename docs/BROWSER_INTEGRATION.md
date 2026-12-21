@@ -5,7 +5,7 @@ page covers installing it, exactly what it does with a download, every capture s
 and the resource grabber, and what to check when it doesn't connect.
 
 It works in Chromium-based browsers — **Google Chrome, Microsoft Edge, Brave, Vivaldi, Opera and
-Chromium** — and from extension 1.8 in **Firefox 128 and later**, on Windows, macOS and Linux
+Chromium** (109 and later) — and from extension 1.8 in **Firefox** (115 and later from 1.10), on Windows, macOS and Linux
 alike.
 
 ## Install
@@ -39,7 +39,7 @@ the browser picks up the new extension the next time it starts — no reloading 
 `reidm-extension-<version>.zip` anywhere and load that folder instead; or load `extension/` from a
 checkout of this repository.
 
-**Firefox 128 and later** uses a Firefox build of the same extension:
+**Firefox 115 and later** uses a Firefox build of the same extension:
 `reidm-extension-firefox-<version>.zip` from the Releases page, or build it from a checkout with
 `node tools/build-firefox-extension.mjs`. Then open `about:debugging#/runtime/this-firefox`,
 choose **Load Temporary Add-on**, and pick the zip (or its `manifest.json`). Firefox removes a
@@ -154,6 +154,7 @@ hook needs Firefox 128 or later (older versions fall back to the manifests `webR
 | Downloads the browser flags as dangerous | the browser's own warning applies |
 | Alt+click | "let the browser have this one" |
 | Sites on your never-capture list | your choice |
+| Sites paused from the popup, until the browser closes | your choice, for a while |
 | Incognito windows, unless enabled | reIDM keeps a history of what it downloaded |
 | Anything smaller than the minimum size, if you set one | your choice |
 
@@ -162,7 +163,8 @@ hook needs Firefox 128 or later (older versions fall back to the manifests `webR
 Click the reIDM icon in the toolbar to see:
 
 - whether reIDM is running (with **Start reIDM** if it isn't);
-- **Take over browser downloads** — the master switch — and **Never on *this site***;
+- **Take over browser downloads** — the master switch — **Never on *this site***, and **Pause here
+  until the browser closes** (the site is taken over again the next time the browser starts);
 - **Just now** — the last downloads handed over: *in reIDM*, *cancelled*, *browser kept it* (with
   the reason), or *not downloaded*;
 - **Media on this page** — video and audio the extension has seen, with type and size.
@@ -244,7 +246,8 @@ against the SHA-256 the release publishes:
 
 A click on a **magnet link** goes to reIDM as a torrent — through the *Download file info* dialog,
 named after the link — and starts reIDM if it isn't running; **Alt+click** leaves it to whatever
-other program your system opens magnet links with. A **`.torrent` file** the browser downloads is
+other program your system opens magnet links with, and the extension's Options › *Take magnet
+links* (on by default) leaves them all to it. A **`.torrent` file** the browser downloads is
 taken like any download, and reIDM adds the torrent in it rather than saving the file. See
 [Torrents](USER_GUIDE.md#torrents).
 
