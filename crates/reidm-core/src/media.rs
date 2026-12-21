@@ -1582,7 +1582,7 @@ mod tests {
 
     #[test]
     fn a_name_template_becomes_ytdlps_and_cant_leave_its_folder() {
-        assert_eq!(output_template("{n} - {title}"), None, "{n} is filled in by the window");
+        assert_eq!(output_template("{n} - {title}"), None, "{{n}} is filled in by the window");
         assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id)s].%(ext)s"));
         assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel)s %(upload_date>%Y-%m-%d|undated)s.%(ext)s"));
         assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");

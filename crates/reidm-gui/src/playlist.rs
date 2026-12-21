@@ -504,3 +504,21 @@ fn truncate(s: &str, n: usize) -> String {
         format!("{}…", s.chars().take(n - 1).collect::<String>())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_choice_asks_the_service_for_what_it_says() {
+        let c = |res| Choice { res, codec: VideoCodec::H264, audio: Audio::Mp3 };
+        let v = c(Res::Up(720)).media(Some("mkv"));
+        assert_eq!((v["format"].as_str(), v["container"].as_str()), (Some(selector(Some(720), VideoCodec::H264).as_str()), Some("mkv")));
+        let v = c(Res::VideoOnly).media(None);
+        assert!(!v["format"].as_str().unwrap().contains("audio") && v.get("container").is_none(), "{v}");
+        let v = c(Res::Subtitles).media(Some("mkv"));
+        assert_eq!((v["subtitles_only"].as_bool(), v.get("container")), (Some(true), None), "no container for subtitles");
+        let v = c(Res::Audio).media(Some("mkv"));
+        assert_eq!((v["audio"].as_str(), v.get("container")), (Some("mp3"), None), "sound alone keeps its own format");
+    }
+}

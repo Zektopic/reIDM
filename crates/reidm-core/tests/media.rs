@@ -98,6 +98,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   # A title in another encoding, on both outputs.
   latin1) printf 'REIDM-NAME %s\n' "$file"; printf 'caf\351 \377\376\n'; printf 'caf\351 on stderr\n' >&2 ;;
 esac
+# Asked to skip the download (subtitles alone) and with none to give: nothing at all, as yt-dlp.
+case " $* " in *" --skip-download "*) exit 0 ;; esac
 echo "REIDM-NAME $file"
 echo "REIDM-PROGRESS 500 1000 NA NA 137"
 echo "REIDM-PROGRESS 1000 1000 NA NA 137"
@@ -399,7 +401,7 @@ async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
     assert_eq!(it.status, Status::Done, "{:?}", it.status);
     let args: Vec<String> = std::fs::read_to_string(tools.join("args.txt")).unwrap().lines().map(String::from).collect();
     let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
-    assert_eq!(after("-f").as_deref(), Some("bestvideo[height<=720][vcodec^=vp9]/bestvideo[height<=720]/bestvideo"), "the picture alone");
+    assert_eq!(after("-f").as_deref(), Some("bestvideo[height<=720][vcodec^=vp]/bestvideo[height<=720]/bestvideo"), "the picture alone");
     assert_eq!(after("--merge-output-format").as_deref(), Some("mkv"));
     assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated)s).%(ext)s"));
     let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
