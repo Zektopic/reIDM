@@ -216,6 +216,7 @@ pub struct OptionsForm {
     pub video_subtitles: Option<String>,
     pub video_auto_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
+    pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
     pub mark_downloads: Option<bool>,
     pub remote_access: Option<bool>,
@@ -279,6 +280,7 @@ impl OptionsForm {
             video_subtitles: s.video_subtitles.clone(),
             video_auto_subtitles: s.video_auto_subtitles,
             video_sponsorblock: s.video_sponsorblock,
+            video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
             mark_downloads: s.mark_downloads,
             remote_access: s.remote_access,
@@ -382,6 +384,8 @@ impl OptionsForm {
         put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
+        let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
+        put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
@@ -707,6 +711,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
     },
     Advanced {
+        key: "video_cookie_file",
+        label: "Cookies file for video sites",
+        unit: "",
+        hint: "The full path of a cookies.txt (Netscape format, as browser add-ons export it), for sites that want you signed in. Used when the browser doesn't hand over its own cookies with the video. Empty for none.",
+        kind: Kind::Text { default: "", hint: "/home/me/cookies.txt" },
+        get: |f| f.video_cookie_file.clone().map(AdvValue::Text),
+        set: |f, v| f.video_cookie_file = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
         key: "video_sponsorblock",
         label: "Cut sponsor segments out of YouTube videos",
         unit: "",
@@ -846,7 +860,7 @@ mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
-            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "extract_archives": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "mark_downloads": true,

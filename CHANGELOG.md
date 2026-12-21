@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27.0
+
+### Added
+
+* **Video only** (the picture without sound), **Subtitles only**, and **Save as MKV** in *Add
+  YouTube playlist*; `container` and `subtitles_only` in the API's `media`.
+* **Playlists: a Subtitles row** (languages for every video) and **Name files** — a template with
+  `{n}`, `{title}`, `{channel}`, `{date}` and `{id}`.
+* **A cookies file for video sites** (Options › Advanced), for videos added without the browser's
+  cookies; yt-dlp gets a private copy, never the file itself.
+* **A size for streams that only give their bitrate**, from the bitrate and length, so the time
+  left shows from the start.
+
 ## 0.26.0
 
 ### Added

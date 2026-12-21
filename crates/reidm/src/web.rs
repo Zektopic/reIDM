@@ -1621,6 +1621,8 @@ struct SettingsBody {
     #[serde(default)]
     video_sponsorblock: Option<bool>,
     #[serde(default)]
+    video_cookie_file: Option<String>,
+    #[serde(default)]
     extract_archives: Option<bool>,
     #[serde(default)]
     remote_access: Option<bool>,
@@ -1824,6 +1826,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
+    out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
     out["data_quota_mib"] = s.data_quota_mib.into();
     out["data_quota_per"] = serde_json::to_value(s.data_quota_per).unwrap_or_default();
@@ -1901,6 +1904,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
         video_sponsorblock: b.video_sponsorblock,
+        video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         remote_access: b.remote_access,
         remote_port: b.remote_port,

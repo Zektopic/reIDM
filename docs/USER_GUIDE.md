@@ -144,6 +144,14 @@ a resolution and a codec per video, or for all of them at once — **1080p H.264
 anywhere), **720p H.264**, **4K**, **Best quality**, **Audio M4A**, **Audio MP3**, or any
 resolution and codec by hand. *You get* says what each video will really be: where a video lacks
 the codec at that height, it gets the nearest it has (*804p H.264*, *1080p VP9 (no H.264)*).
+Besides the resolutions there are **Video only** (the picture without sound), **Audio only** and
+**Subtitles only** (the subtitle files alone). Under the presets, for every video:
+
+- **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
+- **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
+- **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
+  padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
+
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
 
@@ -160,6 +168,15 @@ segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-p
 "like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
+
+**A site that wants you signed in** (members-only videos, age checks): the browser hands its
+cookies over with each video it sends. For a video added another way — a playlist, a pasted
+address — Options › Advanced › *Cookies file for video sites* takes the full path of a
+`cookies.txt` (the Netscape format that browser add-ons export). yt-dlp gets a private copy each
+time, so it never changes your file. Keep that file private: it signs you in.
+
+**A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
+out from the bitrate and its length from the start, so the list shows how much is left.
 
 ## While a download runs
 

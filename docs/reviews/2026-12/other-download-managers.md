@@ -169,12 +169,12 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | Downloads dragged onto a queue | MDM | ✔ 0.26: onto *QUEUES* in the sidebar |
 | Finished downloads dragged out onto the desktop or into an app | MDM | ✗ the window's toolkit (egui) can't start a drag out of the window |
 | **Videos** | | |
-| Save as MKV; *Video only* (no sound); *Subtitles only* | MDM | — |
-| Playlists: a subtitles row; file names from a template (number, title, channel, date, id) | MDM | — |
-| Cookies for video sites from a cookie file | MDM | — (the browser's own cookies are passed to yt-dlp) |
+| Save as MKV; *Video only* (no sound); *Subtitles only* | MDM | ✔ 0.27: in *Add YouTube playlist*, and `media` in the API |
+| Playlists: a subtitles row; file names from a template (number, title, channel, date, id) | MDM | ✔ 0.27: *Subtitles* and *Name files* (`{n}`, `{title}`, `{channel}`, `{date}`, `{id}`) |
+| Cookies for video sites from a cookie file | MDM | ✔ 0.27: Advanced › *Cookies file for video sites* (a private copy each time) |
 | A look-up that fails for want of a JavaScript runtime says so | MDM | ✔ Deno is fetched when none is installed |
 | A streamed video previewed while it downloads | MDM | — |
-| A stream known only by its bitrate given a size from the start | MDM | — |
+| A stream known only by its bitrate given a size from the start | MDM | ✔ 0.27 |
 | A daily yt-dlp update check | Prism | ✔ |
 | Douyin | Prism | ◐ through yt-dlp; untested |
 | **Browser extension** | | |
