@@ -91,6 +91,10 @@ case "$(cat "$here/mode" 2>/dev/null)" in
             echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1
           fi ;;
   forbidden) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
+  # Subtitles alone: two languages beside where the video would have gone, and no file line.
+  subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
+        sub=$(printf '%s' "$out" | sed 's/%(ext)s/en.srt/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
+        printf '1\n00:00:00,000 --> 00:00:01,000\nHello\n' > "$sub"; printf 'Hallo' > "${sub%.en.srt}.de.srt"; exit 0 ;;
   # A title in another encoding, on both outputs.
   latin1) printf 'REIDM-NAME %s\n' "$file"; printf 'caf\351 \377\376\n'; printf 'caf\351 on stderr\n' >&2 ;;
 esac
@@ -132,7 +136,7 @@ fn video(dl: &Path, format: &str) -> Request {
     Request {
         url: "https://www.youtube.com/watch?v=abc".into(),
         dir: Some(dl.to_path_buf()),
-        media: Some(Media { format: format.into(), audio: None }),
+        media: Some(Media { format: format.into(), ..Default::default() }),
         ..Default::default()
     }
 }
@@ -352,4 +356,78 @@ async fn ytdlp_gets_its_share_of_the_global_limit_and_a_new_limit_reaches_it() {
     }
     m.remove(a, true);
     m.remove(b, true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subtitles_alone_are_saved_without_the_video() {
+    let (m, dl, tools, _dir) = setup("subs", "subs");
+    let mut req = video(&dl, "best");
+    req.media = Some(Media { format: "best".into(), subtitles_only: true, subtitles: Some("en, de".into()), ..Default::default() });
+    let id = m.add(req).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    assert_eq!(it.path, dl.join("Clip [abc] 360p.de.srt"), "the first of them is the download's file");
+    assert_eq!(std::fs::read_to_string(dl.join("Clip [abc] 360p.en.srt")).unwrap(), "1\n00:00:00,000 --> 00:00:01,000\nHello\n");
+    assert_eq!(it.size, Some(38 + 5), "both files together");
+    let args: Vec<String> = std::fs::read_to_string(tools.join("args.txt")).unwrap().lines().map(String::from).collect();
+    let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    assert_eq!(after("--sub-langs").as_deref(), Some("en,de"), "this video's languages, not the setting's");
+    assert!(args.iter().any(|a| a == "--write-auto-subs") && after("-f").is_none(), "no video format is asked for: {args:?}");
+    assert!(!args.iter().any(|a| a == "--sponsorblock-remove"));
+
+    // A video with none in those languages says so.
+    std::fs::write(tools.join("mode"), "").unwrap();
+    let mut req = video(&dl, "best");
+    req.url = "https://www.youtube.com/watch?v=none".into();
+    req.media = Some(Media { format: "best".into(), subtitles_only: true, ..Default::default() });
+    let id = m.add(req).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    match it.status {
+        Status::Failed(e) => assert!(e.contains("no subtitles in the languages asked for"), "{e}"),
+        s => panic!("{s:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
+    let (m, dl, tools, _dir) = setup("mkv", "");
+    let mut req = video(&dl, &reidm_core::media::video_only_selector(Some(720), reidm_core::media::VideoCodec::Vp9));
+    req.media.as_mut().unwrap().container = Some("mkv".into());
+    req.media.as_mut().unwrap().name = Some("07 - {title} ({date})".into());
+    let id = m.add(req).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    let args: Vec<String> = std::fs::read_to_string(tools.join("args.txt")).unwrap().lines().map(String::from).collect();
+    let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    assert_eq!(after("-f").as_deref(), Some("bestvideo[height<=720][vcodec^=vp9]/bestvideo[height<=720]/bestvideo"), "the picture alone");
+    assert_eq!(after("--merge-output-format").as_deref(), Some("mkv"));
+    assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated)s).%(ext)s"));
+    let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
+    assert_eq!(after("--remux-video").as_deref(), ffmpeg.then_some("mkv"), "remuxed when there is ffmpeg to do it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cookies_file_reaches_ytdlp_as_a_private_copy() {
+    let (m, dl, tools, dir) = setup("jar", "");
+    let jar = dir.join("cookies.txt");
+    let text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\tsecret\n";
+    std::fs::write(&jar, text).unwrap();
+    m.update_settings(SettingsPatch { video_cookie_file: Some(jar.clone()), ..Default::default() }).unwrap();
+    let id = m.add(video(&dl, "18")).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "{:?}", it.status);
+    let used = std::fs::read_to_string(tools.join("cookies-at.txt")).unwrap();
+    assert_ne!(Path::new(&used), jar.as_path(), "yt-dlp writes into the file it is given: never the user's own");
+    assert_eq!(std::fs::read_to_string(tools.join("cookies-mode.txt")).unwrap().trim(), "-rw-------");
+    assert!(!Path::new(&used).exists(), "the copy goes when yt-dlp is done");
+    assert_eq!(std::fs::read_to_string(&jar).unwrap(), text, "the user's file is untouched");
+
+    // Something that isn't a cookies.txt isn't handed over.
+    std::fs::write(&jar, "{\"not\": \"cookies\"}").unwrap();
+    let _ = std::fs::remove_file(tools.join("cookies-at.txt"));
+    let mut req = video(&dl, "18");
+    req.url = "https://www.youtube.com/watch?v=two".into();
+    let id = m.add(req).unwrap();
+    wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert!(!tools.join("cookies-at.txt").exists());
 }

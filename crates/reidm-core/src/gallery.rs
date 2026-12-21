@@ -364,7 +364,7 @@ impl Manager {
                 referer: f.referer.clone(),
                 user_agent: f.user_agent.clone(),
                 cookie: how.cookie.clone().filter(|_| !f.video),
-                media: f.video.then(|| Media { format: crate::media::selector(None, crate::media::VideoCodec::Any), audio: None }),
+                media: f.video.then(|| Media { format: crate::media::selector(None, crate::media::VideoCodec::Any), ..Default::default() }),
                 ..Default::default()
             })
             .collect();

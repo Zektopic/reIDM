@@ -9,6 +9,59 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-22 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
+
+**Context.** Mister 0.6.0's video choices from the 2026-12-14 comparison:
+- MKV, *Video only*, *Subtitles only*;
+- a subtitles row and file-name templates for playlists;
+- a cookie file for sites that want you signed in;
+- a size for a stream known only by its bitrate.
+
+**Decision.**
+- **`Media` fields.** It gains optional `container`, `subtitles`, `subtitles_only` and `name`.
+  Each is skipped when unset, so older lists and the browser extension's requests read as they
+  did.
+- **Video only** is just a selector (`video_only_selector`).
+- **MKV** is `--merge-output-format mkv`, plus `--remux-video mkv` (with ffmpeg) for a format
+  that comes in one piece.
+- **Subtitles only:**
+  - yt-dlp runs with `--skip-download` into a folder of its own. With nothing downloaded, yt-dlp
+    prints no file line, so whatever appears in that folder is the subtitles.
+  - They are moved beside where the video would have gone, each under a free name.
+  - The first one is the download's file.
+  - None at all fails with the reason, not as "finished".
+- **File-name templates** are reIDM's own tokens, turned into yt-dlp's (`%(title).150B`,
+  `%(upload_date>%Y-%m-%d|undated)s`…):
+  - literal text has `%` doubled and Windows-forbidden characters replaced;
+  - a template with a separator, `..` or an unknown token is ignored, so typed text can neither
+    become a yt-dlp field nor leave the folder;
+  - `{n}` is filled in by the window, which knows the order.
+- **The cookies file** is copied privately for each run (as the browser's cookies already were),
+  because yt-dlp writes cookies back into the file it is given. Only a Netscape file (its first
+  line) is used. Lookups use it too: a members-only page lists its formats only when signed in.
+- **Bitrate**: `REIDM-SIZE` now prints `tbr` and `duration` too, and the size is
+  `tbr × 125 × duration` when yt-dlp knows no size.
+
+**Alternatives.**
+- yt-dlp's own output templates typed directly: they can name any field, including ones that
+  expand to paths.
+- `--cookies-from-browser`: it needs the browser closed (Chromium locks its database) and
+  keyring access.
+
+**Evidence.**
+- Stand-in yt-dlp tests:
+  - subtitles alone in two languages, saved beside where the video would go, with no format
+    asked for, and the playlist's languages winning over the setting;
+  - none in the languages asked for fails, saying so;
+  - a video-only VP9 selector with MKV and a template;
+  - remux only with ffmpeg present;
+  - the cookies file given as a mode-600 copy, deleted afterwards, the user's file untouched, and
+    a non-cookies file not given at all.
+- Unit tests:
+  - templates (fields, `%`, Windows characters, `../`, unknown tokens);
+  - the bitrate estimate;
+  - the selector.
+
 ## 2026-12-21 — Downloads: connections changed at once, time taken, the Trash, the whole list (0.26.0)
 
 **Context.** The rest of the "Downloads" rows of the 2026-12-14 comparison: Mister lets a running

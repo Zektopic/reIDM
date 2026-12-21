@@ -493,6 +493,7 @@ a new speed limit included, to transfers already running.
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
@@ -642,7 +643,16 @@ each with its codecs (`H264`, `Vp9`, `Av1`) and its largest format's size withou
 ```
 
 To download one, `POST /api/downloads` with `media` (see above): a format selector, and, for sound
-converted to MP3 or Opus, `"audio": "mp3"`.
+converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
+
+| `media` field | |
+|---|---|
+| `container` | `mkv`, `mp4` or `webm`: the video joined into that container, and remuxed into it when it comes in one piece (with ffmpeg) |
+| `subtitles` | languages for this video (`"en, de"`), instead of the `video_subtitles` setting |
+| `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
+| `name` | the file's name: text with `{title}`, `{channel}`, `{date}` and `{id}`. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
+
+For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
 
 ## Torrents
 
