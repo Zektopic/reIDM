@@ -280,6 +280,10 @@ impl RowCache {
     }
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,8 +413,4 @@ mod tests {
         let Answer::Body(d) = c.answer(Some(&cur)) else { panic!() };
         assert!(d.len() < 1024, "a one-row delta is {} bytes", d.len());
     }
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
 }
