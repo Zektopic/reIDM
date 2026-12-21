@@ -58,11 +58,11 @@ fn choices(info: &reidm_core::media::VideoInfo) -> Vec<Choice> {
             size: h.size,
             audio: false,
             ext: "mp4",
-            media: Media { format: reidm_core::media::selector(Some(h.height), reidm_core::media::VideoCodec::Any), audio: None },
+            media: Media { format: reidm_core::media::selector(Some(h.height), reidm_core::media::VideoCodec::Any), ..Default::default() },
         })
         .collect();
     for (a, label) in AUDIO {
-        c.push(Choice { label: format!("Audio · {label}"), height: None, size: None, audio: true, ext: a, media: Media { format: reidm_core::media::audio_selector(a), audio: Some(a.to_string()) } });
+        c.push(Choice { label: format!("Audio · {label}"), height: None, size: None, audio: true, ext: a, media: Media { format: reidm_core::media::audio_selector(a), audio: Some(a.to_string()), ..Default::default() } });
     }
     c
 }

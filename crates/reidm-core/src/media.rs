@@ -27,6 +27,68 @@ pub struct Media {
     /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`, `flac`); needs ffmpeg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
+    /// The container to save the video in ([`CONTAINERS`]); yt-dlp's choice when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// Subtitle languages for this video (`en, de`), instead of the setting's; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<String>,
+    /// Only the subtitles, not the video: in [`Media::subtitles`]'s languages, else the setting's,
+    /// else English.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subtitles_only: bool,
+    /// How to name the file: plain text with `{title}`, `{channel}`, `{date}` and `{id}` (see
+    /// [`output_template`]); the video's title and id when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The containers [`Media::container`] may name. MKV holds every codec; MP4 and WebM are
+/// remuxed into, which some codecs can't go in.
+pub const CONTAINERS: [&str; 3] = ["mp4", "mkv", "webm"];
+
+/// A file name for yt-dlp from reIDM's template: plain text with `{title}`, `{channel}`, `{date}`
+/// (YYYY-MM-DD) and `{id}`, and the right extension after it. `%` in the text is doubled so it
+/// can't become one of yt-dlp's fields, characters Windows refuses in names become `_`, and a
+/// path separator or `..` is refused, so a name can't leave its folder. `None` for an empty or
+/// unusable template (an unknown or unclosed `{…}`).
+pub fn output_template(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") || name.chars().count() > 200 {
+        return None;
+    }
+    let text = |t: &str| t.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().replace('%', "%%");
+    let (mut out, mut rest) = (String::new(), name);
+    while let Some(i) = rest.find('{') {
+        out.push_str(&text(&rest[..i]));
+        let after = &rest[i + 1..];
+        let j = after.find('}')?;
+        out.push_str(match &after[..j] {
+            "title" => "%(title).150B",
+            "channel" => "%(channel,uploader|unknown channel)s",
+            "date" => "%(upload_date>%Y-%m-%d|undated)s",
+            "id" => "%(id)s",
+            _ => return None,
+        });
+        rest = &after[j + 1..];
+    }
+    out.push_str(&text(rest));
+    Some(format!("{out}.%(ext)s"))
+}
+
+/// The selector for the picture without sound ("Video only"): the best video at most `height`
+/// tall in `codec`, else in any codec, else the best there is.
+pub fn video_only_selector(height: Option<u32>, codec: VideoCodec) -> String {
+    let cap = height.map(|h| format!("[height<={h}]")).unwrap_or_default();
+    let c = codec.filter();
+    let mut alts = Vec::new();
+    if !c.is_empty() {
+        alts.push(format!("bestvideo{cap}{c}"));
+    }
+    alts.push(format!("bestvideo{cap}"));
+    alts.push("bestvideo".into());
+    alts.dedup();
+    alts.join("/")
 }
 
 /// The audio formats [`Media::audio`] may name.
@@ -154,6 +216,11 @@ async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json:
     let proxy = m.ytdlp_proxy(&data_dir);
     if let Some(p) = &proxy {
         cmd.arg("--config-locations").arg(&p.0);
+    }
+    // A site that wants you signed in lists its formats only with the cookies.
+    let jar = m.video_cookies(&data_dir);
+    if let Some(j) = &jar {
+        cmd.arg("--cookies").arg(&j.0);
     }
     cmd.arg("--").arg(url);
     cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1").stdin(std::process::Stdio::null());
@@ -848,6 +915,16 @@ struct Progress {
     format: String,
 }
 
+/// `REIDM-SIZE <size> <bitrate> <duration>`: the size yt-dlp knows, or else one worked out from
+/// the stream's average bitrate (kbit/s) and its length — a live recording or an HLS stream often
+/// says only those — so the list shows a size and the time left from the start.
+fn size_or_estimate(line: &str) -> Option<u64> {
+    let num = |s: Option<&str>| s.and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0);
+    let mut it = line.split_whitespace();
+    let (size, tbr, secs) = (num(it.next()), num(it.next()), num(it.next()));
+    size.or_else(|| Some(tbr? * 125.0 * secs?)).map(|v| v as u64)
+}
+
 /// `REIDM-PROGRESS <done> <total> <format's size> <estimate> <format id>`; yt-dlp writes `NA`
 /// for what it doesn't know. The total, when there is one, else the size YouTube gives for the
 /// format, else yt-dlp's running estimate — which, for a format fetched in pieces, swings
@@ -1001,6 +1078,52 @@ impl Manager {
     }
 }
 
+/// A private copy of the user's cookies file, deleted when dropped. yt-dlp writes cookies back
+/// into the file it is given; the user's own is never handed over.
+pub(crate) struct CookieCopy(pub(crate) PathBuf);
+
+impl Drop for CookieCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The largest cookies file read: a real one is kilobytes.
+const MAX_COOKIE_FILE: u64 = 16 << 20;
+
+impl Manager {
+    /// The settings' cookies file for video sites, copied privately into `dir`; `None` when there
+    /// is none, or it isn't one (yt-dlp wants the Netscape format, which says so on its first line).
+    pub(crate) fn video_cookies(&self, dir: &Path) -> Option<CookieCopy> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let file = self.settings().video_cookie_file?;
+        let text = match std::fs::metadata(&file) {
+            Ok(m) if m.len() <= MAX_COOKIE_FILE => std::fs::read_to_string(&file),
+            Ok(_) => Err(std::io::Error::other("larger than 16 MiB")),
+            Err(e) => Err(e),
+        };
+        let text = match text {
+            Ok(t) if t.trim_start().starts_with("# Netscape HTTP Cookie File") || t.trim_start().starts_with("# HTTP Cookie File") => t,
+            Ok(_) => {
+                tracing::warn!("{} is not a cookies.txt (Netscape format); videos are fetched without it", file.display());
+                return None;
+            }
+            Err(e) => {
+                tracing::warn!("cannot read the cookies file {}: {e}", file.display());
+                return None;
+            }
+        };
+        let path = dir.join(format!("cookies-jar-{}-{}.txt", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        match write_private(&path, &text) {
+            Ok(()) => Some(CookieCopy(path)),
+            Err(e) => {
+                tracing::warn!("cannot copy the cookies file for yt-dlp: {e}");
+                None
+            }
+        }
+    }
+}
+
 /// The cookies file for yt-dlp, readable by this user only from the moment it exists.
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -1052,9 +1175,19 @@ impl Manager {
         let Some(js) = unless_stopped(&live.cancel, js_runtime(&self.http(), &data_dir)).await else { return Ok(false) };
         // What applies to every video: subtitles beside it, and YouTube sponsor segments cut out
         // (which ffmpeg does).
-        let extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        let mut extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        // Languages chosen for this video win over the setting's.
+        if let Some(l) = &media.subtitles {
+            extras.subtitles = subtitle_languages(l);
+        }
+        // Only subtitles: in the languages asked for, else English.
+        if media.subtitles_only && extras.subtitles.is_empty() {
+            extras.subtitles = vec!["en.*".into(), "en".into()];
+        }
+        let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.subtitles_only);
         let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
-        let merging = media.format.contains('+') || media.audio.is_some() || (extras.sponsorblock && youtube);
+        // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
+        let merging = media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1075,17 +1208,21 @@ impl Manager {
         }
         let dir = item.path.parent().context("download has no folder")?.to_path_buf();
         std::fs::create_dir_all(&dir)?;
-        // The name the browser suggested ("Title 1080p"), or else the video's own title.
-        let name = match item.request.filename.as_deref().and_then(|_| item.path.file_stem()).and_then(|s| s.to_str()) {
-            Some(stem) => format!("{}.%(ext)s", stem.replace('%', "%%")),
+        // A template chosen for it; else the name the browser suggested ("Title 1080p"); else
+        // the video's own title.
+        let name = match (media.name.as_deref().and_then(output_template), item.request.filename.as_deref().and_then(|_| item.path.file_stem()).and_then(|s| s.to_str())) {
+            (Some(t), _) => t,
+            (None, Some(stem)) => format!("{}.%(ext)s", stem.replace('%', "%%")),
             // The height keeps two qualities of one video apart: with the same name, yt-dlp
             // would take the first file for the second and download nothing.
-            None => "%(title).150B [%(id)s] %(height&{}p|audio)s.%(ext)s".to_string(),
+            (None, None) => "%(title).150B [%(id)s] %(height&{}p|audio)s.%(ext)s".to_string(),
         };
         // Pieces in a folder of their own in the temporary folder, the finished file in `dir`.
         // A download begun before there was a temporary folder carries on beside its file.
         let work = work_dir(&self.temp_dir(), id);
-        let beside = !leftovers(&item.path).is_empty();
+        let beside = !leftovers(&item.path).is_empty() && !media.subtitles_only;
+        // Subtitles alone go into a folder of their own first: whatever appears there is them.
+        let subs_dir = work.join("subtitles");
         if !beside {
             std::fs::create_dir_all(&work)?;
         }
@@ -1117,13 +1254,25 @@ impl Manager {
                 .args(["--progress-template", "download:REIDM-PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes)s %(info.filesize,info.filesize_approx)s %(progress.total_bytes_estimate)s %(info.format_id)s"])
                 .args(["--print", "before_dl:REIDM-NAME %(filename)s"])
                 // The whole download's size, video and audio together, known before either starts.
-                .args(["--print", "before_dl:REIDM-SIZE %(filesize,filesize_approx)s"])
-                .args(["--print", "after_move:REIDM-FILE %(filepath)s"])
-                .args(["-f", &media.format])
-                .args(["--merge-output-format", "mp4/webm/mkv"]);
+                .args(["--print", "before_dl:REIDM-SIZE %(filesize,filesize_approx)s %(tbr)s %(duration)s"])
+                .args(["--print", "after_move:REIDM-FILE %(filepath)s"]);
+            if media.subtitles_only {
+                let _ = std::fs::remove_dir_all(&subs_dir);
+                std::fs::create_dir_all(&subs_dir)?;
+                cmd.args(["--skip-download", "--write-auto-subs"]).arg("-o").arg(subs_dir.join(&name));
+                if ffmpeg.is_some() {
+                    cmd.args(["--convert-subs", "srt"]);
+                }
+            } else {
+                cmd.args(["-f", &media.format]).args(["--merge-output-format", container.unwrap_or("mp4/webm/mkv")]);
+                // One format alone (no joining) is put into that container too.
+                if let (Some(c), Some(_)) = (container, &ffmpeg) {
+                    cmd.args(["--remux-video", c]);
+                }
+            }
             if beside {
                 cmd.arg("-o").arg(dir.join(&name));
-            } else {
+            } else if !media.subtitles_only {
                 cmd.arg("-P").arg(format!("home:{}", dir.display())).arg("-P").arg(format!("temp:{}", work.display())).arg("-o").arg(&name);
             }
             if let Some(f) = &ffmpeg {
@@ -1144,7 +1293,8 @@ impl Manager {
             if let Some(ua) = &item.request.user_agent {
                 cmd.args(["--user-agent", ua]);
             }
-            cmd.args(extras.args(youtube && ffmpeg.is_some()));
+            // Nothing to cut when there is no video.
+            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
             if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
                 cmd.args(["--referer", r]);
@@ -1158,7 +1308,9 @@ impl Manager {
                 }
                 p
             });
-            if let Some(p) = &cookies {
+            // Without the browser's: the settings' cookies file, if there is one.
+            let jar = if cookies.is_none() { self.video_cookies(if beside { &data_dir } else { &work }) } else { None };
+            if let Some(p) = cookies.as_ref().or(jar.as_ref().map(|j| &j.0)) {
                 cmd.arg("--cookies").arg(p);
             }
             let proxy = self.ytdlp_proxy(if beside { &data_dir } else { &work });
@@ -1177,7 +1329,7 @@ impl Manager {
 
             let child = cmd.spawn().with_context(|| format!("cannot run {}", ytdlp.display()));
             let ended = match child {
-                Ok(child) => self.watch_ytdlp(id, &live, child, limits).await,
+                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.subtitles_only).await,
                 Err(e) => Err(e),
             };
             if let Some(p) = &cookies {
@@ -1189,6 +1341,14 @@ impl Manager {
                 Ended::Restart => {
                     tracing::info!("download {id}: the speed limit changed; restarting yt-dlp with the new one");
                     continue;
+                }
+                Ended::Done(_) if media.subtitles_only => {
+                    let me = self.clone();
+                    let (from, to) = (subs_dir.clone(), dir.clone());
+                    let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to)).await.map_err(|e| anyhow!("{e}"))?;
+                    let _ = std::fs::remove_dir_all(&work);
+                    placed?;
+                    return Ok(true);
                 }
                 Ended::Done(path) => {
                     let _ = std::fs::remove_dir_all(&work);
@@ -1230,9 +1390,37 @@ impl Manager {
         }
     }
 
+    /// Move subtitles fetched alone into the download's folder, each under a name of its own,
+    /// and make the first the download's file.
+    fn place_subtitles(&self, id: u64, from: &Path, to: &Path) -> Result<()> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(from)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        found.sort();
+        if found.is_empty() {
+            bail!("the video has no subtitles in the languages asked for (Options › Advanced, or the playlist's Subtitles)");
+        }
+        std::fs::create_dir_all(to)?;
+        let (mut first, mut total) = (None, 0);
+        for f in found {
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "subtitles.srt".into());
+            let dest = crate::unique_path(to, &name, |_| false);
+            // On another drive, a rename can't move it: copied, then the copy is the one kept.
+            if std::fs::rename(&f, &dest).is_err() {
+                std::fs::copy(&f, &dest).with_context(|| format!("cannot save {}", dest.display()))?;
+            }
+            total += std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            first.get_or_insert(dest);
+        }
+        if let (Some(path), Some(it)) = (first, self.0.db.lock().unwrap().items.get_mut(&id)) {
+            it.path = path;
+            it.size = Some(total);
+            it.downloaded = total;
+        }
+        Ok(())
+    }
+
     /// Follow one run of yt-dlp to its end: its progress into the download's row, Pause, and
     /// changes to the speed limit.
-    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64)) -> Result<Ended> {
+    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool) -> Result<Ended> {
         let mut out = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?);
         let err_lines = {
             let mut err = tokio::io::BufReader::new(child.stderr.take().context("no stderr")?);
@@ -1313,6 +1501,10 @@ impl Manager {
             let progressed = parts.values().any(|(first, last, _)| last > first);
             return Ok(Ended::Failed { stderr, code: status.code(), progressed });
         }
+        // Subtitles alone are found by looking: yt-dlp says nothing of where they went.
+        if !saves_a_file {
+            return Ok(Ended::Done(PathBuf::new()));
+        }
         let path = final_path.filter(|p| p.is_file()).context("yt-dlp finished but did not say where it saved the file")?;
         Ok(Ended::Done(path))
     }
@@ -1367,7 +1559,7 @@ impl Manager {
         } else if let Some(f) = l.strip_prefix("REIDM-FILE ") {
             *final_path = Some(PathBuf::from(f.trim()));
         } else if let Some(n) = l.strip_prefix("REIDM-SIZE ") {
-            *whole = n.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as u64);
+            *whole = size_or_estimate(n);
             if let (Some(w), Some(it)) = (*whole, self.0.db.lock().unwrap().items.get_mut(&id)) {
                 it.size = Some(w);
             }
@@ -1387,6 +1579,31 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_template_becomes_ytdlps_and_cant_leave_its_folder() {
+        assert_eq!(output_template("{n} - {title}"), None, "{n} is filled in by the window");
+        assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id)s].%(ext)s"));
+        assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel)s %(upload_date>%Y-%m-%d|undated)s.%(ext)s"));
+        assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");
+        for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}"] {
+            assert_eq!(output_template(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_stream_known_by_its_bitrate_gets_a_size() {
+        assert_eq!(size_or_estimate("650000.0 NA NA"), Some(650_000));
+        assert_eq!(size_or_estimate("NA 2500.5 600"), Some(187_537_500), "2500.5 kbit/s for ten minutes");
+        assert_eq!(size_or_estimate("NA NA 600"), None);
+        assert_eq!(size_or_estimate("650000.0"), Some(650_000), "an older line");
+    }
+
+    #[test]
+    fn video_alone_asks_for_no_sound() {
+        assert_eq!(video_only_selector(None, VideoCodec::Any), "bestvideo");
+        assert!(!video_only_selector(Some(1080), VideoCodec::H264).contains("audio"));
+    }
 
     #[test]
     fn formats_are_selectors_and_nothing_else() {

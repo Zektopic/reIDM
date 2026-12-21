@@ -475,6 +475,8 @@ pub struct Settings {
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     #[serde(default)]
+    pub video_cookie_file: Option<String>,
+    #[serde(default)]
     pub extract_archives: Option<bool>,
     /// Remote control from the local network; `None` from a service that can't.
     #[serde(default)]

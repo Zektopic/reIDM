@@ -10,7 +10,7 @@ use crate::model::size_human;
 const ROW_HEIGHT: f32 = 30.0;
 use crate::theme::Palette;
 use egui::{RichText, Vec2};
-use reidm_core::media::{audio_selector, selector, Playlist, PlaylistEntry, VideoCodec, VideoInfo};
+use reidm_core::media::{audio_selector, selector, video_only_selector, Playlist, PlaylistEntry, VideoCodec, VideoInfo};
 use std::sync::mpsc::Receiver;
 
 /// How many videos are looked into at once. Each is a yt-dlp run of a few seconds.
@@ -22,7 +22,11 @@ const HEIGHTS: [u32; 7] = [2160, 1440, 1080, 720, 480, 360, 240];
 enum Res {
     Best,
     Up(u32),
+    /// The best picture, without sound.
+    VideoOnly,
     Audio,
+    /// The video's subtitles, not the video.
+    Subtitles,
 }
 
 impl Res {
@@ -30,11 +34,13 @@ impl Res {
         match self {
             Res::Best => "Best".into(),
             Res::Up(h) => format!("{h}p"),
+            Res::VideoOnly => "Video only".into(),
             Res::Audio => "Audio only".into(),
+            Res::Subtitles => "Subtitles only".into(),
         }
     }
     fn all() -> Vec<Res> {
-        std::iter::once(Res::Best).chain(HEIGHTS.iter().map(|h| Res::Up(*h))).chain(std::iter::once(Res::Audio)).collect()
+        std::iter::once(Res::Best).chain(HEIGHTS.iter().map(|h| Res::Up(*h))).chain([Res::VideoOnly, Res::Audio, Res::Subtitles]).collect()
     }
 }
 
@@ -84,8 +90,13 @@ impl Choice {
         ("Audio MP3", "Just the sound, converted to MP3", Choice { res: Res::Audio, codec: VideoCodec::Any, audio: Audio::Mp3 }),
     ];
 
-    /// What to send reIDM: a yt-dlp format selector and, for converted sound, the format.
-    fn media(self) -> serde_json::Value {
+    /// What to send reIDM: a yt-dlp format selector and, for converted sound, the format; a
+    /// video in `container` (MKV, say) when one is chosen.
+    fn media(self, container: Option<&str>) -> serde_json::Value {
+        let video = |format: String| match container {
+            Some(c) => serde_json::json!({ "format": format, "container": c }),
+            None => serde_json::json!({ "format": format }),
+        };
         match self.res {
             Res::Audio => {
                 let a = self.audio.code();
@@ -93,16 +104,18 @@ impl Choice {
                 let convert = (self.audio != Audio::M4a).then_some(a);
                 serde_json::json!({ "format": audio_selector(a), "audio": convert })
             }
-            Res::Best => serde_json::json!({ "format": selector(None, self.codec) }),
-            Res::Up(h) => serde_json::json!({ "format": selector(Some(h), self.codec) }),
+            Res::Subtitles => serde_json::json!({ "format": "best", "subtitles_only": true }),
+            Res::Best => video(selector(None, self.codec)),
+            Res::Up(h) => video(selector(Some(h), self.codec)),
+            Res::VideoOnly => video(video_only_selector(None, self.codec)),
         }
     }
 
     fn codec_label(self) -> &'static str {
-        if self.res == Res::Audio {
-            self.audio.label()
-        } else {
-            self.codec.label()
+        match self.res {
+            Res::Audio => self.audio.label(),
+            Res::Subtitles => "SRT",
+            _ => self.codec.label(),
         }
     }
 }
@@ -119,8 +132,10 @@ impl Row {
     /// What this row will actually get, from what the video offers: "1080p H.264 · ~240 MB".
     fn outcome(&self) -> String {
         let Some(Ok(info)) = &self.info else { return String::new() };
-        if self.choice.res == Res::Audio {
-            return format!("sound · {}", self.choice.audio.label());
+        match self.choice.res {
+            Res::Audio => return format!("sound · {}", self.choice.audio.label()),
+            Res::Subtitles => return "subtitles".into(),
+            _ => {}
         }
         let cap = match self.choice.res {
             Res::Up(h) => h,
@@ -140,15 +155,21 @@ impl Row {
         if wanted != VideoCodec::Any && in_codec.is_none() {
             s.push_str(&format!(" (no {})", wanted.label()));
         }
-        if let Some(sz) = hi.size {
+        if self.choice.res == Res::VideoOnly {
+            s.push_str(" · no sound");
+        } else if let Some(sz) = hi.size {
             s.push_str(&format!(" · ~{}", size_human(sz)));
         }
         s
     }
 
     /// The file's name, after the video; yt-dlp sets the real extension.
-    fn file_name(&self) -> String {
-        let ext = if self.choice.res == Res::Audio { self.choice.audio.code() } else { "mp4" };
+    fn file_name(&self, container: Option<&str>) -> String {
+        let ext = match self.choice.res {
+            Res::Audio => self.choice.audio.code(),
+            Res::Subtitles => "srt",
+            _ => container.unwrap_or("mp4"),
+        };
         format!("{}.{ext}", reidm_core::sanitize_filename(&self.entry.title))
     }
 
@@ -188,6 +209,12 @@ pub struct PlaylistWindow {
     video_dir: String,
     music_dir: String,
     sending: Option<Receiver<(usize, Vec<String>)>>,
+    /// Save the videos as MKV.
+    mkv: bool,
+    /// Subtitle languages for every video (`en, de`); empty for Options' own.
+    subtitles: String,
+    /// How to name the files (`{n} - {title}`); empty for the video's title.
+    name: String,
 }
 
 impl PlaylistWindow {
@@ -276,6 +303,18 @@ impl PlaylistWindow {
                     if ui.button("Select none").clicked() {
                         self.rows.iter_mut().for_each(|r| r.on = false);
                     }
+                });
+                // What every video gets, whatever its choice above.
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.mkv, "Save as MKV").on_hover_text("MKV holds every codec, with subtitles inside; MP4 plays in more places. Needs ffmpeg, which reIDM fetches.");
+                    ui.separator();
+                    ui.label("Subtitles");
+                    ui.add(egui::TextEdit::singleline(&mut self.subtitles).hint_text("as in Options").desired_width(110.0))
+                        .on_hover_text("Languages to save with each video, or alone with Subtitles only: en, de, pt-BR. Empty: Options › Advanced's.");
+                    ui.separator();
+                    ui.label("Name files");
+                    ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("{title}").desired_width(220.0))
+                        .on_hover_text("{n} the video's number in the list, {title}, {channel}, {date} (2026-12-21), {id}, and any text: “{n} - {title}”. Empty: the title and the video's id.");
                 });
                 ui.separator();
 
@@ -403,7 +442,25 @@ impl PlaylistWindow {
 
     fn send(&mut self, api: &Client, later: bool) {
         let folder = self.own_folder.then(|| self.folder_preview()).flatten();
-        let items: Vec<(String, serde_json::Value, String)> = self.rows.iter().filter(|r| r.on).map(|r| (r.entry.url.clone(), r.choice.media(), r.file_name())).collect();
+        let container = self.mkv.then_some("mkv");
+        // `{n}` is the video's place in the list, as wide as the largest number.
+        let width = self.rows.len().to_string().len();
+        let items: Vec<(String, serde_json::Value, String)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.on)
+            .map(|(i, r)| {
+                let mut media = r.choice.media(container);
+                if !self.subtitles.trim().is_empty() {
+                    media["subtitles"] = self.subtitles.trim().into();
+                }
+                if !self.name.trim().is_empty() {
+                    media["name"] = self.name.trim().replace("{n}", &format!("{:0width$}", i + 1)).into();
+                }
+                (r.entry.url.clone(), media, r.file_name(container))
+            })
+            .collect();
         self.sending = Some(api.add_videos_async(items, folder, later));
     }
 }
@@ -421,6 +478,8 @@ fn choice_editor(ui: &mut egui::Ui, id: &str, c: &mut Choice) {
             for a in Audio::ALL {
                 ui.selectable_value(&mut c.audio, a, a.label());
             }
+        } else if c.res == Res::Subtitles {
+            ui.label("SRT, or as the site has them");
         } else {
             for v in VideoCodec::ALL {
                 ui.selectable_value(&mut c.codec, v, v.label());

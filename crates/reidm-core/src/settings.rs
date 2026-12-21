@@ -385,6 +385,10 @@ pub struct Settings {
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
+    /// A cookies file (the Netscape `cookies.txt` a browser add-on exports) for video sites that
+    /// want you signed in, used when the browser didn't hand over cookies of its own.
+    #[serde(default)]
+    pub video_cookie_file: Option<PathBuf>,
     /// Extract a downloaded archive into a folder beside it when it is done.
     #[serde(default)]
     pub extract_archives: bool,
@@ -536,6 +540,7 @@ impl Settings {
             video_subtitles: String::new(),
             video_auto_subtitles: false,
             video_sponsorblock: false,
+            video_cookie_file: None,
             extract_archives: false,
             remote_access: false,
             remote_port: default_remote_port(),
@@ -774,6 +779,9 @@ impl Settings {
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
         }
+        if let Some(v) = patch.video_cookie_file {
+            self.video_cookie_file = (!v.as_os_str().is_empty()).then_some(v);
+        }
         if let Some(v) = patch.extract_archives {
             self.extract_archives = v;
         }
@@ -907,6 +915,9 @@ pub struct SettingsPatch {
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
+    /// The cookies file for video sites; an empty path for none.
+    #[serde(default)]
+    pub video_cookie_file: Option<PathBuf>,
     #[serde(default)]
     pub extract_archives: Option<bool>,
     #[serde(default)]
