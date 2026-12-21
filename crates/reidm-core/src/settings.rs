@@ -267,6 +267,9 @@ fn default_min_free_space() -> u64 {
     200
 }
 
+/// The most connections one download may have.
+pub const MAX_CONNECTIONS: usize = 32;
+
 /// User-adjustable options, persisted next to the download list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -317,6 +320,10 @@ pub struct Settings {
     /// pattern has a `/`.
     #[serde(default)]
     pub torrent_leave_out: Vec<String>,
+    /// Mark finished downloads as from the internet (Windows' Mark of the Web, macOS's
+    /// quarantine), as the browser would have, so the system warns before running them.
+    #[serde(default = "yes")]
+    pub mark_downloads: bool,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -509,6 +516,7 @@ impl Settings {
             torrent_dht: true,
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
+            mark_downloads: true,
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -547,7 +555,7 @@ impl Settings {
     /// Bring every number into its range, and say "custom" when the numbers are not the
     /// preset's — a file from before presets, or one edited by hand.
     pub(crate) fn normalize(&mut self) {
-        self.connections = self.connections.clamp(1, 32);
+        self.connections = self.connections.clamp(1, MAX_CONNECTIONS);
         self.max_concurrent = self.max_concurrent.clamp(1, 64);
         self.write_buffer_kib = self.write_buffer_kib.clamp(64, 4096);
         self.retries = self.retries.min(99);
@@ -703,6 +711,9 @@ impl Settings {
         if let Some(v) = patch.torrent_watch_dir {
             self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
         }
+        if let Some(v) = patch.mark_downloads {
+            self.mark_downloads = v;
+        }
         if let Some(v) = patch.torrent_leave_out {
             self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
         }
@@ -852,6 +863,8 @@ pub struct SettingsPatch {
     /// Replaces the whole list; blank patterns are dropped.
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
+    #[serde(default)]
+    pub mark_downloads: Option<bool>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]

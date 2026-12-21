@@ -517,7 +517,7 @@ impl Manager {
                     t.seeding = seed;
                 }
                 // Each file is marked as from the internet, as a browser's download would be.
-                if let Some(it) = self.get(id) {
+                if let Some(it) = self.get(id).filter(|_| self.settings().mark_downloads) {
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Some(t) = &it.torrent {
                             let folder = t.folder.clone().or_else(|| it.path.parent().map(Path::to_path_buf));
@@ -752,12 +752,16 @@ impl Manager {
     /// background; [`Manager::run_torrent`] waits for it before adding a torrent again. With no
     /// session or no copy of it in the engine there is nothing to ask: the files recorded in the
     /// list are deleted directly, so a torrent finished before a restart does not keep its files.
-    pub(crate) fn forget_torrent(&self, t: TorrentStatus, item_path: PathBuf, delete_files: bool) {
+    pub(crate) fn forget_torrent(&self, t: TorrentStatus, item_path: PathBuf, how: Delete) {
+        let delete_files = how == Delete::ForGood;
         let hash = t.info_hash.clone();
         let tx = self.mark_forgetting(&hash);
         let Some(s) = self.0.torrents.get().cloned() else {
             if delete_files {
                 delete_recorded_files(&t, &item_path);
+            }
+            if how == Delete::Trash {
+                trash_torrent(&t, &item_path);
             }
             let _ = tx.send(true);
             return;
@@ -772,6 +776,10 @@ impl Manager {
                 if let Err(e) = bounded(s.delete(id, delete_files)).await {
                     tracing::warn!("could not remove torrent {hash}: {e:#}");
                 }
+            }
+            // Once the engine has let go of its files, so none is open while it moves.
+            if how == Delete::Trash {
+                let _ = tokio::task::spawn_blocking(move || trash_torrent(&t, &item_path)).await;
             }
             let _ = tx.send(true);
         });
@@ -1014,6 +1022,14 @@ fn safe_relative_path(raw: &str) -> Option<PathBuf> {
 /// when the engine has no copy of the torrent to delete (one finished before a restart). Anything
 /// else in the folder (another download's file, the user's) stays, and so does a folder that
 /// still holds something.
+/// Move a removed torrent's files to the Trash: a torrent of several files is a folder of its
+/// own, which goes whole; one file goes alone, since its folder is the download folder.
+fn trash_torrent(t: &TorrentStatus, item_path: &Path) {
+    let own_folder = t.files.len() > 1 && t.folder.as_deref() == Some(item_path);
+    let target = if own_folder { item_path.to_path_buf() } else { t.folder.as_ref().and_then(|f| t.files.first().and_then(|x| safe_relative_path(&x.path)).map(|r| f.join(r))).unwrap_or_else(|| item_path.to_path_buf()) };
+    trash_or_keep(&target);
+}
+
 fn delete_recorded_files(t: &TorrentStatus, item_path: &Path) {
     let Some(folder) = &t.folder else { return };
     for f in t.files.iter().filter(|f| f.selected) {

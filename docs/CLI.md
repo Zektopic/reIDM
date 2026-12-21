@@ -13,8 +13,8 @@ reidm <command> [options]
 | [`get`](#get) | no | download one address in this terminal |
 | [`add`](#add) | yes | queue addresses |
 | [`batch`](#batch) | yes | queue a numbered or lettered series |
-| [`import`](#import) | yes | queue a list of addresses |
-| [`export`](#export) | no¹ | write the list as addresses |
+| [`import`](#import) | yes | queue a list of addresses, or bring back a whole list |
+| [`export`](#export) | no¹ | write the list as addresses, or whole (`--full`) |
 | [`list`](#list) | no¹ | show the downloads |
 | [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
 | [`restart`](#restart) | yes | start a download again from the first byte |
@@ -166,6 +166,15 @@ reidm import FILE [-d DIR] [--later]
 Queues every address in `FILE` (`-` reads standard input): one address per line, blank lines and
 `#` comments ignored.
 
+A whole list from `reidm export --full` (or the window's *File › Export the whole list*) comes back
+as it was: a finished download whose file is where the list says is listed as finished, without
+downloading it again; the others are added paused. Downloads already in the list are left as they
+are. It says how many of each:
+
+```text
+12 finished, 3 paused to download, 2 already in the list
+```
+
 ```sh
 reidm import ~/links.txt
 grep -o 'https://[^"]*\.pdf' page.html | reidm import -
@@ -199,11 +208,14 @@ reads the list as last saved instead.
 ### `export`
 
 ```text
-reidm export [FILE]
+reidm export [FILE] [--full]
 ```
 
-Writes every download's address to `FILE` (default `-`, standard output), one per line. Exports
-never include cookies.
+Writes every download's address to `FILE` (default `-`, standard output), one per line. With
+`--full`, the whole list as JSON instead: each download's address, where it was saved, whether it
+finished, its size, queue, own speed limit and connections — to keep, or to take to another
+computer and `reidm import` there (an unfinished download starts again from the beginning
+there). `--full` needs the service running. Exports never include cookies or passwords.
 
 ```sh
 reidm export backup.txt
@@ -217,11 +229,12 @@ reidm export | wc -l
 ```text
 reidm pause ID
 reidm resume ID
-reidm rm ID [--purge]
+reidm rm ID [--purge [--for-good]]
 ```
 
 `resume` continues a paused or failed download from where it stopped. `rm` takes it off the
-list; `--purge` also deletes the file — finished, or the partial `.reidm` file. Each says what it
+list; `--purge` also deletes the file — a finished one to the Trash (the Recycle Bin), the
+partial `.reidm` file outright; `--purge --for-good` deletes the finished file outright too. Each says what it
 did, and fails with the reason (`there is no download #12`) when it couldn't.
 
 ### `restart`

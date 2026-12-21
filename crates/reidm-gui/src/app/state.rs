@@ -25,6 +25,8 @@ pub(super) enum PickFor {
     WatchDir,
     Import,
     Export,
+    /// The whole list, as JSON.
+    ExportWhole,
     ExportFound(Vec<String>),
     /// The download folder, from the first-run welcome: saved at once.
     WelcomeDir,
@@ -223,6 +225,8 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    /// The number of connections being chosen for it; `None` until the window first shows it.
+    pub(super) conn: Option<usize>,
 }
 
 /// The site-grabber window's state. Every field defaults to empty/off.

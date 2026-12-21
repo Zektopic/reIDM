@@ -72,14 +72,27 @@ impl App {
                     ui.label(RichText::new(tr("QUEUES")).size(12.0).color(p.text_dim).strong());
                     let q = View::Queue;
                     let qcol = p.text_dim;
-                    if tree_row(ui, p, 4.0, q.label(), Some(self.vm.counts.of(q)), self.view == q, |pt, r| icons::clock(pt, r, qcol)) {
+                    // Downloads dragged from the list onto a queue move into it.
+                    let mut dropped: Option<(Vec<u64>, u32, String)> = None;
+                    let resp = tree_row_resp(ui, p, 4.0, q.label(), Some(self.vm.counts.of(q)), self.view == q, |pt, r| icons::clock(pt, r, qcol));
+                    if resp.clicked() {
                         self.view = q;
+                    }
+                    if let Some(ids) = drop_target(ui, p, &resp) {
+                        dropped = Some((ids, 1, "Download Later".into()));
                     }
                     for (id, name) in self.named_queues() {
                         let v = View::Named(id);
-                        if tree_row(ui, p, 4.0, &name, Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::clock(pt, r, qcol)) {
+                        let resp = tree_row_resp(ui, p, 4.0, &name, Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::clock(pt, r, qcol));
+                        if resp.clicked() {
                             self.view = v;
                         }
+                        if let Some(ids) = drop_target(ui, p, &resp) {
+                            dropped = Some((ids, id, name.clone()));
+                        }
+                    }
+                    if let Some((ids, q, name)) = dropped {
+                        self.move_ids_to_queue(ids, q, name);
                     }
                     if tree_row(ui, p, 4.0, tr("Queues and schedules…"), None, false, |pt, r| icons::clock(pt, r, qcol)) {
                         self.open_scheduler();
@@ -98,8 +111,21 @@ impl App {
     }
 }
 
+/// A queue's row with downloads dragged over it: outlined, and the ids once they are let go.
+fn drop_target(ui: &egui::Ui, p: &Palette, resp: &egui::Response) -> Option<Vec<u64>> {
+    if resp.dnd_hover_payload::<super::table::DraggedDownloads>().is_some() {
+        ui.painter().rect_stroke(resp.rect, 3.0, egui::Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+    }
+    resp.dnd_release_payload::<super::table::DraggedDownloads>().map(|d| d.0.clone())
+}
+
 /// One row of the category tree. Returns whether it was clicked.
 pub(super) fn tree_row(ui: &mut egui::Ui, p: &Palette, indent: f32, label: &str, n: Option<usize>, on: bool, icon: impl FnOnce(&egui::Painter, egui::Rect)) -> bool {
+    tree_row_resp(ui, p, indent, label, n, on, icon).clicked()
+}
+
+/// [`tree_row`], with its response: for a row that takes what is dropped on it too.
+pub(super) fn tree_row_resp(ui: &mut egui::Ui, p: &Palette, indent: f32, label: &str, n: Option<usize>, on: bool, icon: impl FnOnce(&egui::Painter, egui::Rect)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 23.0), egui::Sense::click());
     if on {
         ui.painter().rect_filled(rect, 3.0, p.accent.gamma_multiply(0.22));
@@ -116,5 +142,5 @@ pub(super) fn tree_row(ui: &mut egui::Ui, p: &Palette, indent: f32, label: &str,
         None => label.to_string(),
     };
     accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &name, Some(on));
-    resp.clicked()
+    resp
 }

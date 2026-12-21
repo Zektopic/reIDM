@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.26.0
+
+### Added
+
+* **A running download's connections changed at once**: Properties › *Connections*. More are
+  opened straight away; those over a lower number stop where they are and hand their part to the
+  others. API: `POST /api/downloads/{id}/connections`.
+* **Time taken and average speed** of a finished download, in Properties and *Download complete*
+  (downloading time only, not paused or queued time).
+* **Deleted files go to the Trash** (the Recycle Bin on Windows), with *Delete for good, not to the
+  Trash* in the Remove dialog. A file that can't go to the Trash is left where it is.
+* **The whole list in one file**: File › *Export the whole list (.json)* and *Import a list…*,
+  `reidm export --full` and `reidm import`. Finished downloads whose files are there come back
+  finished; the others come back paused; ones already listed are left alone. No cookies or
+  passwords are written.
+* **Drag downloads onto a queue** in the sidebar.
+* **Speeds in bits per second** (Options › General).
+* **A switch for marking downloads as from the internet** (Options › Advanced; on by default).
+
+### Changed
+
+* *Watch the clipboard* no longer offers a link that is already in the list.
+* `purge` (API, `DELETE …?purge=true`, the bulk action) moves files to the Trash instead of
+  deleting them; `purge-for-good` (`for_good=true`) deletes them.
+
 ## 0.25.0
 
 ### Added

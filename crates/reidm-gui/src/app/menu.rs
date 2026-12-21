@@ -48,12 +48,16 @@ impl App {
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button(tr("Import a URL list…")).clicked() {
+                        if ui.button(tr("Import a list…")).clicked() {
                             self.import_from_file();
                             ui.close();
                         }
                         if ui.button(tr("Export as a URL list (.txt)…")).clicked() {
                             self.export_download_list();
+                            ui.close();
+                        }
+                        if ui.button(tr("Export the whole list (.json)…")).clicked() {
+                            self.export_whole_list();
                             ui.close();
                         }
                         ui.separator();

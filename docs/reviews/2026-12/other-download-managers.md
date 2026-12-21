@@ -154,19 +154,19 @@ against reIDM 0.24. Awesome Downloader has no new commits.
 | Torrents through the SOCKS5 proxy | Prism | ✔ |
 | Leave magnet links to another program | MDM | ◐ Alt+click, per link; no switch |
 | **Downloads** | | |
-| Change a running download's number of connections | MDM | — |
-| The clipboard skips links already in the list | MDM | ◐ each link is offered once a session |
+| Change a running download's number of connections | MDM | ✔ 0.26: Properties › *Connections*, at once |
+| The clipboard skips links already in the list | MDM | ✔ 0.26 |
 | Retries; a silent or unreachable server given up on in time | MDM | ✔ retries, idle and connect timeouts are settings |
-| Time taken and average speed in *Download complete* and *Properties* | MDM | — |
-| Finished files deleted to the Recycle Bin or Trash, with a box to delete for good | MDM | — (deleted for good) |
-| The whole list exported to one file and imported back | MDM | ◐ `reidm export`/`import` carry the addresses only |
-| An unfinished download taken to another computer | MDM | — |
-| Speeds in bits per second | MDM | — |
-| Mark of the Web on videos, streams and torrents too; a switch to turn it off | Prism | ◐ all three are marked; no switch |
+| Time taken and average speed in *Download complete* and *Properties* | MDM | ✔ 0.26: downloading time only |
+| Finished files deleted to the Recycle Bin or Trash, with a box to delete for good | MDM | ✔ 0.26: freedesktop Trash, Recycle Bin, macOS Trash; a file that can't go there is kept |
+| The whole list exported to one file and imported back | MDM | ✔ 0.26: *Export the whole list (.json)*, `reidm export --full`; finished ones come back finished |
+| An unfinished download taken to another computer | MDM | ◐ 0.26: in the whole list, but it starts again there (its part file stays behind) |
+| Speeds in bits per second | MDM | ✔ 0.26: Options › General |
+| Mark of the Web on videos, streams and torrents too; a switch to turn it off | Prism | ✔ 0.26: Advanced › *Mark downloads as from the internet* |
 | A per-download speed limit kept | Prism | ✔ |
 | *When done* counts down before acting | MDM | ✔ |
 | Shortcut files (`.url`) dropped on the window add their address | MDM | ✔ |
-| Downloads dragged onto a queue | MDM | — |
+| Downloads dragged onto a queue | MDM | ✔ 0.26: onto *QUEUES* in the sidebar |
 | Finished downloads dragged out onto the desktop or into an app | MDM | ✗ the window's toolkit (egui) can't start a drag out of the window |
 | **Videos** | | |
 | Save as MKV; *Video only* (no sound); *Subtitles only* | MDM | — |

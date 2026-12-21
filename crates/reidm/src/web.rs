@@ -32,6 +32,8 @@ const SMALL_BODY: usize = 64 * 1024;
 const TORRENT_BODY: usize = reidm_core::torrent::MAX_TORRENT_FILE / 3 * 4 + 1024 * 1024;
 /// A batch of URLs, or the extension's grabber with a cookie on every link.
 const BATCH_BODY: usize = 8 * 1024 * 1024;
+/// A whole list to import: a few hundred bytes a download, for lists of a hundred thousand.
+const LIST_BODY: usize = 64 * 1024 * 1024;
 /// The most downloads one batch or bulk request may name.
 const MAX_BATCH: usize = 10_000;
 /// How long an `/ext/add` answer is remembered for a repeat of the same `request_id`.
@@ -495,10 +497,15 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             let on = what == "schedule";
             blocking(move || m.set_scheduled(id, on)).await
         }
-        "remove" | "purge" => {
-            let purge = what == "purge";
+        // `purge` sends its files to the Trash; `purge-for-good` deletes them.
+        "remove" | "purge" | "purge-for-good" => {
+            let how = match what {
+                "purge" => reidm_core::Delete::Trash,
+                "purge-for-good" => reidm_core::Delete::ForGood,
+                _ => reidm_core::Delete::Keep,
+            };
             blocking(move || {
-                m.remove(id, purge);
+                m.remove_with(id, how);
                 Ok(())
             }).await
         }
@@ -581,8 +588,8 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
         return c.into_response();
     }
     let action = b.action.as_str();
-    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "move")) || matches!(action, "open" | "folder" | "refresh-capture") {
-        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, schedule, unschedule, seed, stop-seeding or move")).into_response();
+    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "purge-for-good" | "move")) || matches!(action, "open" | "folder" | "refresh-capture") {
+        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, purge-for-good, schedule, unschedule, seed, stop-seeding or move")).into_response();
     }
     if b.ids.len() > MAX_BATCH {
         return (StatusCode::BAD_REQUEST, format!("{} downloads is more than one request may name ({MAX_BATCH}); send them in parts", b.ids.len())).into_response();
@@ -674,6 +681,27 @@ async fn set_limit(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Js
     }
     let mgr = app.mgr.clone();
     match blocking(move || mgr.set_speed_limit(id, b.limit)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConnectionsBody {
+    /// 1–32; `null` goes back to the setting.
+    connections: Option<usize>,
+}
+
+/// A download's own number of connections, changed at once if it is running.
+async fn set_connections(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<ConnectionsBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.set_connections(id, b.connections)).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -1008,9 +1036,21 @@ async fn refresh_cancel(State(app): State<App>, h: HeaderMap) -> Response {
 
 /// The download list as a plain URL list. Cookies are never included: an export file is the
 /// kind of thing people share.
-async fn export(State(app): State<App>, h: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+struct ExportQuery {
+    /// `reidm`: the whole list, every download with where it is and whether it finished;
+    /// otherwise the addresses alone.
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn export(State(app): State<App>, h: HeaderMap, q: Option<Query<ExportQuery>>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
+    }
+    if q.is_some_and(|q| q.format.as_deref() == Some("reidm")) {
+        let mgr = app.mgr.clone();
+        return Json(blocking(move || mgr.export_list()).await).into_response();
     }
     let mgr = app.mgr.clone();
     let items = blocking(move || mgr.list()).await;
@@ -1019,6 +1059,18 @@ async fn export(State(app): State<App>, h: HeaderMap) -> Response {
     urls.dedup();
     let body = reidm_core::grabber::url_list_text(&urls);
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
+
+/// Add a whole list written by `GET /api/export?format=reidm`.
+async fn import(State(app): State<App>, h: HeaderMap, Json(file): Json<reidm_core::listfile::ListFile>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.import_list(&file)).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
 }
 
 // ── endpoints for reIDM's own browser extension ──────────────────────────
@@ -1527,6 +1579,8 @@ struct SettingsBody {
     #[serde(default)]
     torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
+    mark_downloads: Option<bool>,
+    #[serde(default)]
     performance: Option<Performance>,
     #[serde(default)]
     write_buffer_kib: Option<usize>,
@@ -1731,8 +1785,6 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "upload_limit": s.upload_limit,
         "torrent_port": s.torrent_port,
         "torrent_dht": s.torrent_dht,
-        "torrent_watch_dir": s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
-        "torrent_leave_out": s.torrent_leave_out,
         "performance": s.performance,
         // What each preset sets, so the window shows the numbers without keeping its own copy.
         "profiles": profiles_json(),
@@ -1769,6 +1821,9 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     });
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
+    out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
+    out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
+    out["mark_downloads"] = s.mark_downloads.into();
     out["pause_when_metered"] = s.pause_when_metered.into();
     out["data_quota_mib"] = s.data_quota_mib.into();
     out["data_quota_per"] = serde_json::to_value(s.data_quota_per).unwrap_or_default();
@@ -1826,6 +1881,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         torrent_dht: b.torrent_dht,
         torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_leave_out: b.torrent_leave_out,
+        mark_downloads: b.mark_downloads,
         performance: b.performance,
         write_buffer_kib: b.write_buffer_kib,
         retries: b.retries,
@@ -1913,8 +1969,11 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
 
 #[derive(Deserialize)]
 struct Purge {
+    /// Its files go too: to the Trash, or for good with `for_good`.
     #[serde(default)]
     purge: bool,
+    #[serde(default)]
+    for_good: bool,
 }
 
 async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query(q): Query<Purge>) -> Response {
@@ -1924,7 +1983,12 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Query
     if !exists(&app.mgr, id).await {
         return not_found(id);
     }
-    match act_on(&app.mgr, id, if q.purge { "purge" } else { "remove" }).await {
+    let what = match (q.purge, q.for_good) {
+        (true, true) => "purge-for-good",
+        (true, false) => "purge",
+        _ => "remove",
+    };
+    match act_on(&app.mgr, id, what).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
@@ -2237,6 +2301,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/verify", post(verify))
         .route("/api/downloads/:id/limit", post(set_limit))
         .route("/api/downloads/:id/files", post(set_files))
+        .route("/api/downloads/:id/connections", post(set_connections))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
         .route("/api/queues", get(queues))
@@ -2252,6 +2317,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
         .route("/api/export", get(export))
+        .route("/api/import", post(import).layer(big(LIST_BODY)))
         .route("/api/settings", get(settings).post(set_settings))
         .route("/api/status", get(status))
         .route("/api/shutdown", post(shutdown))
@@ -2389,6 +2455,30 @@ mod tests {
         fn post(&self, path: &str, body: serde_json::Value) -> reqwest::RequestBuilder {
             reqwest::Client::new().post(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token).json(&body)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_the_whole_list_and_deleting_for_good_go_through_the_api() {
+        let s = server("whole-list", 2).await;
+        assert_eq!(s.post("/api/downloads/1/connections", serde_json::json!({ "connections": 4 })).send().await.unwrap().status(), 204);
+        assert_eq!(s.post("/api/downloads/1/connections", serde_json::json!({ "connections": 40 })).send().await.unwrap().status(), 400);
+        let rows: serde_json::Value = s.get("/api/downloads/rows").send().await.unwrap().json().await.unwrap();
+        assert!(rows.to_string().contains("\"max_connections\":4"), "{rows}");
+
+        // The whole list, without its secrets, and back again.
+        let list: serde_json::Value = s.get("/api/export?format=reidm").send().await.unwrap().json().await.unwrap();
+        assert_eq!((list["format"].as_str(), list["downloads"].as_array().map(Vec::len)), (Some("reidm-list"), Some(2)));
+        assert!(!list.to_string().contains("session=secret"), "the cookie stays behind");
+        let r: serde_json::Value = s.post("/api/import", list).send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["already"], 2);
+        assert_eq!(s.post("/api/import", serde_json::json!({ "format": "x", "version": 1, "exported": 0, "downloads": [] })).send().await.unwrap().status(), 400);
+        let text = s.get("/api/export").send().await.unwrap().text().await.unwrap();
+        assert!(text.contains("package-1.tar.gz") && !text.trim_start().starts_with('{'), "without format: the addresses, as before");
+
+        // Removed and deleted for good, in bulk.
+        let r: serde_json::Value = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [2], "action": "purge-for-good" })).send().await.unwrap().json().await.unwrap();
+        assert_eq!((r["ok"].as_u64(), r["failed"].as_u64()), (Some(1), Some(0)), "{r}");
+        assert_eq!(s.get("/api/downloads/2").send().await.unwrap().status(), 404);
     }
 
     #[tokio::test(flavor = "multi_thread")]

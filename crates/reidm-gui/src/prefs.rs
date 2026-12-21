@@ -91,6 +91,9 @@ pub struct Prefs {
     /// Offer links copied to the clipboard as downloads.
     #[serde(default)]
     pub watch_clipboard: bool,
+    /// Speeds in bits per second (Mbit/s), as internet plans are sold, rather than bytes.
+    #[serde(default)]
+    pub speed_in_bits: bool,
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
@@ -141,6 +144,7 @@ impl Default for Prefs {
             on_finish: None,
             notify_failures: true,
             watch_clipboard: false,
+            speed_in_bits: false,
             queue_column: false,
             // Only when there is no gui.json at all: a first run.
             welcomed: false,

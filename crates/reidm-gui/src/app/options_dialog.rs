@@ -294,6 +294,8 @@ impl App {
         section(ui, "Look");
         ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
         caption(ui, p, "Light text on a dark background.");
+        ui.checkbox(&mut self.prefs.speed_in_bits, "Show speeds in bits per second");
+        caption(ui, p, "Mbit/s, as internet plans are sold (8 bits make a byte), instead of MB/s. Speed limits are still set in KB/s.");
 
         section(ui, "Links you copy");
         ui.checkbox(&mut self.prefs.clipboard, "Fill Add URL with links from the clipboard");

@@ -12,7 +12,11 @@ impl App {
             many => format!("{} downloads", many.len()),
         };
         let (title, text, detail) = match c {
-            Confirm::Remove(ids) => ("Remove", format!("Remove {} from the list?", name(ids)), "Removing from the list keeps the files. Deleting the files can't be undone.".to_string()),
+            Confirm::Remove(ids) => (
+                "Remove",
+                format!("Remove {} from the list?", name(ids)),
+                if self.delete_for_good { "Removing from the list keeps the files. Deleting them for good can't be undone." } else { "Removing from the list keeps the files. Deleted files go to the Trash (the Recycle Bin), where you can get them back." }.to_string(),
+            ),
             Confirm::Restart(ids) => {
                 let done = ids.iter().filter(|id| self.item(**id).is_some_and(|i| i.status == Status::Done)).count();
                 let got: u64 = ids.iter().filter_map(|id| self.item(*id)).filter(|i| i.status != Status::Done).map(|i| i.downloaded).sum();
@@ -45,6 +49,7 @@ impl App {
         let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
         let mut open = true;
         let mut choice: Option<&'static str> = None;
+        let mut for_good = self.delete_for_good;
         window(title).open(&mut open).show(ctx, |ui| {
             ui.set_min_width(420.0);
             ui.label(RichText::new(&text).strong());
@@ -60,8 +65,8 @@ impl App {
                         if ui.button(RichText::new("Remove from list").strong()).clicked() || enter {
                             choice = Some("remove");
                         }
-                        if ui.add(danger("Remove and delete the files")).clicked() {
-                            choice = Some("purge");
+                        if ui.add(danger(if for_good { "Remove and delete the files for good" } else { "Remove and delete the files" })).clicked() {
+                            choice = Some(if for_good { "purge-for-good" } else { "purge" });
                         }
                     }
                     Confirm::Restart(_) => {
@@ -92,15 +97,23 @@ impl App {
                     choice = Some("cancel");
                 }
             });
+            if matches!(c, Confirm::Remove(_)) {
+                ui.add_space(4.0);
+                ui.checkbox(&mut for_good, "Delete for good, not to the Trash");
+            }
         });
+        self.delete_for_good = for_good;
         if !open {
             choice = Some("cancel");
         }
         let Some(choice) = choice else { return };
         let Some(c) = self.confirm.take() else { return };
         match (c, choice) {
-            (Confirm::Remove(ids), "remove") => self.remove_ids(&ids, false),
-            (Confirm::Remove(ids), "purge") => self.remove_ids(&ids, true),
+            (Confirm::Remove(ids), how @ ("remove" | "purge" | "purge-for-good")) => {
+                // Each time, the Trash again: deleting for good is chosen one removal at a time.
+                self.delete_for_good = false;
+                self.remove_ids(&ids, how);
+            }
             (Confirm::Restart(ids), "restart") => self.bulk(ids, "restart", |n| format!("Restarted {n} download(s) from the beginning")),
             (Confirm::ClearCompleted(ids), "clear") => {
                 for id in &ids {
