@@ -1,7 +1,7 @@
 # reIDM Integration (browser extension)
 
 A Manifest V3 extension for Chromium-based browsers (Chrome, Edge, Brave, Vivaldi, Opera,
-Chromium; version 120 or later) and, from 1.8, for Firefox 128 or later through the Firefox build,
+Chromium; version 109 or later, from 1.10) and, from 1.8, for Firefox through the Firefox build (115 or later from 1.10; 128 or later for the page hook),
 that hands the browser's downloads, links and page media to the **reIDM** download manager. It is
 reIDM's own and doesn't depend on, or talk to, any other download manager's extension.
 
@@ -24,7 +24,7 @@ or open the window) for it to talk to.
 
 ## Firefox
 
-Firefox 128 and later runs the same extension from a build of this folder:
+Firefox 115 and later runs the same extension from a build of this folder:
 
 ```sh
 node tools/build-firefox-extension.mjs          # dist/firefox-extension/ and the zip
@@ -42,8 +42,10 @@ The build makes three changes to the shared sources:
   and callbacks (including `runtime.lastError`); the shim supports both under one name.
 * The manifest becomes a Firefox one: an event page with module scripts (Firefox has no MV3
   service workers), the gecko ID `reidm@zektopic.in` (which reIDM's native host admits), the
-  required data-collection declaration, and Firefox 128 as the minimum — the first version whose
-  `scripting.registerContentScripts` supports `world: "MAIN"`, which the page hook needs.
+  required data-collection declaration, and Firefox 115 as the minimum (ESR 115 is the last on
+  Windows 7 and 8). The page hook needs Firefox 128, the first whose
+  `scripting.registerContentScripts` supports `world: "MAIN"`; on 115 its registration fails and
+  the worker carries on with the manifests `webRequest` sees.
 * `inject.js` stays a registered content script, not a web-accessible resource: pages cannot probe
   for it, exactly as in Chromium.
 

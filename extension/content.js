@@ -43,7 +43,7 @@
   // a link the page handles itself (an SPA route, a script that builds the real URL) arrives
   // here with `defaultPrevented` set and is left alone.
 
-  const KEYS = ['capture', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia'];
+  const KEYS = ['capture', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets'];
   const cap = Object.fromEntries(KEYS.map((k) => [k, D[k]]));
   let reidmUp = false;
   chrome.storage.sync
@@ -135,9 +135,9 @@
       if (!a) return;
       const href = a.href;
       // A magnet link is a torrent for reIDM — the browser has nothing to do with one but hand
-      // it to some other program. Alt+click still leaves it to that program.
+      // it to some other program. Alt+click, or the switch in Options, leaves it to that program.
       if (/^magnet:/i.test(href)) {
-        if (ev.altKey || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey || !allowedHere()) return;
+        if (!cap.captureMagnets || ev.altKey || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey || !allowedHere()) return;
         ev.preventDefault();
         chrome.runtime
           .sendMessage({ type: 'capture-link', url: href })

@@ -7,8 +7,8 @@
 // (tools/firefox-shim.mjs) and `chrome.` is renamed to the shim, so both Chrome's callback and
 // Firefox's promise APIs work. The manifest is rewritten for Firefox: an event page with module
 // scripts (Firefox has no MV3 service workers), the gecko ID the native host admits, and
-// Firefox 128 — the first with registered content scripts in the page's own world, which the
-// page hook needs.
+// Firefox 115 (ESR, the last on Windows 7 and 8); the page hook needs 128, the first with
+// registered content scripts in the page's own world, and steps aside before it.
 //
 // Output: dist/firefox-extension/ and dist/reidm-extension-firefox-<version>.zip
 
@@ -46,7 +46,9 @@ for (const name of fs.readdirSync(OUT)) {
 
 // Firefox's manifest: an event page running the same module (it imports defaults.js), the
 // gecko ID, and no Chrome-only fields. The page hook is a registered MAIN-world content script,
-// supported from Firefox 128, so inject.js needs no web_accessible_resources entry.
+// supported from Firefox 128, so inject.js needs no web_accessible_resources entry. Firefox ESR
+// 115 (the last on Windows 7 and 8) runs the rest: registering the hook fails there, and the
+// worker carries on with the manifests webRequest sees.
 const manifest = {
   manifest_version: 3,
   name: chrome.name,
@@ -55,7 +57,7 @@ const manifest = {
   browser_specific_settings: {
     gecko: {
       id: FIREFOX_ID,
-      strict_min_version: '128.0',
+      strict_min_version: '115.0',
       // What the extension hands to reIDM on this machine: addresses, and the cookies, page
       // headers and content that let it download what the user can see. Nothing goes to us.
       data_collection_permissions: { required: ['browsingActivity', 'websiteContent'] },

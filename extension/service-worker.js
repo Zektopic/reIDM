@@ -91,6 +91,24 @@ function hostOf(url) {
 }
 
 /** `a.example.com` is skipped by an entry `example.com`. */
+/** Sites where taking over is paused until the browser closes (the popup's switch). Kept in
+ *  session storage, which the browser empties when it closes. */
+const PAUSED_KEY = 'pausedSites';
+let pausedSites = [];
+const pausedReady = chrome.storage.session
+  .get(PAUSED_KEY)
+  .then((o) => (pausedSites = o[PAUSED_KEY] || []))
+  .catch(() => {});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes[PAUSED_KEY]) pausedSites = changes[PAUSED_KEY].newValue || [];
+});
+
+/** Whether the site of `url` (or a parent domain of it) is paused. */
+function sitePaused(url) {
+  const h = url ? hostOf(url) : '';
+  return !!h && pausedSites.some((e) => h === e || h.endsWith(`.${e}`));
+}
+
 function hostSkipped(url) {
   const h = hostOf(url);
   return !!h && (settings.skipHosts || []).some((s) => {
@@ -393,6 +411,7 @@ function keepReason(item) {
   if (isIgnored(item.url) || isIgnored(url)) return 'ignored address';
   if (item.incognito && !settings.captureIncognito) return 'incognito';
   if (hostSkipped(item.url) || hostSkipped(url)) return 'site is on the never-capture list';
+  if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
   if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
   if (posted && Date.now() - posted < POST_MEMORY_MS) return 'a form submission (POST) cannot be repeated by reIDM';
@@ -425,6 +444,7 @@ async function takeOver(item, suggest) {
   let paused = false;
   try {
     await settingsReady;
+    await pausedReady;
     const why = keepReason(item);
     if (why) {
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${why}`);
@@ -933,7 +953,9 @@ async function captureLink(msg, sender) {
   await settingsReady;
   const url = msg.url;
   if (/^magnet:/i.test(url || '')) return captureMagnet(msg, sender);
+  await pausedReady;
   if (!settings.capture || !isHttp(url) || isIgnored(url) || hostSkipped(url)) return { ok: false, error: 'not captured' };
+  if (sitePaused(url) || sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let filename = msg.filename || nameFromUrl(url) || undefined;
@@ -976,6 +998,9 @@ async function captureLink(msg, sender) {
  *  is known only once peers describe it. */
 async function captureMagnet(msg, sender) {
   if (!settings.capture) return { ok: false, error: 'capture is off' };
+  if (!settings.captureMagnets) return { ok: false, error: 'magnet links are left to another program' };
+  await pausedReady;
+  if (sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let dn = null;

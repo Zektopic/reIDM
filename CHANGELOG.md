@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.0
+
+### Added
+
+* **Browser extension 1.10**:
+  * *Pause here until the browser closes*, in the popup.
+  * *Take magnet links*, in Options, to leave every magnet link to another program.
+  * It runs in Chrome and Edge 109 and Firefox ESR 115, the last versions on Windows 7 and 8.
+    Not tried on them: it uses nothing newer, and on Firefox before 128 the page hook steps aside
+    for what `webRequest` sees.
+
 ## 0.27.0
 
 ### Added

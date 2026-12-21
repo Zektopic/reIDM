@@ -99,6 +99,8 @@ async function loadToggles() {
   const host = tab ? hostOf(tab.url) : '';
   $('host').textContent = host || 'this site';
   $('siteSkip').checked = !!host && (s.skipHosts || []).some((e) => entryCovers(e, host));
+  const paused = (await chrome.storage.session.get({ pausedSites: [] }).catch(() => ({}))).pausedSites || [];
+  $('sitePause').checked = !!host && paused.some((e) => entryCovers(e, host));
   syncSiteToggle();
 }
 
@@ -106,6 +108,7 @@ async function loadToggles() {
 function syncSiteToggle() {
   const host = tab ? hostOf(tab.url) : '';
   $('siteSkip').disabled = !host || !$('capture').checked;
+  $('sitePause').disabled = !host || !$('capture').checked;
 }
 
 $('capture').addEventListener('change', (e) => {
@@ -121,6 +124,18 @@ $('siteSkip').addEventListener('change', async (e) => {
   if (e.target.checked) list.push(host);
   await chrome.storage.sync.set({ skipHosts: list });
   say(e.target.checked ? `Downloads from ${host} stay with the browser.` : `reIDM takes downloads from ${host} again.`);
+});
+
+// For a while only: the browser forgets it when it closes (session storage), so the site is taken
+// over again next time without anyone having to remember to switch it back.
+$('sitePause').addEventListener('change', async (e) => {
+  const host = tab ? hostOf(tab.url) : '';
+  if (!host) return;
+  const o = await chrome.storage.session.get({ pausedSites: [] });
+  const list = (o.pausedSites || []).filter((x) => !entryCovers(x, host));
+  if (e.target.checked) list.push(host);
+  await chrome.storage.session.set({ pausedSites: list });
+  say(e.target.checked ? `Paused on ${host} until the browser closes.` : `reIDM takes downloads from ${host} again.`);
 });
 
 // ── recent hand-offs ─────────────────────────────────────────────────────

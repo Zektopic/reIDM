@@ -9,6 +9,36 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-21 — Extension 1.10: pause on a site, a magnet switch, Windows 7's browsers (0.28.0)
+
+**Context.** The extension rows of the 2026-12-14 comparison:
+- Mister pauses capturing on a site until the browser closes;
+- Mister has a switch to leave magnet links alone;
+- Mister's extension runs in Chrome/Edge 109 and Firefox ESR 115.
+
+**Decision.**
+- **The site pause** lives in `storage.session`, which the browser empties when it closes. That
+  is exactly the "until the browser closes" asked for, with nothing to clear by hand. The worker
+  checks it in the download hook and in `capture-link`, so a paused site's clicked link goes back
+  to the browser through the existing hand-back path. The content script needs no access to
+  session storage, which would expose the recent captures to content scripts.
+- **The magnet switch** is a synced setting the content script reads, as it reads the others.
+- **Older browsers.** The manifest's `minimum_chrome_version` of 120 dated from the extension's
+  first commit; nothing it uses needs more than Chrome 102 (`storage.session`, `world: "MAIN"`).
+  Firefox's minimum was 128 for the MAIN-world page hook only. Its registration is already in a
+  `try`, and without it the worker sees manifests through `webRequest`. So 115 runs everything
+  but that hook.
+
+**Alternatives.** A local-storage list cleared at `runtime.onStartup`: a crash or an extension
+reload outside a browser start could leave a site paused.
+
+**Evidence.**
+- The browser suite in the newest Chromium covers capture, the popup and the options (see the
+  PR).
+- Chrome 109 and Firefox 115 were not run: they aren't installable here.
+- A search of the extension for APIs and JavaScript newer than those found none
+  (`withResolvers`, `fromAsync`, `URL.canParse`, regex `v` flags…).
+
 ## 2026-12-21 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
 
 **Context.** Mister 0.6.0's video choices from the 2026-12-14 comparison:
