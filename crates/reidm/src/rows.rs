@@ -56,6 +56,12 @@ pub struct Row<'a> {
     pub waiting_for_space: bool,
     /// Connections transferring right now, for the "Downloading (8)" status.
     pub connections: usize,
+    /// This download's own number of connections, when one was chosen for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<usize>,
+    /// Seconds spent downloading, over every run.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub active_secs: u64,
     /// How many byte ranges the download is split into.
     pub parts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +110,8 @@ impl<'a> Row<'a> {
             checksum_ok: it.checksum_ok,
             waiting_for_space: it.waiting_for_space,
             connections: it.segments().iter().filter(|s| s.active).count(),
+            max_connections: it.max_connections,
+            active_secs: it.active_secs,
             parts: it.segments().len(),
             extracted: it.extracted.as_ref(),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
@@ -401,4 +409,8 @@ mod tests {
         let Answer::Body(d) = c.answer(Some(&cur)) else { panic!() };
         assert!(d.len() < 1024, "a one-row delta is {} bytes", d.len());
     }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

@@ -9,6 +9,67 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-21 — Downloads: connections changed at once, time taken, the Trash, the whole list (0.26.0)
+
+**Context.** The rest of the "Downloads" rows of the 2026-12-14 comparison: Mister lets a running
+download's connections be changed, shows time taken and average speed, deletes to the Recycle
+Bin, exports the whole list, shows speeds in bits, and takes downloads dragged onto a queue; Prism
+has a switch for its Mark of the Web.
+
+**Decision.**
+- *Connections.* `Plan` gains a `target` beside `workers`. Raising it wakes the run loop
+  (`retarget`, a `Notify`), which tops up to the new number at once instead of one connection
+  per 30 s top-up. Lowering it makes the connections over the number leave: at the next chunk,
+  under the plan's lock, a connection over the target counts itself out and returns `Shed`. The
+  range it held is already unclaimed and inactive, so another claims it, as when a refused
+  connection bows out. Counting out under the lock means two connections can't both leave for
+  one too many. The number is kept on the item (`max_connections`) for its next start, where a
+  number chosen by hand wins over what the host was seen to allow.
+- *Time taken.* `active_secs`, added up over runs in `launch`. Paused and queued time isn't
+  speed, so it isn't counted.
+- *Trash.* Without the `trash` crate, which now calls itself unmaintained:
+  - on Windows, `SHFileOperationW` with `FOF_ALLOWUNDO` (`windows-sys`, already in the lock);
+  - on macOS, `NSFileManager trashItemAtURL` (`objc2-foundation`, already in the lock);
+  - elsewhere, the freedesktop.org spec: the home Trash on the home folder's drive, otherwise the
+    drive's `.Trash-<uid>`. The `.trashinfo` is created first with `create_new` to claim the
+    name, and the move uses `rename_noreplace`, so two of one name never mix.
+  - A file that can't go to the Trash is kept, not deleted. `remove(id, bool)` keeps its meaning
+    (deleted for good) for the engine and tests; the API's `purge` now means the Trash, and
+    `purge-for-good` deletes. A torrent's files go after the engine has let go of them: its own
+    folder whole, or a single file alone.
+- *Whole list.* `listfile.rs`: a versioned JSON (`reidm-list`) without cookies, passwords or user
+  agent. On import, downloads already listed are found by `url_key` first and left alone, because
+  asking `add` would set a finished download whose file had moved to download again. A finished
+  one whose file is at its path is listed as finished there. The rest come back paused, in the
+  old folder only if it exists on this computer.
+- *Bits per second* is the window's preference: a static the formatter reads, set each frame
+  from the preferences.
+- *Mark of the Web* is a service setting (`mark_downloads`), since the service marks the files.
+
+**Alternatives.**
+- Lowering connections at segment boundaries only: a 1 GB range would keep its connection for
+  minutes.
+- The `trash` crate: unmaintained, and it pulls a second Windows bindings crate.
+- Carrying partial files in the export: a part file can be gigabytes, and resuming it needs the
+  same validators from the same server. Left ◐ in the comparison.
+
+**Evidence.**
+- A 40 MB download from a local range server starts with 2 connections, has 6 within the wait
+  after `set_connections(6)` (not the 30 s top-up), drops to 1, and finishes byte for byte.
+- The freedesktop Trash test: two files of one name (`a b.iso`, `a b.iso.2`), a folder moved
+  whole, the `.trashinfo` with its percent-encoded path and date, and a missing file reported as
+  an error.
+- An import from "another computer":
+  - a finished file is listed finished at its path, with its dates;
+  - an unfinished one comes back paused, with its queue, limit and connections;
+  - a finished one without its file comes back paused;
+  - a Windows path gives its name and the download folder here;
+  - importing again finds all four already listed;
+  - an export imported into a second manager gives the same.
+- Removing with Trash moves the file into the test's own Trash.
+- API: connections 4 accepted and shown, 40 refused; the full export without cookies; import of
+  itself is all "already"; a wrong format refused; bulk `purge-for-good`.
+
 ## 2026-12-21 — Torrents: files chosen again, a watched folder, files left out, named peers (0.25.0)
 
 **Context.** Since the first comparison, Prism 1.3.4 and Mister 0.6.0 added torrent features

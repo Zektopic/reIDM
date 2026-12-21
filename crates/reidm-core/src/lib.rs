@@ -17,6 +17,7 @@ pub mod grabber;
 pub mod hf;
 pub mod hosts;
 mod limiter;
+pub mod listfile;
 pub mod lists;
 pub mod media;
 pub mod network;
@@ -173,6 +174,34 @@ impl std::fmt::Display for ChangedOnServer {
 
 impl std::error::Error for ChangedOnServer {}
 
+/// What removing a download does with what it downloaded. Its unfinished data, reIDM's own
+/// scratch space, always goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delete {
+    /// The files stay where they are.
+    #[default]
+    Keep,
+    /// To the Trash (the Recycle Bin on Windows), where the user can get them back. One that
+    /// can't go there stays where it is.
+    Trash,
+    /// Deleted for good.
+    ForGood,
+}
+
+/// A connection that stopped because its download's number of connections was lowered. Not a
+/// failure: its range is handed back for the others.
+#[derive(Debug)]
+struct Shed;
+
+impl std::fmt::Display for Shed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a connection stopped: fewer were asked for")
+    }
+}
+
+impl std::error::Error for Shed {}
+
 /// A stable identity for a URL, used to recognise a link we have already been given.
 ///
 /// The fragment is dropped (it is not sent to the server) and the query's parameters are sorted
@@ -180,6 +209,11 @@ impl std::error::Error for ChangedOnServer {}
 /// URLs that differ in host, path or query values really are different files. Repeated
 /// parameters keep their order (`?id=2&id=1` is not `?id=1&id=2`), and values are encoded again
 /// after decoding, so an encoded `&` in a value can't pass for a separator.
+/// [`url_key`] of a link given as text; `None` when it isn't one.
+pub fn link_key(link: &str) -> Option<String> {
+    url::Url::parse(link.trim()).ok().map(|u| url_key(&u))
+}
+
 pub fn url_key(u: &url::Url) -> String {
     // A magnet link is its torrent, whatever trackers and name ride along.
     if u.scheme() == "magnet" {
@@ -263,6 +297,14 @@ pub struct Item {
     /// This download's own speed cap in bytes per second, on top of the global one.
     #[serde(default)]
     pub speed_limit: Option<u64>,
+    /// This download's own number of connections, set while it runs or before; `None` follows
+    /// the setting (and what each server has been seen to allow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<usize>,
+    /// Seconds spent downloading, over every run: what *Time taken* and the average speed are
+    /// worked out from. Paused and queued time doesn't count.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub active_secs: u64,
     /// Part of the scheduled queue (*Download Later*).
     #[serde(default)]
     pub scheduled: bool,
@@ -323,6 +365,21 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Move a removed download's file (or a torrent's folder) to the Trash. One that can't go there
+/// is left where it is and logged, rather than deleted for good.
+fn trash_or_keep(path: &Path) {
+    if path.symlink_metadata().is_err() {
+        return;
+    }
+    if let Err(e) = disk::to_trash(path) {
+        tracing::warn!("{} could not be moved to the Trash ({e}); it is left where it is", path.display());
+    }
+}
+
 /// The shared state of one running download: which ranges exist, and how many connections are
 /// still working on them.
 #[derive(Default)]
@@ -331,6 +388,9 @@ struct Plan {
     /// Connections still running. The last one standing reports a failure instead of handing
     /// its range back, because there is nobody left to hand it to.
     workers: usize,
+    /// How many there should be. More are added when it is raised; when it is lowered, the
+    /// connections over it stop where they are, handing their ranges back.
+    target: usize,
 }
 
 /// A running download's stop signal: a flag for code that checks it, and a wake-up for code
@@ -425,12 +485,14 @@ struct Live {
     requeue: Arc<AtomicBool>,
     /// Removed while running: the row as it was, and whether to delete its files. Its files are
     /// deleted once its connections have stopped writing them.
-    removed: Arc<Mutex<Option<(Item, bool)>>>,
+    removed: Arc<Mutex<Option<(Item, Delete)>>>,
     /// Stopped because the disk is too full to carry on, and why: it then waits for room
     /// instead of for the user.
     no_space: Arc<Mutex<Option<String>>>,
     /// The limit its named queue's running downloads share, when it is in one.
     queue_limiter: Option<Arc<Limiter>>,
+    /// Its number of connections was raised: add them now rather than at the next top-up.
+    retarget: Arc<tokio::sync::Notify>,
 }
 
 impl Live {
@@ -444,6 +506,7 @@ impl Live {
             removed: Arc::default(),
             no_space: Arc::default(),
             queue_limiter: None,
+            retarget: Arc::default(),
         }
     }
 
@@ -1493,6 +1556,8 @@ impl Manager {
             etag: None,
             last_modified: None,
             speed_limit: None,
+            max_connections: None,
+            active_secs: 0,
             scheduled: opts.later,
             queue,
             note: None,
@@ -1588,7 +1653,7 @@ impl Manager {
         }
         for (t, path) in fx.forget {
             // From nothing: the torrent engine forgets it, and its files go.
-            self.forget_torrent(t, path, true);
+            self.forget_torrent(t, path, Delete::ForGood);
         }
         self.save_now();
         if fx.pump {
@@ -1710,6 +1775,7 @@ impl Manager {
         it.etag = None;
         it.last_modified = None;
         it.finished_at = None;
+        it.active_secs = 0;
         it.part = None;
         it.status = Status::Queued;
         if let Some(t) = it.torrent.take() {
@@ -1787,10 +1853,16 @@ impl Manager {
         true
     }
 
-    /// Take a download off the list; `delete_files` deletes what it downloaded too. Its
-    /// unfinished data always goes. A running download's files are deleted once its
-    /// connections have stopped writing to them, not while they still are.
+    /// Take a download off the list; `delete_files` deletes what it downloaded too, for good. Its
+    /// unfinished data always goes. See [`Manager::remove_with`].
     pub fn remove(&self, id: u64, delete_files: bool) {
+        self.remove_with(id, if delete_files { Delete::ForGood } else { Delete::Keep })
+    }
+
+    /// Take a download off the list, and do `how` with what it downloaded. A running download's
+    /// files are dealt with once its connections have stopped writing to them, not while they
+    /// still are.
+    pub fn remove_with(&self, id: u64, how: Delete) {
         let now = {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
@@ -1803,7 +1875,7 @@ impl Manager {
             }
             match live.get(&id) {
                 Some(l) => {
-                    *l.removed.lock().unwrap() = Some((it, delete_files));
+                    *l.removed.lock().unwrap() = Some((it, how));
                     l.cancel.set();
                     None
                 }
@@ -1811,14 +1883,14 @@ impl Manager {
             }
         };
         if let Some(it) = now {
-            self.purge_files(&it, delete_files);
+            self.purge_files(&it, how);
         }
         self.save_now();
         self.pump();
     }
 
     /// Delete a removed download's files.
-    fn purge_files(&self, it: &Item, delete_files: bool) {
+    fn purge_files(&self, it: &Item, how: Delete) {
         // The part file is reIDM's own scratch space, so it always goes; leaving it behind
         // would make every later download of the same name pick "name (1).zip".
         let _ = std::fs::remove_file(self.part_for(it));
@@ -1830,13 +1902,17 @@ impl Manager {
         }
         if let Some(t) = &it.torrent {
             // The torrent engine owns a torrent's files (one, or a folder of them).
-            self.forget_torrent(t.clone(), it.path.clone(), delete_files);
+            self.forget_torrent(t.clone(), it.path.clone(), how);
             return;
         }
-        if delete_files {
-            // "remove and delete the file" must also work for finished downloads, which are
-            // the ones people actually delete.
-            let _ = std::fs::remove_file(&it.path);
+        // "Remove and delete the file" must also work for finished downloads, which are the
+        // ones people actually delete.
+        match how {
+            Delete::Keep => {}
+            Delete::ForGood => {
+                let _ = std::fs::remove_file(&it.path);
+            }
+            Delete::Trash => trash_or_keep(&it.path),
         }
     }
 
@@ -1850,6 +1926,36 @@ impl Manager {
             it.speed_limit = limit;
             if let Some(l) = self.0.live.lock().unwrap().get(&id) {
                 l.limiter.set_rate(limit.unwrap_or(0));
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
+    /// This download's own number of connections (1–32), at once if it is running: more are
+    /// opened straight away, and those over a lower number stop where they are and hand their
+    /// ranges to the others. `None` goes back to the setting from its next start.
+    pub fn set_connections(&self, id: u64, n: Option<usize>) -> Result<()> {
+        if let Some(n) = n.filter(|n| !(1..=settings::MAX_CONNECTIONS).contains(n)) {
+            bail!("{n} connections: choose 1 to {}", settings::MAX_CONNECTIONS);
+        }
+        {
+            let mut db = self.0.db.lock().unwrap();
+            let it = db.items.get_mut(&id).ok_or_else(|| anyhow!("no such download {id}"))?;
+            if it.torrent.is_some() || it.request.media.is_some() {
+                bail!("torrents and videos are fetched by other engines, which choose their own connections");
+            }
+            it.max_connections = n;
+            if let (Some(n), Some(l)) = (n, self.0.live.lock().unwrap().get(&id)) {
+                let raised = {
+                    let mut p = l.plan.lock().unwrap();
+                    let raised = n > p.target;
+                    p.target = n;
+                    raised
+                };
+                if raised {
+                    l.retarget.notify_one();
+                }
             }
         }
         self.save();
@@ -2294,7 +2400,9 @@ impl Manager {
             // Saved now, not at the first progress: a video download can spend a while fetching
             // yt-dlp first, and `reidm list` reads the saved list.
             me.save();
+            let began = Instant::now();
             let res = me.run(id, live.clone()).await;
+            let took = began.elapsed().as_secs();
             let st = match res {
                 Ok(true) => Status::Done,
                 Ok(false) => Status::Paused,
@@ -2319,6 +2427,7 @@ impl Manager {
                 let mut lv = me.0.live.lock().unwrap();
                 lv.remove(&id);
                 if let Some(it) = db.items.get_mut(&id) {
+                    it.active_secs += took;
                     // An HTTP download's progress is what its last checkpoint made durable;
                     // videos and torrents keep their own count.
                     if it.request.media.is_some() || it.request.torrent.is_some() {
@@ -2348,9 +2457,9 @@ impl Manager {
                 }
                 live.removed.lock().unwrap().take()
             };
-            if let Some((it, delete_files)) = removed {
+            if let Some((it, how)) = removed {
                 let me = me.clone();
-                let _ = tokio::task::spawn_blocking(move || me.purge_files(&it, delete_files)).await;
+                let _ = tokio::task::spawn_blocking(move || me.purge_files(&it, how)).await;
             }
             me.save_now();
             me.pump();
@@ -2592,8 +2701,13 @@ impl Manager {
         let incomplete = item.segments.iter().filter(|s| !s.complete()).count();
         let opts = self.settings();
         // No more than the server has been seen to allow: asking for more only gets refused.
+        // A number chosen for this download is the user's to try, though.
         let allowed = hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
-        let connections = allowed.map_or(opts.connections, |a| a.min(opts.connections)).max(1);
+        let connections = match item.max_connections {
+            Some(n) => n,
+            None => allowed.map_or(opts.connections, |a| a.min(opts.connections)),
+        }
+        .max(1);
         let workers = match (incomplete, splittable) {
             (0, _) => 0,
             // More connections than ranges is fine: the extra ones split the largest range.
@@ -2608,6 +2722,7 @@ impl Manager {
             let mut p = live.plan.lock().unwrap();
             p.segs = item.segments.clone();
             p.workers = workers;
+            p.target = connections;
         }
         live.limiter.set_rate(item.speed_limit.unwrap_or(0));
 
@@ -2662,7 +2777,11 @@ impl Manager {
                         }
                     }
                 },
-                _ = top_up.tick(), if splittable => self.top_up(&ctx, connections, &mut tasks),
+                _ = top_up.tick(), if splittable => {
+                    self.top_up(&ctx, &mut tasks);
+                }
+                // Raised by hand: up to the new number at once.
+                _ = ctx.live.retarget.notified(), if splittable => while self.top_up(&ctx, &mut tasks) {},
             }
         }
         ticker.abort();
@@ -2693,23 +2812,25 @@ impl Manager {
         Ok(true)
     }
 
-    /// Bring a download that lost connections back up to `target`: a link that dropped out
-    /// for a while should not leave the rest of a long download on one connection.
-    fn top_up(&self, ctx: &Arc<RunCtx>, target: usize, tasks: &mut tokio::task::JoinSet<Result<()>>) {
+    /// Bring a download that lost connections back up to its number, one connection at a time:
+    /// a link that dropped out for a while should not leave the rest of a long download on one
+    /// connection. True when one was added.
+    fn top_up(&self, ctx: &Arc<RunCtx>, tasks: &mut tokio::task::JoinSet<Result<()>>) -> bool {
         if ctx.live.cancel.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         {
             let mut p = ctx.live.plan.lock().unwrap();
             // None left means the run is ending; there is nothing to join.
-            if p.workers == 0 || p.workers >= target || p.segs.iter().all(Segment::complete) {
-                return;
+            if p.workers == 0 || p.workers >= p.target || p.segs.iter().all(Segment::complete) {
+                return false;
             }
             p.workers += 1;
         }
-        tracing::debug!("download {}: adding a connection back", ctx.id);
+        tracing::debug!("download {}: adding a connection", ctx.id);
         let (me, ctx) = (self.clone(), ctx.clone());
         tasks.spawn(async move { me.worker(ctx).await });
+        true
     }
 
     /// Record a running download's progress in the list — only progress that is on disk.
@@ -2792,12 +2913,22 @@ impl Manager {
         if src != part {
             let _ = tokio::fs::remove_file(part).await;
         }
-        if let Some((_, true)) = &*live.removed.lock().unwrap() {
+        let removed = live.removed.lock().unwrap().as_ref().map(|(_, how)| *how);
+        match removed {
             // Removed with its files while the move was under way.
-            let _ = std::fs::remove_file(&placed);
-            return Ok(());
+            Some(Delete::ForGood) => {
+                let _ = std::fs::remove_file(&placed);
+                return Ok(());
+            }
+            Some(Delete::Trash) => {
+                trash_or_keep(&placed);
+                return Ok(());
+            }
+            _ => {}
         }
-        disk::mark_from_internet(&placed, &url, referer.as_deref());
+        if self.settings().mark_downloads {
+            disk::mark_from_internet(&placed, &url, referer.as_deref());
+        }
         Ok(())
     }
 
@@ -2819,6 +2950,11 @@ impl Manager {
         loop {
             let idx = {
                 let mut p = plan.lock().unwrap();
+                // One too many, now that the number was lowered: this one stops.
+                if p.workers > p.target.max(1) {
+                    p.workers -= 1;
+                    return Ok(());
+                }
                 let next = if ctx.live.cancel.load(Ordering::SeqCst) { None } else { claim(&mut p.segs, ctx.splittable) };
                 match next {
                     Some(i) => i,
@@ -2835,6 +2971,11 @@ impl Manager {
             p.segs[idx].claimed = 0;
             ctx.live.progress.touch();
             if let Err(e) = r {
+                // Stopped part way to bring the number down: already counted out, and its range
+                // is free for the others.
+                if e.is::<Shed>() {
+                    return Ok(());
+                }
                 p.workers -= 1;
                 // While other connections are still working, a refused or broken one hands its
                 // range back and bows out: many servers cap connections per client, and carrying
@@ -2887,7 +3028,7 @@ impl Manager {
                     }
                 }
                 Err(e) => {
-                    if is_fatal(&e) || ctx.live.cancel.load(Ordering::SeqCst) {
+                    if is_fatal(&e) || e.is::<Shed>() || ctx.live.cancel.load(Ordering::SeqCst) {
                         return Err(e);
                     }
                     // A connection that got somewhere before it broke is a working connection on
@@ -2992,6 +3133,8 @@ impl Manager {
             /// The range is complete; the rest of this response belongs to someone else.
             Range,
             Cancelled,
+            /// The download's number of connections was lowered, and this one is over it.
+            Shed,
         }
         let mut stream = resp.bytes_stream();
         let cancel = &ctx.live.cancel;
@@ -3027,6 +3170,12 @@ impl Manager {
             // is written, so a split can't hand it to someone else meanwhile.
             let take = {
                 let mut p = ctx.live.plan.lock().unwrap();
+                // Counted out here, under the lock, so two connections can't both leave for
+                // the one too many.
+                if p.workers > p.target.max(1) {
+                    p.workers -= 1;
+                    break Ok(End::Shed);
+                }
                 let s = &mut p.segs[idx];
                 let pos = s.start + s.done + s.claimed;
                 let room = if s.end == u64::MAX { u64::MAX } else { (s.end + 1).saturating_sub(pos) };
@@ -3050,8 +3199,10 @@ impl Manager {
         // What arrived is good data however the response ended: keep it.
         self.write_out(idx, ctx, &mut buf).await?;
         let end_reason = outcome?;
-        if matches!(end_reason, End::Cancelled) {
-            return Ok(());
+        match end_reason {
+            End::Cancelled => return Ok(()),
+            End::Shed => return Err(Shed.into()),
+            _ => {}
         }
         let mut p = ctx.live.plan.lock().unwrap();
         let s = &mut p.segs[idx];
@@ -3266,6 +3417,33 @@ mod tests {
             note.contains("needs 100.0 MiB more free space, 100.0 MiB free (reIDM keeps 200.0 MiB free"),
             "{note}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_downloads_connections_can_be_raised_and_lowered() {
+        // 40 MB, served at about 6 MB/s a connection: long enough to change it while it runs.
+        let data: Vec<u8> = (0..40_000_000u32).map(|i| (i % 253) as u8 ^ (i >> 11) as u8).collect();
+        let port = serve(data.clone());
+        let dir = std::env::temp_dir().join(format!("reidm-conns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = dir.join("dl");
+        let m = Manager::open(&dir.join("data"), dl.clone(), 2).unwrap();
+        let id = m.add(Request { url: format!("http://127.0.0.1:{port}/f.bin"), dir: Some(dl), ..Default::default() }).unwrap();
+        let workers = |m: &Manager| m.0.live.lock().unwrap().get(&id).map(|l| l.plan.lock().unwrap().workers);
+        wait_for("it to start with two connections", || workers(&m) == Some(2));
+        m.set_connections(id, Some(6)).unwrap();
+        wait_for("six at once, not at the next top-up", || workers(&m) == Some(6));
+        m.set_connections(id, Some(1)).unwrap();
+        wait_for("the five over the new number to stop", || workers(&m).is_none_or(|w| w == 1));
+        assert_eq!(m.get(id).unwrap().max_connections, Some(1), "kept for its next start");
+        wait_for("the download to finish", || m.get(id).unwrap().status == Status::Done);
+        let it = m.get(id).unwrap();
+        assert!(std::fs::read(&it.path).unwrap() == data, "the ranges handed back were fetched by the others: the file is whole");
+        assert!(it.active_secs <= 120, "its time is counted: {}", it.active_secs);
+        assert!(m.set_connections(id, Some(0)).is_err() && m.set_connections(id, Some(33)).is_err());
+        m.set_connections(id, None).unwrap();
+        assert_eq!(m.get(id).unwrap().max_connections, None, "back to the setting");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

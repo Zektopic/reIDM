@@ -32,6 +32,8 @@ impl App {
         let mut verify = false;
         let mut ticks = st.ticks.clone();
         let mut apply_files: Option<Vec<usize>> = None;
+        let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
+        let mut apply_conn: Option<Option<usize>> = None;
         egui::Window::new(it.file_name())
             .id(egui::Id::new("props"))
             .open(&mut open)
@@ -90,6 +92,9 @@ impl App {
                     }
                     if let Some(t) = it.finished_at {
                         row(ui, "Completed", since_human(t, now_secs()));
+                    }
+                    if let Some(t) = it.time_taken() {
+                        row(ui, "Time taken", t);
                     }
                     // *Archive*: a finished archive's extraction, or the offer to extract it.
                     let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && reidm_core::extract::kind_of(&it.path).is_some();
@@ -194,6 +199,22 @@ impl App {
                     } else {
                         row(ui, "Resume capability", if it.resumable { "Yes".into() } else if it.size.is_some() { "No — a stop means starting over".into() } else { "Unknown".into() });
                         row(ui, "Connections", format!("{} working on {} part(s)", it.connections, it.parts.max(1)));
+                        // Its own number, changed at once while it runs. Only a download whose
+                        // server serves ranges can use more than one.
+                        if it.status != Status::Done && it.resumable {
+                            label(ui, p, "");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut conn).range(crate::options::CONNECTIONS));
+                                label(ui, p, if it.max_connections.is_some() { "connections for this download" } else { "connections (as in Options)" });
+                                if ui.button("Apply").clicked() {
+                                    apply_conn = Some(Some(conn));
+                                }
+                                if it.max_connections.is_some() && ui.small_button("As in Options").on_hover_text("From its next start").clicked() {
+                                    apply_conn = Some(None);
+                                }
+                            });
+                            ui.end_row();
+                        }
                     }
                 });
                 ui.add_space(8.0);
@@ -280,6 +301,7 @@ impl App {
             });
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
+            st.conn = Some(conn);
             st.limit_on = limit_on;
             st.limit_kb = limit_kb;
             st.algo = algo;
@@ -302,6 +324,18 @@ impl App {
                         None => "This download's own limit is off".into(),
                     }),
                     Err(e) => app.toast(format!("Could not set the limit: {e}")),
+                })
+            });
+        }
+        if let Some(n) = apply_conn {
+            self.cmd.run(move |c| {
+                let r = c.post(&format!("/api/downloads/{id}/connections"), serde_json::json!({ "connections": n }));
+                reply(move |app: &mut App| match r {
+                    Ok(_) => app.toast(match n {
+                        Some(n) => format!("This download now uses {n} connection(s)"),
+                        None => "This download follows Options again from its next start".into(),
+                    }),
+                    Err(e) => app.toast(format!("Could not change its connections: {e}")),
                 })
             });
         }

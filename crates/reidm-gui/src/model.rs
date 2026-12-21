@@ -104,6 +104,10 @@ pub struct Item {
     pub note: Option<String>,
     /// Connections transferring right now.
     pub connections: usize,
+    /// Its own number of connections, when one was chosen for it.
+    pub max_connections: Option<usize>,
+    /// Seconds spent downloading, over every run (0 from a service that doesn't count them).
+    pub active_secs: u64,
     /// How many byte ranges it is split into.
     pub parts: usize,
     pub torrent: Option<TorrentRow>,
@@ -159,6 +163,10 @@ struct RowWire {
     #[serde(default)]
     connections: usize,
     #[serde(default)]
+    max_connections: Option<usize>,
+    #[serde(default)]
+    active_secs: u64,
+    #[serde(default)]
     parts: usize,
     #[serde(default)]
     torrent: Option<TorrentRow>,
@@ -201,6 +209,8 @@ impl From<RowWire> for Item {
             queue: w.queue,
             note: w.note,
             connections: w.connections,
+            max_connections: w.max_connections,
+            active_secs: w.active_secs,
             parts: w.parts,
             torrent: w.torrent,
             order: w.order,
@@ -212,6 +222,16 @@ impl From<RowWire> for Item {
 }
 
 impl Item {
+    /// How long a finished download took and how fast it went on average, while it was
+    /// downloading (paused and queued time left out): "2 min 10 s · 4.1 MB/s".
+    pub fn time_taken(&self) -> Option<String> {
+        if self.status != Status::Done || self.active_secs == 0 {
+            return None;
+        }
+        let bytes = self.size.unwrap_or(self.downloaded);
+        Some(format!("{} · {} on average", duration_human(self.active_secs), rate_human(bytes as f64 / self.active_secs as f64)))
+    }
+
     /// Uploaded divided by size: how much of its own size a torrent has shared.
     pub fn ratio(&self) -> Option<f64> {
         let t = self.torrent.as_ref()?;
@@ -478,6 +498,8 @@ pub struct Settings {
     pub torrent_watch_dir: Option<String>,
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
+    #[serde(default)]
+    pub mark_downloads: Option<bool>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
@@ -618,12 +640,33 @@ pub fn size_human(n: u64) -> String {
     }
 }
 
-/// `1.4 MB/s`
+/// Whether speeds are shown in bits per second; the window sets it from its preferences.
+pub static RATE_IN_BITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `1.4 MB/s`, or `11.2 Mbit/s` with [`RATE_IN_BITS`].
 pub fn rate_human(bps: f64) -> String {
     if !bps.is_finite() || bps <= 0.0 {
         return String::new();
     }
+    if RATE_IN_BITS.load(std::sync::atomic::Ordering::Relaxed) {
+        return bits_human(bps * 8.0);
+    }
     format!("{}/s", size_human(bps as u64))
+}
+
+/// `11.2 Mbit/s`: bits per second in decimal units, as internet connections are sold.
+pub fn bits_human(bits: f64) -> String {
+    const U: [&str; 5] = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
+    let (mut v, mut i) = (bits, 0);
+    while v >= 1000.0 && i < U.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} {}", v as u64, U[0])
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 /// Options for a site-grabber scan, mirroring the daemon's.
@@ -674,6 +717,16 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// A length of time as people say it: `45 s`, `2 min 10 s`, `1 h 05 min`, `2 d 3 h`.
+pub fn duration_human(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min {} s", s / 60, s % 60),
+        s if s < 86_400 => format!("{} h {:02} min", s / 3600, (s % 3600) / 60),
+        s => format!("{} d {} h", s / 86_400, (s % 86_400) / 3600),
+    }
+}
+
 /// `00:01:12`, or empty when unknown, counting down the remaining time.
 pub fn eta_human(secs: f64) -> String {
     if !secs.is_finite() || secs < 0.0 {
@@ -686,6 +739,24 @@ pub fn eta_human(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speeds_in_bits_are_eight_times_the_bytes_in_decimal_units() {
+        assert_eq!((bits_human(800.0), bits_human(12_500_000.0 * 8.0), bits_human(1.25e9 * 8.0)), ("800 bit/s".into(), "100.0 Mbit/s".into(), "10.0 Gbit/s".into()));
+    }
+
+    #[test]
+    fn a_finished_download_says_how_long_it_took_and_how_fast() {
+        let row = |v: serde_json::Value| -> Item {
+            let mut base = serde_json::json!({ "id": 1, "url": "https://example.com/a.iso", "path": "/dl/a.iso", "status": { "state": "Done" }, "size": 300_000_000u64 });
+            base.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            serde_json::from_value(base).unwrap()
+        };
+        assert_eq!(row(serde_json::json!({ "active_secs": 130 })).time_taken().as_deref(), Some("2 min 10 s · 2.3 MB/s on average"));
+        assert_eq!(row(serde_json::json!({})).time_taken(), None, "an older service doesn't count the time");
+        assert_eq!(row(serde_json::json!({ "active_secs": 5, "status": { "state": "Running" } })).time_taken(), None, "only once finished");
+        assert_eq!((duration_human(45), duration_human(3_900), duration_human(183_600)), ("45 s".into(), "1 h 05 min".into(), "2 d 3 h".into()));
+    }
 
     #[test]
     fn the_status_says_why_a_download_stopped() {

@@ -297,9 +297,131 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     let _ = (url, referrer);
 }
 
+/// Move `path` — a file, or a folder with what is in it — to the Trash (the Recycle Bin on
+/// Windows), where the user can get it back. When it can't go there, it fails and the file stays:
+/// a removal the user meant to be undoable must never become a deletion without saying so.
+///
+/// Windows deletes outright a file too large for its Recycle Bin, as Explorer does after asking.
+pub(crate) fn to_trash(path: &Path) -> io::Result<()> {
+    let path = std::path::absolute(path)?;
+    path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NO_UI, FO_DELETE, SHFILEOPSTRUCTW};
+        // A list of paths, each ended by a NUL and the list by another.
+        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: (FOF_ALLOWUNDO | FOF_NO_UI) as u16, ..Default::default() };
+        // SAFETY: `op` points at a double-NUL-terminated list that outlives the call; no window,
+        // no other pointers.
+        let r = unsafe { SHFileOperationW(&mut op) };
+        if r != 0 || op.fAnyOperationsAborted != 0 {
+            return Err(io::Error::other(format!("Windows could not move it to the Recycle Bin (error {r})")));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        let s = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path is not valid UTF-8"))?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(s));
+        NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None).map_err(|e| io::Error::other(e.localizedDescription().to_string()))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local").join("share")))
+            .ok_or_else(|| io::Error::other("there is no home folder to hold the Trash"))?
+            .join("Trash");
+        freedesktop_trash(&path, &home, chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string())
+    }
+}
+
+/// The freedesktop.org Trash (GNOME, KDE, Xfce…): the home Trash for a file on the same drive as
+/// the home folder, otherwise that drive's own `.Trash-<uid>` at its top. Each item is moved into
+/// `files/`, with a `.trashinfo` in `info/` saying where it was and when, so the file manager can
+/// put it back.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn freedesktop_trash(path: &Path, home: &Path, when: String) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let dev = path.symlink_metadata()?.dev();
+    let on_drive = |p: &Path| existing(p).and_then(|e| e.metadata().ok()).is_some_and(|m| m.dev() == dev);
+    // The Path a .trashinfo holds: absolute in the home Trash, relative to the drive's top in a
+    // drive's own one.
+    let (trash, recorded) = if on_drive(home) {
+        (home.to_path_buf(), path.to_path_buf())
+    } else {
+        let top = path.ancestors().skip(1).take_while(|a| a.metadata().is_ok_and(|m| m.dev() == dev)).last().ok_or_else(|| io::Error::other("the drive's top folder can't be found"))?;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        (top.join(format!(".Trash-{uid}")), path.strip_prefix(top).map_err(io::Error::other)?.to_path_buf())
+    };
+    let (files, info) = (trash.join("files"), trash.join("info"));
+    for d in [&trash, &files, &info] {
+        match std::fs::DirBuilder::new().mode(0o700).recursive(d == &trash).create(d) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    const KEEP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    let entry = format!("[Trash Info]\nPath={}\nDeletionDate={when}\n", percent_encoding::percent_encode(recorded.as_os_str().as_bytes(), KEEP));
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "nothing to move to the Trash"))?.to_string_lossy().into_owned();
+    for n in 1..1000 {
+        let unique = if n == 1 { name.clone() } else { format!("{name}.{n}") };
+        let info_file = info.join(format!("{unique}.trashinfo"));
+        // The info file is created first, and only if new: it claims the name.
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&info_file) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let moved = f.write_all(entry.as_bytes()).and_then(|_| rename_noreplace(path, &files.join(&unique)));
+        match moved {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&info_file);
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Err(io::Error::other("the Trash has too many items of that name"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_trash_keeps_where_each_item_was_and_never_mixes_two_of_one_name() {
+        let base = std::env::temp_dir().join(format!("reidm-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dl = base.join("Down loads");
+        std::fs::create_dir_all(dl.join("Album")).unwrap();
+        std::fs::write(dl.join("a b.iso"), b"first").unwrap();
+        std::fs::write(dl.join("Album").join("one.flac"), b"song").unwrap();
+        // The home Trash, here under the test's own folder (the same drive as the files).
+        let t = base.join("data").join("Trash");
+        freedesktop_trash(&dl.join("a b.iso"), &t, "2026-12-21T10:00:00".into()).unwrap();
+        std::fs::write(dl.join("a b.iso"), b"second").unwrap();
+        freedesktop_trash(&dl.join("a b.iso"), &t, "2026-12-21T10:01:00".into()).unwrap();
+        freedesktop_trash(&dl.join("Album"), &t, "2026-12-21T10:02:00".into()).unwrap();
+        assert!(!dl.join("a b.iso").exists() && !dl.join("Album").exists());
+        assert_eq!(std::fs::read(t.join("files").join("a b.iso")).unwrap(), b"first");
+        assert_eq!(std::fs::read(t.join("files").join("a b.iso.2")).unwrap(), b"second", "a second of the same name takes another");
+        assert_eq!(std::fs::read(t.join("files").join("Album").join("one.flac")).unwrap(), b"song", "a folder goes whole");
+        let info = std::fs::read_to_string(t.join("info").join("a b.iso.trashinfo")).unwrap();
+        let want = format!("[Trash Info]\nPath={}/Down%20loads/a%20b.iso\nDeletionDate=2026-12-21T10:00:00\n", base.display());
+        assert_eq!(info, want);
+        assert!(freedesktop_trash(&dl.join("gone.iso"), &t, String::new()).is_err(), "nothing there: an error, not a silent success");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn the_zone_identifier_says_internet_and_drops_credentials() {

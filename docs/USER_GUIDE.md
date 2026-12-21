@@ -57,7 +57,13 @@ Select with a click, Ctrl+click and Shift+click, or the checkboxes; **double-cli
 finished download, or shows the progress of an unfinished one. **Right-click** for: Open, Open
 containing folder, Pause/Resume, **Restart from the beginning**, **Refresh download address…**,
 add to or remove from the scheduled queue, move up or down the [queue](#the-queue-and-the-scheduler),
-Copy address, **Properties…**, Remove, and Remove and delete the file.
+Copy address, **Properties…**, Remove, and Remove and delete the file. Deleted files go to the
+**Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
+the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
+drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
+
+**Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
+selection, or the row you drag.
 
 **The status bar** counts downloads by state and shows whether the browser extension is connected
 (*Browser: Chrome 153*; click it to set the extension up), the speed limit (click to change it),
@@ -109,8 +115,8 @@ browser page doesn't arrive unless the browser makes a shortcut of it.
 **Watch the clipboard** (Options › General, off by default): when you copy a link to a file —
 one of the types reIDM takes over from the browser, like `.zip`, `.iso` or `.mp4` — or a magnet
 link, a small *Download this link?* box offers **Download**, **Later** (into the scheduled
-queue) or **Dismiss**. Each link is offered once per session, and never one reIDM copied
-itself (*Copy address*). reIDM looks about once a second while it is on, and not at all when
+queue) or **Dismiss**. Each link is offered once per session, and never one already in the
+list or one reIDM copied itself (*Copy address*). reIDM looks about once a second while it is on, and not at all when
 it is off.
 
 Adding an address reIDM already knows doesn't create a second copy: a paused or failed download
@@ -174,6 +180,11 @@ for two weeks, rather than being refused again. `reidm hosts` lists what it has 
 - a **segment map**: the file as a bar, each part's progress filled in, and an orange mark where
   each connection is writing;
 - **Limit this download to … KB/s** — a speed cap for this download alone, applied immediately;
+- **Connections** — this download's own number of connections, changed at once while it runs:
+  more are opened straight away, and those over a lower number stop where they are and hand their
+  part to the others. *As in Options* goes back to the setting from its next start;
+- for a finished download, **Time taken** and the average speed, counting only the time it was
+  downloading (also in *Download complete*);
 - for a finished download, **Integrity**: whether it matched the checksum it was added with, and
   **Verify**, which computes its MD5, SHA-1, SHA-256 or SHA-512 now and compares it with a value
   you paste;
@@ -641,6 +652,7 @@ or later.
 | Start reIDM when you sign in | starts the service in the background at sign-in, so browser downloads are caught before you open the window (the Windows installer turns it on) |
 | Keep the computer awake while downloading | on by default; sleep waits until downloads finish |
 | Dark theme | |
+| Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
 | Show a window when a download completes | |
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
@@ -676,6 +688,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
 | Use the DHT to find peers | on | needed for most magnet links |

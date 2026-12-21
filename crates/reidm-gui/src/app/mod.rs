@@ -107,6 +107,8 @@ pub struct App {
     batch: BatchState,
     options: options_dialog::OptionsDialog,
     confirm: Option<Confirm>,
+    /// *Remove*'s "Delete for good, not to the Trash", while the dialog is open.
+    delete_for_good: bool,
     about: bool,
     refresh: Option<RefreshState>,
     sched: SchedEdit,
@@ -259,6 +261,7 @@ impl App {
             show_grabber: false,
             playlist: Default::default(),
             torrent: Default::default(),
+            delete_for_good: false,
             grab: GrabState::default(),
             links: Default::default(),
             models: Default::default(),

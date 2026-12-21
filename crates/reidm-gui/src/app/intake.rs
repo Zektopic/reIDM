@@ -89,6 +89,12 @@ impl App {
                 continue;
             }
             let Some(link) = text.as_deref().and_then(|t| self.clip_seen.offer(t)) else { continue };
+            // One already in the list, by the same reckoning the service uses (the order of a
+            // query's parameters, a fragment), isn't offered again.
+            let key = reidm_core::link_key(&link);
+            if key.is_some() && self.snap.items.iter().any(|i| reidm_core::link_key(&i.request.url) == key) {
+                continue;
+            }
             if self.hidden {
                 // Shown, but not taking the keyboard from what the user is doing.
                 self.hidden = false;

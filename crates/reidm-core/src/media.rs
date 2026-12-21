@@ -1201,7 +1201,9 @@ impl Manager {
                     }
                     // Marked as from the internet, as the browser would have marked it.
                     let (url, referer) = (item.request.url.clone(), item.request.referer.clone());
-                    let _ = tokio::task::spawn_blocking(move || disk::mark_from_internet(&path, &url, referer.as_deref())).await;
+                    if self.settings().mark_downloads {
+                        let _ = tokio::task::spawn_blocking(move || disk::mark_from_internet(&path, &url, referer.as_deref())).await;
+                    }
                     return Ok(true);
                 }
                 Ended::Failed { stderr, code, progressed } => {

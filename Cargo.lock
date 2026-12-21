@@ -4665,7 +4665,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "reidm"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4687,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "reidm-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4697,6 +4697,7 @@ dependencies = [
  "libc",
  "librqbit",
  "md-5",
+ "objc2-foundation 0.3.2",
  "percent-encoding",
  "quick-xml",
  "reqwest 0.12.28",
@@ -4712,12 +4713,13 @@ dependencies = [
  "tracing",
  "url",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
 [[package]]
 name = "reidm-gui"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4742,7 +4744,7 @@ dependencies = [
 
 [[package]]
 name = "reidm-host"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "directories",

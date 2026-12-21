@@ -36,6 +36,7 @@ impl App {
         self.when_done_logic(ctx);
         self.browser_links_logic(ctx);
         self.clipboard_logic(ctx);
+        crate::model::RATE_IN_BITS.store(self.prefs.speed_in_bits, std::sync::atomic::Ordering::Relaxed);
         self.handle_close(ctx);
 
         // Poll as often as what is on screen deserves.

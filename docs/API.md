@@ -250,7 +250,8 @@ address.
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
 | `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13) |
 | `DELETE /api/downloads/{id}` | remove it from the list |
-| `DELETE /api/downloads/{id}?purge=true` | remove it and delete the file (finished, or the partial `.reidm`) |
+| `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
+| `DELETE /api/downloads/{id}?purge=true&for_good=true` | remove it and delete its file outright |
 
 These take no body and answer `204 No Content`; `404` if there is no such download; or `400`
 with the reason as text — for example `that download is already complete`.
@@ -263,7 +264,8 @@ The same actions for many downloads in one request — *Delete completed*, *Star
 { "ids": [3, 4, 9], "action": "remove" }
 ```
 
-`action` is `pause`, `resume`, `restart`, `remove`, `purge` (remove and delete the files),
+`action` is `pause`, `resume`, `restart`, `remove`, `purge` (remove, files to the Trash),
+`purge-for-good` (remove and delete the files),
 `schedule`, `unschedule`, `seed`, `stop-seeding` or `move` (with `"to"`, see
 [Queue order](#queue-order)). Up to 10,000 ids. The answer is per download:
 
@@ -349,6 +351,20 @@ download and reIDM keeps waiting. `GET /api/status` reports the waiting download
 
 Stops waiting. `204`.
 
+### Per-download connections
+
+#### `POST /api/downloads/{id}/connections`
+
+```json
+{ "connections": 4 }
+```
+
+This download's own number of connections, 1–32, changed at once if it is running: more are
+opened straight away, and those over a lower number stop where they are and hand their ranges to
+the others. `null` goes back to the setting from its next start. Not for torrents or videos,
+whose engines choose their own. `204`. A row carries it as `max_connections`, and the seconds a
+download has spent downloading as `active_secs` (for its time taken and average speed).
+
 ### Per-download speed limit
 
 #### `POST /api/downloads/{id}/limit`
@@ -418,7 +434,7 @@ finished download or a queue that isn't there; `204` when done.
     "temp_dir": "/home/me/.local/share/reidm/parts",
     "temp_custom": false
   },
-  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [],
+  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [], "mark_downloads": true,
   "performance": "balanced",
   "profiles": {
     "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
@@ -476,6 +492,7 @@ a new speed limit included, to transfers already running.
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
@@ -573,6 +590,33 @@ Stops a countdown and sets the action to `none`.
 #### `GET /api/export`
 
 The list as plain text: one address per line. Never includes cookies.
+
+#### `GET /api/export?format=reidm`
+
+The whole list as JSON, to import on this computer or another:
+
+```json
+{ "format": "reidm-list", "version": 1, "exported": 1798000000,
+  "downloads": [ { "url": "https://example.com/a.iso", "path": "/home/me/Downloads/a.iso", "done": true, "size": 792723456,
+                   "added": 1797000000, "finished_at": 1797000600 },
+                 { "url": "https://example.com/b.zip", "path": "/home/me/Downloads/b.zip", "done": false, "scheduled": true,
+                   "speed_limit": 102400, "max_connections": 4 } ] }
+```
+
+Also `referer`, `media`, `torrent_files`, `checksum` and `queue` (a named queue, by name). No
+cookies, passwords or user agent.
+
+#### `POST /api/import`
+
+That JSON back. A finished download whose file is at `path` is listed as finished; the others are
+added paused (into their queue, if this computer has one of that name), in `path`'s folder if it
+exists here and the download folder otherwise. One already in the list is left as it is.
+
+```json
+{ "finished": 12, "paused": 3, "already": 2, "failed": [] }
+```
+
+`400` for a file of another format, or of a newer version.
 
 ## Videos
 

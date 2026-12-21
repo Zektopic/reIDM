@@ -36,6 +36,13 @@ quick-xml = "0.41"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Moving removed downloads to the Recycle Bin, and to the Trash, through each system's own call.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSFileManager"] }
+
 [dev-dependencies]
 # Paused time, so a minute's countdown is tested in no time.
 tokio = { workspace = true, features = ["test-util"] }

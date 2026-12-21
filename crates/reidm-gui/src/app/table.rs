@@ -16,6 +16,7 @@ impl App {
                 let rows = std::mem::take(&mut self.vm.rows);
                 let mut click: Option<(u64, bool, bool)> = None; // id, ctrl, shift
                 let mut check_click: Option<u64> = None;
+                let mut drag_from: Option<u64> = None;
                 let mut open_req: Option<u64> = None;
                 let mut ctx_menu: Option<u64> = None;
                 let mut ctx_cmd: Option<CtxCmd> = None;
@@ -177,7 +178,16 @@ impl App {
                                     Col::Name => {
                                         // File name, with the type icon and a progress bar underneath
                                         row.col(|ui| {
-                                            let resp = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                                            let resp = ui.allocate_response(ui.available_size(), egui::Sense::click_and_drag());
+                                            // Dragged onto a queue in the sidebar: the selection,
+                                            // or this one when it isn't selected.
+                                            if resp.drag_started() && !is_sel {
+                                                drag_from = Some(id);
+                                            }
+                                            if resp.dragged() {
+                                                let ids = if is_sel { self.selected.iter().copied().collect() } else { vec![id] };
+                                                resp.dnd_set_drag_payload(DraggedDownloads(ids));
+                                            }
                                             let rect = resp.rect;
                                             let spoken = match it.fraction() {
                                                 Some(f) if it.status != Status::Done => format!("{}, {}, {:.0}%", it.file_name(), it.status.label(), f * 100.0),
@@ -329,6 +339,19 @@ impl App {
                 if let Some(id) = check_click {
                     self.toggle_select(id);
                 }
+                // Dragging a row that wasn't selected drags it alone, and selects it.
+                if let Some(id) = drag_from {
+                    self.select_only(id);
+                }
+                // What is being dragged, beside the pointer, until it is let go.
+                if let (Some(d), Some(pos)) = (egui::DragAndDrop::payload::<DraggedDownloads>(ctx), ctx.pointer_interact_pos()) {
+                    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged-downloads")));
+                    let text = if d.0.len() == 1 { "1 download — drop it on a queue".to_string() } else { format!("{} downloads — drop them on a queue", d.0.len()) };
+                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), p.text);
+                    let at = pos + Vec2::new(14.0, 10.0);
+                    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, p.panel);
+                    painter.galley(at, galley, p.text);
+                }
                 if let Some((id, ctrl, shift)) = click {
                     if shift {
                         self.select_range(id);
@@ -472,7 +495,7 @@ impl App {
                     }
                     Some(CtxCmd::Remove) => {
                         let ids = self.selected_ids();
-                        self.remove_ids(&ids, false);
+                        self.remove_ids(&ids, "remove");
                     }
                     // Deleting files is asked about first, in the same dialog as Remove.
                     Some(CtxCmd::RemoveFile) => self.ask_remove(),
@@ -481,6 +504,9 @@ impl App {
             });
     }
 }
+
+/// Downloads being dragged from the list, by id.
+pub(super) struct DraggedDownloads(pub(super) Vec<u64>);
 
 pub(super) enum CtxCmd {
     Open,

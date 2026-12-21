@@ -217,6 +217,7 @@ pub struct OptionsForm {
     pub video_auto_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
     pub extract_archives: Option<bool>,
+    pub mark_downloads: Option<bool>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
     pub pause_when_metered: Option<bool>,
@@ -279,6 +280,7 @@ impl OptionsForm {
             video_auto_subtitles: s.video_auto_subtitles,
             video_sponsorblock: s.video_sponsorblock,
             extract_archives: s.extract_archives,
+            mark_downloads: s.mark_downloads,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
             pause_when_metered: s.pause_when_metered,
@@ -381,6 +383,7 @@ impl OptionsForm {
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
+        put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
@@ -671,6 +674,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Flag { default: false },
         get: |f| f.extract_archives.map(AdvValue::Flag),
         set: |f, v| f.extract_archives = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "mark_downloads",
+        label: "Mark downloads as from the internet",
+        unit: "",
+        hint: "As the browser would: Windows and macOS then warn before running a downloaded program, and Office opens documents in Protected View. Off only for a reason, such as files you trust that the warning gets in the way of.",
+        kind: Kind::Flag { default: true },
+        get: |f| f.mark_downloads.map(AdvValue::Flag),
+        set: |f, v| f.mark_downloads = Some(flag(v)),
         applies: always,
     },
     Advanced {

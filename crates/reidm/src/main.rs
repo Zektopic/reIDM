@@ -125,6 +125,10 @@ enum Cmd {
         /// Where to write; `-` writes to stdout.
         #[arg(default_value = "-")]
         file: String,
+        /// The whole list as JSON — where each download is and whether it finished — for
+        /// `reidm import` on this computer or another; without it, the addresses alone.
+        #[arg(long)]
+        full: bool,
     },
     /// Show or set the global speed limit: `reidm limit 500K`, `reidm limit off`.
     Limit {
@@ -364,9 +368,13 @@ enum Cmd {
     Rm {
         /// The download's number, as `reidm list` shows it.
         id: u64,
-        /// Also delete the file, finished or partial.
+        /// Also delete the file: a finished one goes to the Trash (the Recycle Bin), a partial
+        /// one is deleted.
         #[arg(long)]
         purge: bool,
+        /// With `--purge`: delete the file outright, not to the Trash.
+        #[arg(long, requires = "purge")]
+        for_good: bool,
     },
     /// Open the web UI in your browser (starts the daemon if needed).
     Ui,
@@ -1344,6 +1352,16 @@ async fn main() -> Result<()> {
         }
         Cmd::Import { file, dir, later } => {
             let text = read_input(&file)?;
+            // A whole list from `reidm export --full`.
+            if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
+                let v = api_post("/api/import", serde_json::to_value(&list)?).await?;
+                let r: reidm_core::listfile::ImportReport = serde_json::from_value(v)?;
+                println!("{} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
+                for f in &r.failed {
+                    eprintln!("not imported: {f}");
+                }
+                return Ok(());
+            }
             let urls = reidm_core::grabber::parse_url_list(&text);
             if urls.is_empty() {
                 bail!("no http(s) URLs found in {file}");
@@ -1356,12 +1374,14 @@ async fn main() -> Result<()> {
             let v = api_post("/api/downloads/batch", body).await?;
             report_batch(&v);
         }
-        Cmd::Export { file } => {
-            let text = match api_get("/api/export").await {
+        Cmd::Export { file, full } => {
+            let text = match api_get(if full { "/api/export?format=reidm" } else { "/api/export" }).await {
+                Ok(t) if full => serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&t)?)? + "\n",
                 Ok(t) => t,
                 // No daemon: read the list straight from disk. Any other failure (a refused
                 // token, a full disk) is reported rather than papered over.
                 Err(e) if !unreachable(&e) => return Err(e),
+                Err(_) if full => bail!("reIDM isn't running: start it (reidm daemon) to export the whole list"),
                 Err(_) => {
                     let path = default_data_dir().join("downloads.json");
                     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).with_context(|| format!("no downloads yet ({})", path.display()))?)?;
@@ -1718,9 +1738,13 @@ async fn main() -> Result<()> {
             api_post_empty(&format!("/api/downloads/{id}/resume"), serde_json::json!({})).await?;
             println!("download #{id} resumed");
         }
-        Cmd::Rm { id, purge } => {
-            api_call(reqwest::Method::DELETE, &format!("/api/downloads/{id}?purge={purge}"), None, Duration::from_secs(60)).await?;
-            println!("download #{id} removed{}", if purge { ", and its file deleted" } else { "" });
+        Cmd::Rm { id, purge, for_good } => {
+            api_call(reqwest::Method::DELETE, &format!("/api/downloads/{id}?purge={purge}&for_good={for_good}"), None, Duration::from_secs(60)).await?;
+            println!("download #{id} removed{}", match (purge, for_good) {
+                (true, true) => ", and its file deleted",
+                (true, false) => ", and its file moved to the Trash",
+                _ => "",
+            });
         }
         Cmd::Ui => {
             let up = || std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{}", web::ui_port()).parse().unwrap(), Duration::from_millis(300)).is_ok();

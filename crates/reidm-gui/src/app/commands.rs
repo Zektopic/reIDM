@@ -210,15 +210,18 @@ impl App {
         });
     }
 
-    pub(super) fn remove_ids(&mut self, ids: &[u64], purge: bool) {
+    /// `how`: `remove` (the files stay), `purge` (to the Trash) or `purge-for-good`.
+    pub(super) fn remove_ids(&mut self, ids: &[u64], how: &'static str) {
         for id in ids {
             self.selected.remove(id);
         }
-        self.bulk(ids.to_vec(), if purge { "purge" } else { "remove" }, move |n| match (purge, n) {
-            (true, 1) => "Download and file removed".to_string(),
-            (true, n) => format!("{n} downloads and their files removed"),
-            (false, 1) => "Download removed from the list".to_string(),
-            (false, n) => format!("{n} downloads removed from the list"),
+        self.bulk(ids.to_vec(), how, move |n| match (how, n) {
+            ("purge", 1) => "Download removed, its file moved to the Trash".to_string(),
+            ("purge", n) => format!("{n} downloads removed, their files moved to the Trash"),
+            ("purge-for-good", 1) => "Download and file deleted".to_string(),
+            ("purge-for-good", n) => format!("{n} downloads and their files deleted"),
+            (_, 1) => "Download removed from the list".to_string(),
+            (_, n) => format!("{n} downloads removed from the list"),
         });
     }
 
@@ -297,7 +300,7 @@ impl App {
 
     /// Read URLs from a text file.
     pub(super) fn import_from_file(&mut self) {
-        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("URL lists", &["txt", "list", "csv"]) });
+        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("Lists", &["txt", "list", "csv", "json"]) });
     }
 
     /// Queue the downloads in a URL list.
@@ -305,6 +308,24 @@ impl App {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
+                // A whole list (File › Export the whole list): back as it was.
+                if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
+                    let body = serde_json::to_value(&list).unwrap_or_default();
+                    self.cmd.run(move |c| {
+                        let r: Result<reidm_core::listfile::ImportReport, String> = c.with_timeout(Duration::from_secs(300)).post_json("/api/import", body);
+                        reply(move |app: &mut App| match r {
+                            Ok(r) => {
+                                let mut msg = format!("Imported: {} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
+                                if !r.failed.is_empty() {
+                                    msg.push_str(&format!("; {} couldn't be added ({})", r.failed.len(), r.failed[0]));
+                                }
+                                app.toast(msg);
+                            }
+                            Err(e) => app.toast(format!("Could not import the list: {e}")),
+                        })
+                    });
+                    return;
+                }
                 self.queue_urls(reidm_core::grabber::parse_url_list(&text), false);
             }
             Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
@@ -317,6 +338,26 @@ impl App {
             return self.toast("There is nothing to export");
         }
         self.picker.open(&self.ctx, PickFor::Export, Ask::Save { title: "Export the download list", name: "reidm-downloads.txt".into(), filter: ("URL list", &["txt"]) });
+    }
+
+    /// Write the whole list — where each download is, whether it finished — for File › Import
+    /// on this computer or another.
+    pub(super) fn export_whole_list(&mut self) {
+        if self.snap.items.is_empty() {
+            return self.toast("There is nothing to export");
+        }
+        self.picker.open(&self.ctx, PickFor::ExportWhole, Ask::Save { title: "Export the whole list", name: "reidm-list.json".into(), filter: ("reIDM list", &["json"]) });
+    }
+
+    fn export_whole_to(&mut self, path: std::path::PathBuf) {
+        let n = self.snap.items.len();
+        self.cmd.run(move |c| {
+            let r = c.with_timeout(Duration::from_secs(120)).get("/api/export?format=reidm").and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
+            reply(move |app: &mut App| match r {
+                Ok(()) => app.toast(format!("Exported all {n} download(s) to {}", path.display())),
+                Err(e) => app.toast(format!("Could not export: {e}")),
+            })
+        });
     }
 
     fn export_list_to(&mut self, path: std::path::PathBuf) {
@@ -356,6 +397,7 @@ impl App {
             }),
             PickFor::Import => self.import_path(&path),
             PickFor::Export => self.export_list_to(path),
+            PickFor::ExportWhole => self.export_whole_to(path),
             PickFor::ExportFound(urls) => match std::fs::write(&path, reidm_core::grabber::url_list_text(&urls)) {
                 Ok(()) => self.toast(format!("Exported {} URL(s)", urls.len())),
                 Err(e) => self.toast(format!("could not write {}: {e}", path.display())),
@@ -471,7 +513,7 @@ impl App {
 
     pub(super) fn open_props(&mut self, id: u64) {
         let limit = self.item(id).and_then(|i| i.speed_limit);
-        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None });
+        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, conn: None });
     }
 
     /// Keep Properties' full copy of its download fresh: about once a second, and never more
@@ -541,7 +583,13 @@ impl App {
 
     /// Move the selected unfinished downloads into queue `queue` (1 is Download Later).
     pub(super) fn move_to_queue(&mut self, queue: u32, name: String) {
-        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.status != Status::Done).map(|i| i.id).collect();
+        let ids: Vec<u64> = self.selected_items().iter().map(|i| i.id).collect();
+        self.move_ids_to_queue(ids, queue, name);
+    }
+
+    /// Move these downloads (those not finished) into a queue: 1 is *Download Later*.
+    pub(super) fn move_ids_to_queue(&mut self, ids: Vec<u64>, queue: u32, name: String) {
+        let ids: Vec<u64> = ids.into_iter().filter(|id| self.item(*id).is_some_and(|i| i.status != Status::Done)).collect();
         if ids.is_empty() {
             return self.toast("Select a download that hasn't finished");
         }
