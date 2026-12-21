@@ -423,7 +423,9 @@ A download's **Properties** show its speed over the last five minutes, with the 
 **Tasks › Statistics…** shows what was downloaded today, this month and in all (bytes, files
 finished, files failed), a bar a day for the last 30 days (hover a bar for its day), and the sites
 most downloaded from. Bytes count as they arrive, whatever the download is. **Clear statistics**
-forgets it all.
+forgets it all. Options › Advanced › *Keep download statistics* off keeps none: what there was is
+deleted, nothing is written, and no site is named. The data quota then counts from when reIDM
+started.
 
 **A data quota** (Options › Advanced › *Data quota*, in MiB; *Count the quota per month* for a
 monthly one): once that much was downloaded, downloads stop and wait — a bar across the top of the
@@ -669,6 +671,7 @@ or later.
 | Start reIDM when you sign in | starts the service in the background at sign-in, so browser downloads are caught before you open the window (the Windows installer turns it on) |
 | Keep the computer awake while downloading | on by default; sleep waits until downloads finish |
 | Dark theme | |
+| Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
 | Show a window when a download completes | |
 | Fill Add URL with links from the clipboard | |
@@ -705,6 +708,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
@@ -726,6 +730,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Delete | delete the selected downloads (asks first) |
 | Ctrl+A | select everything shown |
 | Esc | close the dialog on top |
+| ⌘W (macOS) | close the dialog on top; with none open, the window — into the menu bar when reIDM's icon is there |
 | Tab / Shift+Tab | move between buttons and fields; the one with the keyboard has a blue outline |
 | Ctrl+Plus / Ctrl+Minus | make everything bigger or smaller |
 | Alt+click (in the browser) | let the browser download a link instead of reIDM |

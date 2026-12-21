@@ -9,7 +9,39 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
-## 2026-12-22 — Extension 1.10: pause on a site, a magnet switch, Windows 7's browsers (0.28.0)
+## 2026-12-21 — Statistics kept or not, software drawing, ⌘W, AppStream metadata (0.29.0)
+
+**Context.** The "Window and platform" rows of the 2026-12-14 comparison:
+- Mister can keep no statistics;
+- Mister draws in software;
+- Mister closes dialogs with ⌘W on macOS;
+- Mister ships Flatpak metadata.
+
+**Decision.**
+- **Statistics.** *Keep no record* can't simply stop counting, because the data quota counts
+  against the same numbers. So with the switch off:
+  - nothing is written;
+  - no site is named;
+  - what was kept is deleted;
+  - each day's total stays in memory for the quota.
+- **Software drawing** sets `LIBGL_ALWAYS_SOFTWARE` before the first OpenGL context, which makes
+  Mesa use llvmpipe. Not `HardwareAcceleration::Off` as well: that asks EGL for a "slow"
+  configuration, which llvmpipe needn't offer, and the window would then not open. reIDM draws
+  only with OpenGL (glow), which has no software fallback on Windows or macOS, so it is Linux
+  only. That row stays ◐.
+- **⌘W** closes the dialog Esc would close, and the torrent and playlist windows (now in Esc's
+  list too); with none open, it is the close button.
+- **AppStream** metadata is validated with `appstreamcli` and installed by the `.deb`. A Flatpak
+  manifest waits for decisions about the runtime and the native host's reach outside the
+  sandbox.
+
+**Evidence.**
+- Statistics test: a kept record is deleted when turned off, nothing is written after, no site
+  is named, today's total still counts, and turning it back on writes again.
+- `appstreamcli validate` and `desktop-file-validate` pass.
+- The window starts with `--software` under Xvfb (see the PR).
+
+## 2026-12-21 — Extension 1.10: pause on a site, a magnet switch, Windows 7's browsers (0.28.0)
 
 **Context.** The extension rows of the 2026-12-14 comparison:
 - Mister pauses capturing on a site until the browser closes;
@@ -39,7 +71,7 @@ reload outside a browser start could leave a site paused.
 - A search of the extension for APIs and JavaScript newer than those found none
   (`withResolvers`, `fromAsync`, `URL.canParse`, regex `v` flags…).
 
-## 2026-12-22 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
+## 2026-12-21 — Videos: video only, subtitles only, MKV, file-name templates, a cookies file (0.27.0)
 
 **Context.** Mister 0.6.0's video choices from the 2026-12-14 comparison:
 - MKV, *Video only*, *Subtitles only*;

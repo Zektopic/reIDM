@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.0
+
+### Added
+
+* **Keep download statistics** switch (Options › Advanced). Off, the statistics are deleted and
+  none are kept; the data quota counts from when reIDM started.
+* **Drawing without the graphics card on Linux** (Options › General, or `reidm-gui --software`):
+  Mesa's software renderer, for drivers that draw the window wrong or not at all.
+* **⌘W on macOS** closes the dialog on top, or with none open the window, into the menu bar.
+* **AppStream metadata** for software centres and Flathub (`in.zektopic.reidm`), installed by the
+  `.deb`.
+
 ## 0.28.0
 
 ### Added
