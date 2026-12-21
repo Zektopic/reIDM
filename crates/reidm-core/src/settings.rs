@@ -324,6 +324,10 @@ pub struct Settings {
     /// quarantine), as the browser would have, so the system warns before running them.
     #[serde(default = "yes")]
     pub mark_downloads: bool,
+    /// Keep download statistics (`stats.json`): how much each day, from which sites. Off, none
+    /// is kept; the data quota counts from when reIDM started.
+    #[serde(default = "yes")]
+    pub keep_statistics: bool,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -521,6 +525,7 @@ impl Settings {
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
             mark_downloads: true,
+            keep_statistics: true,
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -719,6 +724,9 @@ impl Settings {
         if let Some(v) = patch.mark_downloads {
             self.mark_downloads = v;
         }
+        if let Some(v) = patch.keep_statistics {
+            self.keep_statistics = v;
+        }
         if let Some(v) = patch.torrent_leave_out {
             self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
         }
@@ -873,6 +881,8 @@ pub struct SettingsPatch {
     pub torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
     pub mark_downloads: Option<bool>,
+    #[serde(default)]
+    pub keep_statistics: Option<bool>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]

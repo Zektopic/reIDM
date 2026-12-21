@@ -357,11 +357,37 @@ impl App {
             self.about = false;
         } else if self.show_grabber {
             self.show_grabber = false;
+        } else if self.torrent.open {
+            self.torrent.open = false;
+        } else if self.playlist.open {
+            self.playlist.open = false;
         } else if !self.prefs.welcomed {
             self.prefs.welcomed = true;
             self.prefs.save();
         } else {
             self.clip_offers.pop_front();
+        }
+    }
+
+    /// Cmd+W on a Mac: the dialog in front closes; with none open, the window does — into the
+    /// menu bar when reIDM's icon is there, as the close button does.
+    #[cfg(target_os = "macos")]
+    fn close_command(&mut self, ctx: &egui::Context) {
+        let dialog = self.batch.open
+            || self.sched.open
+            || self.limiter.open
+            || self.options.open
+            || self.add.open
+            || self.props.is_some()
+            || self.show_integration
+            || self.about
+            || self.show_grabber
+            || self.torrent.open
+            || self.playlist.open;
+        if dialog {
+            self.escape();
+        } else if self.confirm.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -388,6 +414,11 @@ impl App {
         use egui::Key;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.escape();
+        }
+        // Cmd+W, as every Mac app has it, even while typing in a dialog.
+        #[cfg(target_os = "macos")]
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W)) {
+            self.close_command(ctx);
         }
         if ctx.egui_wants_keyboard_input() {
             return;

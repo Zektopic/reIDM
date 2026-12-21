@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: what software centres (GNOME Software, KDE Discover) and Flathub show. -->
+<component type="desktop-application">
+  <id>in.zektopic.reidm</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>reIDM</name>
+  <summary>Fast, resumable downloads that take over from your browser</summary>
+  <developer id="in.zektopic">
+    <name>Zektopic</name>
+  </developer>
+  <description>
+    <p>
+      reIDM downloads files over several connections at once, resumes them after a stop or a
+      restart, and takes over the browser's downloads through an extension of its own.
+    </p>
+    <ul>
+      <li>Segmented, resumable downloads with a speed limiter, queues and a scheduler</li>
+      <li>Videos and playlists through yt-dlp, in the quality and format you choose</li>
+      <li>Torrents and magnet links, with seeding and a watched folder</li>
+      <li>FTP, RSS feeds, galleries, debrid services and AI models from Hugging Face</li>
+      <li>A browser extension for Chromium-based browsers and Firefox</li>
+      <li>Remote control from a phone on the same network</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">reidm.desktop</launchable>
+  <icon type="stock">reidm</icon>
+  <url type="homepage">https://github.com/Zektopic/reIDM</url>
+  <url type="bugtracker">https://github.com/Zektopic/reIDM/issues</url>
+  <url type="vcs-browser">https://github.com/Zektopic/reIDM</url>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <keywords>
+    <keyword>download</keyword>
+    <keyword>download manager</keyword>
+    <keyword>resume</keyword>
+    <keyword>torrent</keyword>
+    <keyword>youtube</keyword>
+  </keywords>
+  <provides>
+    <binary>reidm</binary>
+    <binary>reidm-gui</binary>
+  </provides>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The download list</caption>
+      <image>https://raw.githubusercontent.com/Zektopic/reIDM/main/docs/images/main-window.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A download's properties</caption>
+      <image>https://raw.githubusercontent.com/Zektopic/reIDM/main/docs/images/properties.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The resource grabber</caption>
+      <image>https://raw.githubusercontent.com/Zektopic/reIDM/main/docs/images/resource-grabber.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.29.0" date="2026-12-22">
+      <description>
+        <p>Software drawing on Linux, a switch to keep no statistics, Cmd+W on macOS, and this metadata.</p>
+      </description>
+    </release>
+    <release version="0.24.0" date="2026-12-15"/>
+  </releases>
+</component>

@@ -127,6 +127,9 @@ pub(crate) struct Stats {
     pub(crate) data: Mutex<Data>,
     seen: Mutex<HashMap<u64, u64>>,
     dirty: Mutex<bool>,
+    /// Keep a record (the setting `keep_statistics`). Without one, nothing is written and no
+    /// site is named; each day's total is still counted in memory, since the data quota is.
+    keep: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn today() -> NaiveDate {
@@ -137,7 +140,27 @@ impl Stats {
     pub(crate) fn load(data_dir: &Path) -> Stats {
         let file = data_dir.join("stats.json");
         let data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Stats { file, data: Mutex::new(data), seen: Mutex::default(), dirty: Mutex::new(false) }
+        Stats { file, data: Mutex::new(data), seen: Mutex::default(), dirty: Mutex::new(false), keep: std::sync::atomic::AtomicBool::new(true) }
+    }
+
+    /// Keep a record, or stop: turned off, the record there is goes — the file, and the sites —
+    /// leaving only the totals the data quota needs, in memory.
+    pub(crate) fn set_keep(&self, keep: bool) {
+        use std::sync::atomic::Ordering;
+        if self.keep.swap(keep, Ordering::SeqCst) == keep || keep {
+            return;
+        }
+        self.data.lock().unwrap().hosts.clear();
+        *self.dirty.lock().unwrap() = false;
+        if let Err(e) = std::fs::remove_file(&self.file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("cannot delete the statistics: {e}");
+            }
+        }
+    }
+
+    fn keeping(&self) -> bool {
+        self.keep.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Running downloads' progress now, by id with their host: what arrived since the last look
@@ -150,7 +173,7 @@ impl Stats {
         for (id, bytes, host) in now {
             let before = seen.insert(*id, *bytes);
             if let Some(b) = before.filter(|b| bytes > b) {
-                data.add_bytes(date, host.as_deref(), bytes - b);
+                data.add_bytes(date, host.as_deref().filter(|_| self.keeping()), bytes - b);
                 added = true;
             }
         }
@@ -172,7 +195,7 @@ impl Stats {
     pub(crate) fn end(&self, id: u64, bytes: u64, host: Option<&str>) {
         let before = self.seen.lock().unwrap().remove(&id);
         if let Some(b) = before.filter(|b| bytes > *b) {
-            self.data.lock().unwrap().add_bytes(today(), host, bytes - b);
+            self.data.lock().unwrap().add_bytes(today(), host.filter(|_| self.keeping()), bytes - b);
             *self.dirty.lock().unwrap() = true;
         }
     }
@@ -191,7 +214,7 @@ impl Stats {
     /// Write `stats.json` when something changed.
     pub(crate) fn save(&self) {
         let mut dirty = self.dirty.lock().unwrap();
-        if !*dirty {
+        if !*dirty || !self.keeping() {
             return;
         }
         let bytes = serde_json::to_vec_pretty(&*self.data.lock().unwrap());
@@ -213,6 +236,33 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_no_record_kept_nothing_is_written_and_no_site_named_but_the_quota_still_counts() {
+        let dir = std::env::temp_dir().join(format!("reidm-stats-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::load(&dir);
+        s.begin(1, 0);
+        s.end(1, 1000, Some("example.com"));
+        s.save();
+        assert!(dir.join("stats.json").exists());
+        s.set_keep(false);
+        assert!(!dir.join("stats.json").exists(), "the record there was goes");
+        assert!(s.data.lock().unwrap().hosts.is_empty());
+        s.begin(2, 0);
+        s.end(2, 500, Some("example.org"));
+        s.finished(true);
+        s.save();
+        assert!(!dir.join("stats.json").exists(), "and none is written");
+        assert!(s.data.lock().unwrap().hosts.is_empty(), "no site is named");
+        assert_eq!(s.data.lock().unwrap().day(today()).bytes, 1500, "today's total, for the data quota");
+        s.set_keep(true);
+        s.finished(true);
+        s.save();
+        assert!(dir.join("stats.json").exists(), "kept again from now on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn bytes_add_up_by_day_month_and_site() {

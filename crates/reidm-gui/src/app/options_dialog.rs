@@ -294,6 +294,11 @@ impl App {
         section(ui, "Look");
         ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
         caption(ui, p, "Light text on a dark background.");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            ui.checkbox(&mut self.prefs.software_drawing, "Draw the window without the graphics card");
+            caption(ui, p, "For a graphics driver that draws reIDM wrong, or not at all. Slower to draw; from the next start. Once only: reidm-gui --software.");
+        }
         ui.checkbox(&mut self.prefs.speed_in_bits, "Show speeds in bits per second");
         caption(ui, p, "Mbit/s, as internet plans are sold (8 bits make a byte), instead of MB/s. Speed limits are still set in KB/s.");
 
