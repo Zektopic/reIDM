@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.30.0
+
+### Added
+
+* **Awesome Downloader 0.2's extension**: reIDM answers its new `getPreferences` and
+  `setPreferences` (where a website's own downloads go: reIDM, the browser, or ask), and keeps the
+  choice. Before, each browser download began with a failed call to reIDM.
+* `docs/reviews/2026-12/other-download-managers.md` compares reIDM again with Prism 1.4.2, Mister
+  0.6.1 and Awesome Downloader 0.2.2.
+
 ## 0.29.0
 
 ### Added
