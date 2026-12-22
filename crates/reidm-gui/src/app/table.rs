@@ -236,7 +236,12 @@ impl App {
                                                 icons::clock(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(text_x, rect.top() + 6.0), Vec2::splat(14.0)), p.text_dim);
                                                 text_x += 17.0;
                                             }
-                                            ui.painter().text(egui::Pos2::new(text_x, rect.top() + 6.0), egui::Align2::LEFT_TOP, it.file_name(), egui::FontId::proportional(13.0), p.text);
+                                            // Cut to the column with "…", and whole on hover: it ran into the next one.
+                                            let mut name = egui::text::LayoutJob::simple_singleline(it.file_name().to_string(), egui::FontId::proportional(13.0), p.text);
+                                            name.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - text_x - 4.0).max(0.0));
+                                            let name = ui.painter().layout_job(name);
+                                            let resp = if name.elided { resp.on_hover_text(it.file_name()) } else { resp };
+                                            ui.painter().galley(egui::Pos2::new(text_x, rect.top() + 6.0), name, p.text);
                                             let bar_x = rect.left() + 28.0;
                                             let bar = egui::Rect::from_min_size(egui::Pos2::new(bar_x, rect.bottom() - 8.0), Vec2::new((rect.right() - bar_x - 4.0).max(0.0), 4.0));
                                             if let Some(f) = it.fraction() {

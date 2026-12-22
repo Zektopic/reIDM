@@ -549,3 +549,13 @@ fn copy_takes_finished_files_and_else_the_addresses() {
     w.right_click(w.at("a.zip"));
     assert!(w.shows("Copy files"), "two finished ones");
 }
+
+#[test]
+fn a_long_file_name_ends_where_its_column_does() {
+    let name = format!("{}.zip", "a very long file name ".repeat(12));
+    let w = Window::new(vec![row(1, &name, "Paused", 400)]);
+    let size = w.texts.iter().find(|(t, _)| t == "Size").unwrap().1;
+    // What is drawn, not the text it was laid out from.
+    let (_, drawn) = w.texts.iter().find(|(t, _)| t.starts_with("a very long")).expect("the name is there");
+    assert!(drawn.right() <= size.left(), "the name reaches {} and the next column begins at {}", drawn.right(), size.left());
+}
