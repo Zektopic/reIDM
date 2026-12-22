@@ -77,8 +77,9 @@ helper with every Chromium-based browser it finds and with Firefox (a portable c
 nothing); both only write what changed.
 
 Stop it with Ctrl+C, by ending the process (`SIGTERM` is handled the same way), or with *Quit
-reIDM completely* in the window. Downloads that were running are listed as paused the next time;
-*Resume* (or `reidm resume`) continues each from where it stopped.
+reIDM completely* in the window. Downloads that were running or waiting carry on the next time the
+service starts, from where they stopped (Options › Advanced can turn that off; `reidm resume`
+then continues them).
 
 `REIDM_UI_PORT` moves the port and `REIDM_DATA_DIR` the data folder, to run a second, throw-away
 service beside the real one — for tests. The commands below follow the same variables; the browser

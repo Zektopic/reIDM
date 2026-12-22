@@ -34,6 +34,7 @@ const F = Buffer.alloc(MiB / 2);
 for (let i = 0; i < F.length; i++) F[i] = (i * 31 + 7) & 0xff;
 const SLOW = Buffer.alloc(3 * MiB);
 for (let i = 0; i < SLOW.length; i++) SLOW[i] = (i * 17 + 3) & 0xff;
+const LONG = Buffer.concat([SLOW, SLOW, SLOW, SLOW]);
 const GOOD = crypto.createHash('sha256').update(F).digest('hex');
 
 function serve(buf, req, res, pace) {
@@ -61,6 +62,7 @@ const site = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/f.bin') return serve(F, req, res, false);
   if (u.pathname === '/slow.bin') return serve(SLOW, req, res, true);
+  if (u.pathname === '/long.bin') return serve(LONG, req, res, true);
   res.writeHead(404); res.end();
 });
 
@@ -89,9 +91,13 @@ const env = {
   PATH: `${path.join(run, 'bin')}${path.delimiter}${process.env.PATH}`,
   RUST_LOG: 'reidm=warn,reidm_core=warn',
 };
-const svc = spawn(BIN, ['daemon', '--dir', dl], { env, stdio: ['ignore', 'ignore', 'pipe'] });
 let svcErr = '';
-svc.stderr.on('data', (d) => (svcErr += d));
+function startService() {
+  const p = spawn(BIN, ['daemon', '--dir', dl], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  p.stderr.on('data', (d) => (svcErr += d));
+  return p;
+}
+let svc = startService();
 let token = null;
 const failures = [];
 const check = (what, ok, why = '') => { console.log(ok ? 'PASS' : 'FAIL', what, ok ? '' : why); if (!ok) failures.push(`${what}: ${why}`); };
@@ -237,7 +243,25 @@ try {
     check('and only once', (await enter()).status === 401);
   }
 
+  // 10. Killed, as by a power cut, and started again: the download goes on by itself, from where
+  // it was, and the paused one stays paused.
+  const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
+  const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
+  await api('POST', `/api/downloads/${held}/pause`);
+  await until('progress in the saved list', () => JSON.parse(fs.readFileSync(path.join(data, 'downloads.json'), 'utf8')).items[cut]?.downloaded > 0);
+  svc.kill('SIGKILL');
+  await until('it has gone', () => svc.exitCode !== null || svc.signalCode !== null);
+  svc = startService();
+  await until('the service again', async () => { try { return (await fetch(`http://127.0.0.1:${UI}/ext/ping`)).ok; } catch { return false; } });
+  token = fs.readFileSync(path.join(data, 'api-token'), 'utf8').trim();
+  const kept = (await item(cut)).downloaded;
+  const icut = await done(cut);
+  check('a download goes on after a crash, by itself', icut.status.state === 'Done' && kept > 0 && fs.readFileSync(icut.path).equals(LONG), `${icut.status.state}, ${kept} kept`);
+  check('a paused one stays paused', (await item(held)).status.state === 'Paused');
+
   await api('POST', '/api/shutdown');
+  await until('the service ends', () => svc.exitCode !== null);
+  check('a proper end is not counted as a crash', !fs.existsSync(path.join(data, 'starts')));
 } catch (e) {
   failures.push(String(e));
   console.error('ERROR', e);

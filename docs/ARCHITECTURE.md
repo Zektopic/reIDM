@@ -300,6 +300,7 @@ inhibitor and the actions are traits, faked in the tests.
 | `gui.json`, `window.ron` | the window's preferences; its size, place and columns |
 | `stats.json`, `feeds.json` | the statistics; what each feed has seen and taken (mode 0600) |
 | `hosts.json` | each server's connection limit, as learnt |
+| `starts` | at service start, the starts in a row that ended in a crash; removed after 5 minutes, or at shutdown |
 | `other-extensions.json` | choices made in other managers' extensions |
 | `reidm.log`, `reidm.log.1` | the service's log (mode 0600), 5 MB each at most |
 | `daemon.lock` | held while the service runs, so that a second one for this folder exits |
@@ -336,7 +337,11 @@ its type's (`category.rs`: Compressed, Documents, Images, Music, Programs, Video
 download folder), chosen from the likely name when added and again from the server's name after
 the probe. A part file already beside its final file (from before 0.6) is used where it is.
 
-On start, downloads that were running are marked paused. Progress reaches the list only through a
+Opening a list marks what was running or queued as paused; the service then queues it again
+(`carry_on.rs`, setting `continue_at_start`), except in a queue whose hours it is not, and starts it
+after the first look at the connection and the data quota. A start that lasted under 5 minutes and
+ended without a shutdown counts as a crash; after three in a row nothing is queued, and a warning
+says why. Progress reaches the list only through a
 checkpoint (every 3 seconds, and when a run ends), which reads the ranges, flushes the part file to
 the disk, and only then records them: every byte the list counts was written before that flush.
 So a crash, a power cut or a full disk can cost the last few seconds, never a hole in the file.

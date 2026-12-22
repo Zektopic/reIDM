@@ -107,8 +107,10 @@ completely**.
 
 ### What happens when the computer restarts?
 
-Unfinished downloads are listed as paused: press **Resume**, or **Downloads › Resume all**. They carry on
-from where they were; at most the last few seconds are fetched again.
+Downloads carry on by themselves from where they were, a few seconds after you sign in; at most the last
+few seconds are fetched again. What you paused stays paused, and a queue with its own hours keeps to them.
+*Carry on with downloads when reIDM starts*, in Options › Advanced, turns this off; they are then listed as
+paused, for **Downloads › Resume all**.
 
 ### What do I lose when I remove a download?
 

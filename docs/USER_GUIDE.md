@@ -226,10 +226,16 @@ teaches nothing. `reidm hosts` lists what it has learnt.
 - Pause/Resume, Open folder, Refresh address…, and Restart.
 
 **Pausing and resuming.** *Pause* stops a download; *Resume* continues from where it stopped, even
-after a restart of the computer. (Downloads that were running then are listed as paused: *Downloads ›
-Resume all* starts them.) reIDM remembers each part's progress every few seconds, and if the
+after a restart of the computer. reIDM remembers each part's progress every few seconds, and if the
 partial file on disk turns out to be shorter than its records — power loss, the file deleted — it
 starts that download over rather than leave a hole.
+
+**After a restart.** What was running or waiting when the computer or reIDM was shut down, or crashed,
+carries on by itself when reIDM starts again (at sign-in, if it starts then). What you paused stays
+paused, and a queue with hours of its own carries on only within them. If reIDM itself ends
+unexpectedly three times in a row soon after starting, it leaves the downloads paused and says so in the
+window, since one of them may be the cause. Options › Advanced › *Carry on with downloads when reIDM
+starts* turns all this off; they are then listed as paused.
 
 **When the file changed on the server.** When reIDM resumes, it tells the server which version of
 the file it had (`If-Range`) and checks the total size. If the server now has a different file,
@@ -733,6 +739,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
@@ -796,6 +803,7 @@ In the data folder:
 | `gui.json`, `window.ron` | the window's own preferences; its size, place and columns |
 | `reidm.log`, `reidm.log.1` | the service's log, at most about 10 MB |
 | `stats.json`, `feeds.json`, `hosts.json` | the statistics; what each RSS feed has seen; how many connections each server allows |
+| `starts` | there for the first minutes of each start, to notice when reIDM keeps crashing |
 | `other-extensions.json` | choices made in other managers' extensions |
 | `get/` | what `reidm get` needs to carry on where it stopped |
 | `api-token` | the key the window uses to talk to the service (readable only by you) |

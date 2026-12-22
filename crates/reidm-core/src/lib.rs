@@ -5,6 +5,7 @@
 //! connection is still working on — dynamic segmentation — so one slow connection does
 //! not decide how long the whole file takes.
 
+mod carry_on;
 pub mod category;
 pub mod checksum;
 pub mod debrid;
@@ -627,6 +628,8 @@ struct Inner {
     /// Held from reading the settings to having written them, so that of two changes at once the
     /// later one is the one saved, and neither writes into the other's file.
     saving_settings: Mutex<()>,
+    /// What was running or waiting its turn when reIDM last stopped; see [`Manager::carry_on`].
+    interrupted: Mutex<Vec<u64>>,
     /// Archives being extracted now.
     extracting: std::sync::atomic::AtomicUsize,
     /// Built from the settings (proxy, time limits), and built again when they change. A
@@ -1114,15 +1117,20 @@ impl Manager {
         let db_path = data_dir.join("downloads.json");
         let mut db: Db = store::load(&db_path, "download list", &mut warnings)?.unwrap_or_else(Db::fresh);
         db.next_id = db.next_id.max(db.items.keys().next_back().map_or(1, |k| k + 1));
+        let mut interrupted = Vec::new();
         for it in db.items.values_mut() {
-            // anything that was running when we last exited is now paused
             // An extraction under way when reIDM stopped ended with it; left as it was, it would
             // say "extracting" for ever and refuse to be tried again.
             if matches!(it.extracted, Some(extract::Extraction::Running)) {
                 it.extracted = Some(extract::Extraction::Failed { error: "reIDM was closed while extracting it; extract it again".into() });
             }
+            // Anything that was running when we last exited is now paused, and what it was busy
+            // with is over. The service starts it again; whoever else opens a list (`reidm get`)
+            // starts only what it was asked for.
             if it.status == Status::Running || it.status == Status::Queued {
                 it.status = Status::Paused;
+                it.note = None;
+                interrupted.push(it.id);
             }
             // and nothing is transferring
             for s in &mut it.segments {
@@ -1165,6 +1173,7 @@ impl Manager {
             settings_path,
             settings: Mutex::new(settings),
             saving_settings: Mutex::default(),
+            interrupted: Mutex::new(interrupted),
             extracting: Default::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
@@ -1195,6 +1204,7 @@ impl Manager {
     /// shutting down: changes are otherwise written within a couple of seconds. False when the
     /// write did not succeed in time.
     pub fn flush(&self) -> bool {
+        self.stopped_well();
         let n = self.0.db.request_save(true);
         self.0.db.wait(n, Duration::from_secs(10))
     }
@@ -2381,6 +2391,11 @@ impl Manager {
                 let why = if metered == Some(true) { Some("the connection is metered".to_string()) } else { me.quota_reason() };
                 if why != me.hold() {
                     me.set_hold(why);
+                }
+                // What reIDM carries on with after a restart: only now is it known whether
+                // downloads may run at all on this connection.
+                if ticks == 1 {
+                    me.pump();
                 }
             }
         });

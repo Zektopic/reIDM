@@ -346,6 +346,9 @@ pub struct Settings {
     /// Give up on a server that doesn't answer within this long.
     #[serde(default = "default_connect_timeout")]
     pub connect_timeout_secs: u64,
+    /// Carry on at the start with what was running or waiting when reIDM last stopped.
+    #[serde(default = "yes")]
+    pub continue_at_start: bool,
     #[serde(default)]
     pub proxy: Proxy,
     /// Keep the computer from sleeping while a download transfers.
@@ -532,6 +535,7 @@ impl Settings {
             retry_wait_secs: default_retry_wait(),
             idle_timeout_secs: default_idle_timeout(),
             connect_timeout_secs: default_connect_timeout(),
+            continue_at_start: true,
             proxy: Proxy::default(),
             keep_awake: true,
             keep_awake_seeding: false,
@@ -742,6 +746,9 @@ impl Settings {
         if let Some(v) = patch.connect_timeout_secs {
             self.connect_timeout_secs = v;
         }
+        if let Some(v) = patch.continue_at_start {
+            self.continue_at_start = v;
+        }
         if let Some(mut p) = patch.proxy {
             p.password = match p.password {
                 None => self.proxy.password.take(),
@@ -897,6 +904,8 @@ pub struct SettingsPatch {
     pub idle_timeout_secs: Option<u64>,
     #[serde(default)]
     pub connect_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub continue_at_start: Option<bool>,
     /// The whole proxy; its `password` left out keeps the one there is.
     #[serde(default)]
     pub proxy: Option<Proxy>,

@@ -509,6 +509,7 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
 | `browser_cookies` | which sites the browser's sign-in cookies are used for (from 0.21): `{ "mode": "all" \| "only" \| "except" \| "none", "sites": ["example.com"] }` (a site covers its subdomains). Others' downloads arrive without the browser's cookies |

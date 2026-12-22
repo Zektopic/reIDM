@@ -206,6 +206,7 @@ pub struct OptionsForm {
     pub idle_timeout: Option<u32>,
     pub connect_timeout: Option<u32>,
     pub min_free_mib: Option<u64>,
+    pub continue_at_start: Option<bool>,
     pub keep_awake: Option<bool>,
     pub keep_awake_seeding: Option<bool>,
     pub other_extensions: Option<bool>,
@@ -271,6 +272,7 @@ impl OptionsForm {
             idle_timeout: s.idle_timeout_secs,
             connect_timeout: s.connect_timeout_secs,
             min_free_mib: s.min_free_space_mib,
+            continue_at_start: s.continue_at_start,
             keep_awake: s.keep_awake,
             keep_awake_seeding: s.keep_awake_seeding,
             other_extensions: s.other_extensions,
@@ -376,6 +378,7 @@ impl OptionsForm {
         put("idle_timeout_secs", opt(n(self.idle_timeout), n(base.idle_timeout)), self.idle_timeout.into());
         put("connect_timeout_secs", opt(n(self.connect_timeout), n(base.connect_timeout)), self.connect_timeout.into());
         put("min_free_space_mib", opt(self.min_free_mib, base.min_free_mib), self.min_free_mib.into());
+        put("continue_at_start", self.continue_at_start.is_some() && self.continue_at_start != base.continue_at_start, self.continue_at_start.into());
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
         put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
@@ -581,6 +584,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Num { min: 0, max: 1_048_576, default: 200 },
         get: |f| f.min_free_mib.map(AdvValue::Num),
         set: |f, v| f.min_free_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "continue_at_start",
+        label: "Carry on with downloads when reIDM starts",
+        unit: "",
+        hint: "What was running or waiting when the computer or reIDM was shut down goes on by itself. What you paused stays paused, and a queue keeps to its schedule.",
+        kind: Kind::Flag { default: true },
+        get: |f| f.continue_at_start.map(AdvValue::Flag),
+        set: |f, v| f.continue_at_start = Some(flag(v)),
         applies: always,
     },
     Advanced {
@@ -871,7 +884,7 @@ pub(crate) mod tests {
             "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true,
             "performance": "balanced", "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3,
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
-            "min_free_space_mib": 200, "other_extensions": true,
+            "min_free_space_mib": 200, "continue_at_start": true, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,

@@ -85,8 +85,8 @@ doesn't: [Troubleshooting](docs/TROUBLESHOOTING.md#browser-integration).
   **Tasks › Add YouTube playlist…**, for a single video too; *Add URL* would save the web page.
 - **A torrent:** click a magnet link, or drop a `.torrent` file on the window.
 
-Closing the window doesn't stop downloads. After the computer restarts, unfinished ones wait in the list
-for **Resume**.
+Closing the window doesn't stop downloads, and after the computer restarts they go on by themselves when
+you sign in. What you paused stays paused.
 
 ## If you know Internet Download Manager
 

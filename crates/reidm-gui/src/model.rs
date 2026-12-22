@@ -452,6 +452,8 @@ pub struct Settings {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    #[serde(default)]
+    pub continue_at_start: Option<bool>,
     /// Take downloads from other download managers' browser extensions; `None` from a service
     /// that can't.
     #[serde(default)]

@@ -107,6 +107,12 @@ impl Schedule {
         }
         last.map(|(_, a)| a)
     }
+
+    /// Whether its downloads may run at `now`: there is no schedule in force, or the last thing it
+    /// asked for was a start. One that only stops never says so; it is left to the user.
+    pub fn open_at(&self, now: NaiveDateTime) -> bool {
+        !self.enabled || self.due(now - chrono::Duration::days(8), now) == Some(Action::Start)
+    }
 }
 
 #[cfg(test)]

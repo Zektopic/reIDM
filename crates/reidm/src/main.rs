@@ -1084,6 +1084,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     })?;
 
     let mgr = Manager::open(&data, dir.unwrap_or_else(default_download_dir), connections)?;
+    mgr.carry_on();
     mgr.spawn_scheduler();
     // Finished torrents go on sharing where they left off.
     {
@@ -1147,7 +1148,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     }
     tracing::info!("shutting down");
     // Stop serving and take the token file away; downloads carry on from their last checkpoint
-    // at the next start.
+    // at the next start (see `Manager::carry_on`).
     let _ = stop.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
     // The list is written a moment after each change; make sure the last ones are on disk.
