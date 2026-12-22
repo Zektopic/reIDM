@@ -65,6 +65,10 @@ to make sure it can download it with your cookies:
   page — or reIDM can't reach it, the click is handed back and the browser does exactly what it
   would have done.
 
+reIDM tells the file's server where the link was as a browser would: the page's address for a file
+on the same site, only the page's site for any other, never what follows `#`, and nothing when the
+link says `rel="noreferrer"`.
+
 Only plain left clicks are taken. Ctrl/Shift/Cmd-clicks (new tab or window), clicks the page
 handles itself (single-page apps, script-built links), and **Alt+click** go to the browser.
 

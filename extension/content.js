@@ -196,7 +196,8 @@
       if (!listed(href) && !listed(name)) return;
 
       ev.preventDefault();
-      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null }, a);
+      const noreferrer = a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
+      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer }, a);
     },
     false,
   );

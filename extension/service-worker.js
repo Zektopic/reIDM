@@ -280,9 +280,9 @@ function refreshFields(choice, armed) {
   return choice.refresh === 'yes' ? { refresh_id: armed.id } : { no_refresh: true };
 }
 
-async function sendBatch(items, referer, later, storeId) {
+async function sendBatch(items, from, later, storeId) {
   const withCookies = await Promise.all(
-    items.map(async (it) => ({ ...it, referer: it.referer || referer, cookie: await cookieHeader(it.url, storeId, it.referer || referer) })),
+    items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), cookie: await cookieHeader(it.url, storeId, from) })),
   );
   const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
@@ -367,6 +367,23 @@ async function cookieHeader(url, storeId, from) {
     console.debug('reIDM: could not read cookies', e);
     return undefined;
   }
+}
+
+/** The Referer a browser would send for `to` from the page `from`: the page's address for its own
+ *  site's files, only the site for anybody else's, nothing from https to http — and never the
+ *  part after `#`, where some sites keep keys and sign-in tokens. */
+function refererFor(from, to) {
+  let page;
+  let file;
+  try {
+    page = new URL(from);
+    file = new URL(to);
+  } catch {
+    return undefined;
+  }
+  if (!isHttp(page.href) || (page.protocol === 'https:' && file.protocol === 'http:')) return undefined;
+  if (page.origin !== file.origin) return `${page.origin}/`;
+  return page.origin + page.pathname + page.search;
 }
 
 /** Where an action from the popup, the grabber or a menu came from: the tab, whether it is
@@ -1078,10 +1095,10 @@ async function captureLink(msg, sender) {
   let filename = msg.filename || nameFromUrl(url) || undefined;
   // The frame the click came from, not the top-level page: a Referer-checking host wants
   // the page hosting the link, and in an iframe that is `sender.url`.
-  const referer = sender.url || (sender.tab && sender.tab.url) || undefined;
+  const from = sender.url || (sender.tab && sender.tab.url) || undefined;
   const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: referer, filename, incognito, store, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
+  const choice = await maybeAsk({ url, from, filename, incognito, store, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
   // Cancelled: the click is used up and nothing downloads. `ok` so the page doesn't hand the
   // click back to the browser.
   if (choice.action === 'cancel') {
@@ -1093,8 +1110,8 @@ async function captureLink(msg, sender) {
   const r = await deliver(choice, async () => send({
     url,
     filename,
-    referer,
-    cookie: await cookieHeader(url, store, referer),
+    referer: msg.noreferrer ? undefined : refererFor(from, url),
+    cookie: await cookieHeader(url, store, from),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
@@ -1117,7 +1134,8 @@ async function captureMagnet(msg, sender) {
   if (!settings.capture) return { ok: false, error: 'capture is off' };
   if (!settings.captureMagnets) return { ok: false, error: 'magnet links are left to another program' };
   await pausedReady;
-  if (sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
+  const page = sender.url || (sender.tab && sender.tab.url);
+  if (sitePaused(page)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let dn = null;
@@ -1134,7 +1152,7 @@ async function captureMagnet(msg, sender) {
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   // The name is the torrent's own; an edited one is not sent, as reIDM names it from the torrent.
-  const r = await deliver(choice, () => send({ url: msg.url, referer: sender.url || (sender.tab && sender.tab.url) || undefined, later: choice.action === 'later' }));
+  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), later: choice.action === 'later' }));
   if (r.ok) {
     recordCapture({ url: msg.url, filename: name, outcome: r.outcome, id: r.id });
     flashBadge('✓', '#2ea053', 2500);
@@ -1162,7 +1180,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
   const name = choice.filename || proposed;
   const r = await deliver(choice, async () => send({
     url,
-    referer: from,
+    referer: refererFor(from, url),
     filename: name,
     cookie: await cookieHeader(url, ctx.storeId, from),
     user_agent: navigator.userAgent,
@@ -1707,7 +1725,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     url: page,
     filename: name,
     later: choice.action === 'later',
-    referer: ctx.url || page,
+    referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
     cookie: await cookieHeader(page, ctx.storeId, ctx.url),
     user_agent: navigator.userAgent,
@@ -1759,7 +1777,7 @@ async function downloadFormat(msg, sender) {
   const r = await deliver(choice, async () => send({
     url,
     filename: name,
-    referer: frameUrl || undefined,
+    referer: refererFor(frameUrl, url),
     cookie: await cookieHeader(url, ctx.storeId, frameUrl),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',

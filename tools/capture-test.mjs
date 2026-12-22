@@ -50,6 +50,7 @@
 //      a page can't use the extension to make requests with the user's SameSite=Strict cookies, nor
 //      hang it with a made-up manifest;
 //      nothing from an incognito page is asked for with the normal profile's cookies;
+//      other sites get no more of the page's address than the browser would tell them;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -155,6 +156,7 @@ const FILES = {
   '/files/after.zip': body(50 << 10, 31),
   '/dl/once': body(52 << 10, 32),
   '/files/cross.zip': body(56 << 10, 34),
+  '/files/named.zip': body(58 << 10, 35),
 };
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
@@ -194,6 +196,8 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="once" href="/dl/once">once (a one-time link)</a>
 <a id="lost" href="/slow/lost">lost (cannot be resumed)</a>
 <a id="cross" href="${OTHER}/files/cross.zip" download="cross.zip">cross.zip (on another site)</a>
+<a id="named" href="${OTHER}/files/named.zip">named.zip (on another site)</a>
+<a id="silent" rel="noreferrer" href="/files/named.zip?here">named.zip (here, noreferrer)</a>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -1269,6 +1273,7 @@ async function safetyChecks() {
   await wrongFileChecks();
   await giveBackChecks();
   await crossSiteChecks();
+  await refererChecks();
   await incognitoChecks();
   await hostileManifestChecks();
 }
@@ -1341,6 +1346,23 @@ async function crossSiteChecks() {
   await deleteItem(got);
   await noDialog();
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+}
+
+/** M4: the Referer is what the browser would have sent. */
+async function refererChecks() {
+  await openPage(`${onRoot()}/safety?id=7#key=SECRET`);
+  for (const [sel, p, want, what] of [
+    ['#named', '/files/named.zip', `${onRoot()}/`, 'another site gets the page’s site only'],
+    ['#silent', '/files/named.zip?here', undefined, 'rel="noreferrer" is obeyed'],
+  ]) {
+    const from = log.length;
+    await click(sel);
+    const got = await waitFor(`${p} in reIDM`, async () => (await reidmItems()).find((i) => i.request.url.endsWith(p)));
+    const sent = notThePage(from, '/files/named.zip').map((l) => l.referer);
+    check(`Referer: ${what}`, !!got && (got.request.referer || undefined) === want && sent.length > 0 && sent.every((r) => r === (want || '')), JSON.stringify({ listed: got && got.request.referer, sent }));
+    await deleteItem(got);
+  }
+  await openPage(`${onRoot()}/safety`);
 }
 
 /** M2: an incognito page's addresses are not asked for by the normal profile. The browser can't
