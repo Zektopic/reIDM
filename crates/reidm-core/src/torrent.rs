@@ -571,7 +571,7 @@ impl Manager {
         let asked = Instant::now();
         let describe = tokio::time::timeout(METADATA_WAIT, s.add_torrent(add, Some(AddTorrentOptions { list_only: true, initial_peers: (!peers.is_empty()).then(|| peers.clone()), ..Default::default() })));
         let Some(described) = unless_stopped(&live.cancel, describe).await else { return Ok(None) };
-        let described = described.map_err(|_| anyhow!("no peer described this torrent within {} minutes: nobody may be sharing it, or torrent traffic is blocked (a firewall or VPN). Resume to keep looking; DHT is in Options › Torrents", METADATA_WAIT.as_secs() / 60))??;
+        let described = described.map_err(|_| anyhow!("no peer described this torrent within {} minutes: nobody may be sharing it, or torrent traffic is blocked (a firewall or VPN). Resume to keep looking; DHT is in Options › Advanced", METADATA_WAIT.as_secs() / 60))??;
         if asked.elapsed() > Duration::from_secs(60) {
             tracing::info!("download {id}: a peer described the torrent after {}s", asked.elapsed().as_secs());
         }

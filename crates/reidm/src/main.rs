@@ -859,7 +859,7 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
                 queues.len() - 1
             } else {
                 match queue_number(Some(name)).await? {
-                    Some(1) => bail!("Download Later is always there: its schedule is in Options › Scheduler"),
+                    Some(1) => bail!("Download Later is always there: its schedule is in the window's Queues and schedules…"),
                     Some(q) => queues.iter().position(|d| d.id == q).ok_or_else(|| anyhow::anyhow!("there is no queue {name:?}"))?,
                     None => bail!("there is no queue {name:?}"),
                 }
