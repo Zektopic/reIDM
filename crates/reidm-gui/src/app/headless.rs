@@ -6,6 +6,7 @@
 //! would freeze the window fails its test.
 
 use super::*;
+use crate::prefs::Col;
 use crate::view::tests::{row, snap};
 use std::sync::Arc;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
@@ -16,6 +17,7 @@ struct Window {
     list: std::sync::mpsc::Sender<Snapshot>,
     time: f64,
     rev: u64,
+    size: Vec2,
     /// What the last frame drew, and what it asked of the window.
     texts: Vec<(String, egui::Rect)>,
     commands: Vec<egui::ViewportCommand>,
@@ -33,7 +35,7 @@ impl Window {
         (prefs.welcomed, prefs.close_explained, prefs.clipboard) = (true, true, false);
         let mut app = App::with(&ctx, prefs, Poller::of(rx));
         app.checked_on_start = true; // or it asks GitHub for a new version
-        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, texts: Vec::new(), commands: Vec::new() };
+        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size: Vec2::new(1280.0, 800.0), texts: Vec::new(), commands: Vec::new() };
         w.show(items);
         w
     }
@@ -52,7 +54,7 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             focused: true,
@@ -273,4 +275,52 @@ fn the_title_says_what_is_downloading_and_nothing_is_asked_for_twice() {
     assert!(w.commands.is_empty(), "an unchanged frame asks nothing of the window: {:?}", w.commands);
     w.show(vec![row(1, "a.zip", "Done", 1000)]);
     assert_eq!(w.app.title, "reIDM");
+}
+
+#[test]
+fn no_column_title_runs_into_the_next_one_in_any_language() {
+    for (code, _) in crate::i18n::LANGUAGES {
+        crate::i18n::set(code);
+        let mut w = Window::new(four());
+        for cols in [Col::USUAL.to_vec(), Col::ALL.to_vec()] {
+            w.app.prefs.columns = cols.clone();
+            w.settle();
+            let titles: Vec<egui::Rect> = cols.iter().map(|c| w.texts.iter().filter(|(t, r)| t == c.title() && r.top() > 80.0).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{code}: {c:?} isn't there"))).collect();
+            for (i, pair) in titles.windows(2).enumerate() {
+                assert!(pair[0].right() + 8.0 <= pair[1].left(), "{code}: {:?} runs into {:?}: {pair:?}", cols[i].title(), cols[i + 1].title());
+            }
+        }
+    }
+    crate::i18n::set("en");
+}
+
+#[test]
+fn a_right_click_on_the_header_chooses_the_columns() {
+    let mut w = Window::new(four());
+    w.right_click(w.at("Size"));
+    assert!(w.shows("Completed") && w.shows("Columns…"));
+    w.click(w.at("Completed"));
+    assert_eq!(w.app.prefs.columns().last(), Some(&Col::Finished));
+    assert!(!w.shows("Columns…") && w.shows("Completed"), "the menu is gone, the column there");
+    assert!(w.at("Completed").x < w.size.x, "a column just chosen is in view: {:?}", w.at("Completed"));
+    w.click(w.at("Completed"));
+    assert_eq!(w.app.sort, SortKey::Finished);
+    w.right_click(w.at("Status"));
+    w.click(w.at("Columns…"));
+    assert!(w.app.show_columns);
+}
+
+#[test]
+fn columns_that_do_not_fit_are_reached_sideways() {
+    let mut w = Window::new(four());
+    w.size.x = 720.0;
+    w.app.prefs.columns = Col::ALL.to_vec();
+    w.settle();
+    assert!(w.at("Average speed").x > 720.0);
+    let over = w.at("a.zip");
+    for _ in 0..40 {
+        w.frame(vec![Event::PointerMoved(over), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-100.0, 0.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
+    }
+    w.settle();
+    assert!(w.at("Average speed").x < 720.0, "{:?}", w.at("Average speed"));
 }

@@ -126,6 +126,7 @@ pub struct Item {
     name: String,
     name_lower: String,
     url_lower: String,
+    folder: String,
     category: Category,
 }
 
@@ -193,6 +194,10 @@ impl From<RowWire> for Item {
             id: w.id,
             name_lower: name.to_lowercase(),
             url_lower: w.url.to_lowercase(),
+            folder: match w.torrent.as_ref().and_then(|t| t.folder.as_deref()).or(w.path.parent()) {
+                Some(f) => f.display().to_string(),
+                None => String::new(),
+            },
             category: Category::of(&ext),
             name,
             request: Request { url: w.url, referer: w.referer, media: w.media },
@@ -225,11 +230,17 @@ impl Item {
     /// How long a finished download took and how fast it went on average, while it was
     /// downloading (paused and queued time left out): "2 min 10 s · 4.1 MB/s".
     pub fn time_taken(&self) -> Option<String> {
-        if self.status != Status::Done || self.active_secs == 0 {
-            return None;
-        }
-        let bytes = self.size.unwrap_or(self.downloaded);
-        Some(format!("{} · {} on average", duration_human(self.active_secs), rate_human(bytes as f64 / self.active_secs as f64)))
+        Some(format!("{} · {} on average", duration_human(self.taken_secs()?), rate_human(self.average_rate()?)))
+    }
+
+    /// Seconds a finished download took, when the service counted them.
+    pub fn taken_secs(&self) -> Option<u64> {
+        Some(self.active_secs).filter(|s| self.status == Status::Done && *s > 0)
+    }
+
+    /// A finished download's bytes per second over the time it took.
+    pub fn average_rate(&self) -> Option<f64> {
+        Some(self.size.unwrap_or(self.downloaded) as f64 / self.taken_secs()? as f64)
     }
 
     /// Uploaded divided by size: how much of its own size a torrent has shared.
@@ -255,6 +266,11 @@ impl Item {
 
     pub fn url_lower(&self) -> &str {
         &self.url_lower
+    }
+
+    /// The folder its file is in; for a torrent, the one its files are in.
+    pub fn folder(&self) -> &str {
+        &self.folder
     }
 
     /// The status column's words and its tooltip: what a download is doing, said plainly where
@@ -713,6 +729,29 @@ pub fn since_human(ts: u64, now: u64) -> String {
     }
 }
 
+/// A date for a column of the list: the time for today and yesterday, else the date alone.
+pub fn date_short(ts: u64, now: u64) -> String {
+    let (Some(at), Some(now)) = (local(ts), local(now)) else { return String::new() };
+    let time = at.format("%H:%M").to_string();
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => crate::i18n::trf("Today {time}", &[("time", &time)]),
+        1 => crate::i18n::trf("Yesterday {time}", &[("time", &time)]),
+        // The one way to write a date that means the same in every country.
+        _ => at.format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// The date and the time, for a tooltip.
+pub fn date_full(ts: u64) -> String {
+    local(ts).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+}
+
+/// A unix timestamp on this computer's clock; 0 is how the service says it doesn't know.
+fn local(ts: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(i64::try_from(ts).ok().filter(|t| *t > 0)?, 0).single()
+}
+
 /// Seconds since the unix epoch.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -760,6 +799,19 @@ mod tests {
         assert_eq!(row(serde_json::json!({})).time_taken(), None, "an older service doesn't count the time");
         assert_eq!(row(serde_json::json!({ "active_secs": 5, "status": { "state": "Running" } })).time_taken(), None, "only once finished");
         assert_eq!((duration_human(45), duration_human(3_900), duration_human(183_600)), ("45 s".into(), "1 h 05 min".into(), "2 d 3 h".into()));
+    }
+
+    #[test]
+    fn dates_are_short_for_today_and_the_same_everywhere_before() {
+        use chrono::TimeZone;
+        let at = |d, h, m| chrono::Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap().timestamp() as u64;
+        let now = at(22, 0, 30);
+        assert_eq!(date_short(at(22, 0, 5), now), "Today 00:05");
+        assert_eq!(date_short(at(21, 23, 59), now), "Yesterday 23:59", "by the calendar, not by 24 hours");
+        assert_eq!(date_short(at(20, 23, 59), now), "2026-12-20");
+        assert_eq!(date_short(at(23, 9, 0), now), "2026-12-23", "a clock that was set back");
+        assert_eq!((date_short(0, now), date_full(0)), (String::new(), String::new()), "never finished");
+        assert_eq!(date_full(at(20, 23, 59)), "2026-12-20 23:59:00");
     }
 
     #[test]

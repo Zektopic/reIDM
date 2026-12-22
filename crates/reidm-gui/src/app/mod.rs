@@ -40,7 +40,7 @@ mod widgets;
 
 use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
-use crate::model::{eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
+use crate::model::{date_full, date_short, duration_human, eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
 use crate::prefs::{Prefs, Sound, ThemeChoice};
 use crate::theme::{self, Palette};

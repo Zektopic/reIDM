@@ -10,7 +10,7 @@ impl App {
         let ctx = &ctx;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(p.panel_alt).inner_margin(egui::Margin::ZERO))
-            .show(ui, |ui| {
+            .show(ui, |ui| sideways(ui, |ui| {
                 // Shared, not copied: the snapshot's rows and the view's order.
                 let snap = self.snap.clone();
                 let rows = std::mem::take(&mut self.vm.rows);
@@ -22,6 +22,8 @@ impl App {
                 let mut ctx_cmd: Option<CtxCmd> = None;
                 let mut sort_click: Option<SortKey> = None;
                 let mut toggle_all = false;
+                let mut toggle_column: Option<Col> = None;
+                let mut choose_columns = false;
                 let now = now_secs();
 
                 if rows.is_empty() {
@@ -64,6 +66,13 @@ impl App {
                 // The place in the queue, when asked for and the service keeps one.
                 let show_place = self.prefs.queue_column && self.vm.counts.ordered;
                 let cols = self.prefs.columns();
+                // A column is never narrower than its title: in Russian or Indonesian some are
+                // half as long again as in English, and ran into the next one.
+                let title = egui::FontId::proportional(12.0);
+                let titles: Vec<f32> = cols.iter().map(|c| ui.painter().layout_no_wrap(c.title().to_string(), title.clone(), p.text).size().x + TITLE_ROOM).collect();
+                let fixed = if show_place { 70.0 } else { 30.0 };
+                let gaps = (ui.visuals().table.cell_margin.sum().x + 1.0) * (cols.len() + 2) as f32;
+                let specs = col_specs(&cols, &titles, ui.available_width() - fixed - gaps);
                 // A click on a text is a click on its row, not the start of marking its letters.
                 ui.style_mut().interaction.selectable_labels = false;
                 let mut table = TableBuilder::new(ui)
@@ -84,8 +93,8 @@ impl App {
                     }
                 }
                 let places = &self.vm.places;
-                for (i, c) in cols.iter().enumerate() {
-                    table = table.column(col_spec(*c, i + 1 == cols.len()));
+                for spec in specs {
+                    table = table.column(spec);
                 }
                 table
                     .header(26.0, |mut header| {
@@ -115,14 +124,14 @@ impl App {
                                     rect.left_center() + Vec2::new(2.0, 0.0),
                                     egui::Align2::LEFT_CENTER,
                                     label,
-                                    egui::FontId::proportional(12.0),
+                                    title.clone(),
                                     if sorted { p.accent_fg } else { p.text },
                                 );
                                 if sorted {
                                     // Painted rather than a glyph: the default font has no
                                     // reliable triangle character, and a missing one shows as a box.
                                     let c = egui::Pos2::new(
-                                        rect.left() + 2.0 + ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.0), p.text).size().x + 8.0,
+                                        rect.left() + 2.0 + ui.painter().layout_no_wrap(label.to_string(), title.clone(), p.text).size().x + 8.0,
                                         rect.center().y,
                                     );
                                     let d = 3.5;
@@ -136,6 +145,18 @@ impl App {
                                 if resp.clicked() {
                                     sort_click = Some(k);
                                 }
+                                resp.context_menu(|ui| {
+                                    for c in Col::ALL {
+                                        let mut on = cols.contains(&c);
+                                        if ui.add_enabled(c != Col::Name, egui::Checkbox::new(&mut on, c.title())).changed() {
+                                            toggle_column = Some(c);
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr("Columns…")).clicked() {
+                                        choose_columns = true;
+                                    }
+                                });
                             });
                         };
                         if show_place {
@@ -311,6 +332,27 @@ impl App {
                                             ui.label(RichText::new(txt).size(12.0).color(col)).on_hover_text(tip);
                                         });
                                     }
+                                    Col::Folder => {
+                                        row.col(|ui| {
+                                            ui.label(RichText::new(it.folder()).size(12.0).color(p.text_dim)).on_hover_text(it.folder());
+                                        });
+                                    }
+                                    Col::Added | Col::Finished => {
+                                        let at = if *c == Col::Added { it.added } else { it.finished_at.unwrap_or(0) };
+                                        row.col(|ui| {
+                                            ui.label(RichText::new(date_short(at, now)).size(12.0).color(p.text_dim)).on_hover_text(date_full(at));
+                                        });
+                                    }
+                                    Col::Taken => {
+                                        row.col(|ui| {
+                                            ui.label(RichText::new(it.taken_secs().map(duration_human).unwrap_or_default()).size(12.0).color(p.text_dim));
+                                        });
+                                    }
+                                    Col::Average => {
+                                        row.col(|ui| {
+                                            ui.label(RichText::new(it.average_rate().map(rate_human).unwrap_or_default()).size(12.0).color(p.text_dim));
+                                        });
+                                    }
                                 }
                             }
                             for resp in on_name.into_iter().chain(Some(row.response())) {
@@ -329,6 +371,11 @@ impl App {
                         });
                     });
 
+                if let Some(c) = toggle_column {
+                    self.prefs.toggle_column(c);
+                    self.prefs.save();
+                }
+                self.show_columns |= choose_columns;
                 if let Some(k) = sort_click {
                     if self.sort == k {
                         self.desc = !self.desc;
@@ -514,8 +561,17 @@ impl App {
                     Some(CtxCmd::RemoveFile) => self.ask_remove(),
                     None => {}
                 }
-            });
+            }));
     }
+}
+
+/// More columns than fit the window are reached by scrolling sideways.
+fn sideways(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let visible = ui.available_width();
+    egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+        ui.set_max_width(visible);
+        add(ui);
+    });
 }
 
 /// Downloads being dragged from the list, by id.
@@ -541,20 +597,48 @@ pub(super) enum CtxCmd {
     Move(To),
 }
 
-/// A column's width rules; the last one takes what is left.
-fn col_spec(c: Col, last: bool) -> Column {
-    if last {
-        return Column::remainder().at_least(110.0).clip(true);
+/// Beside a column's title: the space before it, and the triangle that shows the sorting.
+const TITLE_ROOM: f32 = 18.0;
+
+/// The columns' width rules, for titles this wide in a list with `room` for them; the last one
+/// takes what is left.
+fn col_specs(cols: &[Col], titles: &[f32], room: f32) -> Vec<Column> {
+    // The width to begin with, the narrowest, and whether what doesn't fit is cut off rather
+    // than making the column wider.
+    let mut widths: Vec<(f32, f32, bool)> = cols
+        .iter()
+        .zip(titles)
+        .map(|(c, title)| {
+            let (initial, least, clip) = match c {
+                Col::Name => (300.0, 160.0, true),
+                Col::Size => (96.0, 72.0, false),
+                Col::Status => (118.0, 84.0, false),
+                Col::TimeLeft => (82.0, 64.0, false),
+                Col::Rate => (100.0, 80.0, false),
+                Col::LastTry => (88.0, 70.0, false),
+                Col::Address => (260.0, 110.0, true),
+                Col::Folder => (200.0, 110.0, true),
+                Col::Added | Col::Finished => (112.0, 80.0, false),
+                Col::Taken | Col::Average => (96.0, 72.0, false),
+            };
+            (title.max(initial), title.max(least), clip)
+        })
+        .collect();
+    if let Some(last) = widths.last_mut() {
+        last.1 = last.1.max(110.0);
+        (last.0, last.2) = (last.1, true);
     }
-    match c {
-        Col::Name => Column::initial(300.0).at_least(160.0).clip(true),
-        Col::Size => Column::initial(96.0).at_least(72.0),
-        Col::Status => Column::initial(118.0).at_least(84.0),
-        Col::TimeLeft => Column::initial(82.0).at_least(64.0),
-        Col::Rate => Column::initial(100.0).at_least(80.0),
-        Col::LastTry => Column::initial(88.0).at_least(70.0),
-        Col::Address => Column::initial(260.0).at_least(110.0).clip(true),
+    // The long ones start narrower where the window is too small, so that a column just chosen
+    // isn't out of sight.
+    let mut over = widths.iter().map(|w| w.0).sum::<f32>() - room;
+    for w in widths.iter_mut().rev().filter(|w| w.2) {
+        let cut = over.clamp(0.0, w.0 - w.1);
+        w.0 -= cut;
+        over -= cut;
     }
+    let last = widths.len().saturating_sub(1);
+    let column = |(i, (initial, least, clip)): (usize, (f32, f32, bool))| if i == last { Column::remainder() } else { Column::initial(initial) }.at_least(least).clip(clip);
+    widths.into_iter().enumerate().map(column).collect()
 }
 
 fn sort_key(c: Col) -> SortKey {
@@ -566,5 +650,10 @@ fn sort_key(c: Col) -> SortKey {
         Col::Rate => SortKey::Rate,
         Col::LastTry => SortKey::LastTry,
         Col::Address => SortKey::Address,
+        Col::Folder => SortKey::Folder,
+        Col::Added => SortKey::Added,
+        Col::Finished => SortKey::Finished,
+        Col::Taken => SortKey::Taken,
+        Col::Average => SortKey::Average,
     }
 }

@@ -51,7 +51,10 @@ name or address.
 **The list** shows each download's name with a progress bar, size (or *x of y* while it runs),
 status — *Downloading (8)* means eight connections are working — time left, transfer rate, when it
 last ran, and its address (or the error, for a download that failed). Click a column header to
-sort; click again to reverse. A small clock before a name marks a download in the scheduled queue.
+sort; click again to reverse. **Right-click a column header** to choose the columns: besides the
+usual ones there are *Saved to* (the folder), *Added*, *Completed*, *Time taken* and *Average speed*
+(both of finished downloads). View › *Columns…* also sets their order. Where they don't all fit, the
+list scrolls sideways. A small clock before a name marks a download in the scheduled queue.
 
 Select with a click anywhere on a row, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
 finished download, or shows the progress of an unfinished one. **Right-click** for: Open, Open

@@ -34,6 +34,8 @@ arboard = { version = "3.6.1", default-features = false }
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # Desktop notifications when a download finishes; over D-Bus (zbus) on Linux.
 notify-rust = { version = "4.19", default-features = false, features = ["z"] }
+# Already in the tree through `reidm-core`; for dates in the computer's own time zone.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Waits for a file picker on a thread of its own, so the window keeps drawing.
 pollster = "0.4"
 

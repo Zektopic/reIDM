@@ -73,8 +73,8 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            if ui.button("Reset").on_hover_text("Every column, in the usual order").clicked() {
-                cols = Col::ALL.to_vec();
+            if ui.button("Reset").on_hover_text("The usual columns, in their order").clicked() {
+                cols = Col::USUAL.to_vec();
                 changed = true;
             }
         });
