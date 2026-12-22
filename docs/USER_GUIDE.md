@@ -60,7 +60,8 @@ add to or remove from the scheduled queue, move up or down the [queue](#the-queu
 Copy address, **Properties…**, Remove, and Remove and delete the file. Deleted files go to the
 **Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
-drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
+drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin. A
+download that never finished has no file yet: one of its name in the folder is not touched.
 
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
@@ -151,6 +152,7 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
   padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
+  A name another file has already gets the video's id and format added.
 
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
@@ -620,8 +622,8 @@ its limit for next time; a server that can't restart a transfer part way gets on
 broken download resumes where it stopped. reIDM notes the file's size and date on the server, and
 refuses to continue onto a file that has changed since.
 
-A connection that breaks or is refused is tried again as often as Options says for every download
-(*Retries*); a server that goes quiet is given up on after the time it has to answer.
+Over several connections, one that breaks or is refused is tried again as often as Options says
+(*Retries*). A server that goes quiet is given up on after the time it has to answer.
 
 To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
 (they are kept with the download, as part of its address). Without them reIDM signs in as

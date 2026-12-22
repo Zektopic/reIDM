@@ -332,6 +332,11 @@ pub struct Item {
     /// download finishes is kept, and the download takes another name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     replace: bool,
+    /// The file at `path` is this download, whole, though it is not `Done` yet: its checksum is
+    /// still being worked out, say. Only a file known to be the download's own is ever deleted
+    /// with it, and one in place is never fetched again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    placed: bool,
     /// Its place in the queue: of the downloads waiting, the lowest starts first. Lists from
     /// before 0.8 have none; they are given one in id order when loaded.
     #[serde(default)]
@@ -350,6 +355,12 @@ impl Item {
     /// The byte ranges and how far each has got, for a segment map.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Whether the file at `path` is this download's, and not one that was put there by something
+    /// else while the download was unfinished (the browser's own copy, most often).
+    fn owns_its_file(&self) -> bool {
+        self.status == Status::Done || self.placed || self.replace || self.checksum_ok == Some(false)
     }
 
     /// Whether the server serves byte ranges, i.e. whether this download can be resumed.
@@ -1588,6 +1599,7 @@ impl Manager {
             extracted: None,
             part: None,
             replace: false,
+            placed: false,
             order: db.next_order,
             checksum_ok: None,
             waiting_for_space: false,
@@ -1788,7 +1800,8 @@ impl Manager {
         fx.delete.push(self.part_for(it));
         // The file there now is this download's own (finished, or failed its checksum), so the
         // new one may take its place.
-        it.replace = it.status == Status::Done || it.checksum_ok == Some(false);
+        it.replace = it.owns_its_file();
+        it.placed = false;
         it.checksum_ok = None;
         it.waiting_for_space = false;
         it.segments.clear();
@@ -1929,8 +1942,10 @@ impl Manager {
             return;
         }
         // "Remove and delete the file" must also work for finished downloads, which are the
-        // ones people actually delete.
+        // ones people actually delete. An unfinished one has no file there yet: what is at its
+        // path is someone else's.
         match how {
+            _ if !it.owns_its_file() => {}
             Delete::Keep => {}
             Delete::ForGood => {
                 let _ = std::fs::remove_file(&it.path);
@@ -2395,6 +2410,10 @@ impl Manager {
         {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get_mut(&id).ok_or_else(|| anyhow!("download {id} was removed"))?;
+            // It may have finished from the old address while the new one was checked.
+            if it.status == Status::Done {
+                bail!("that download is already complete");
+            }
             let new_url = std::mem::replace(&mut req.url, it.request.url.clone());
             it.request = req;
             // The validators of the new server, not the old one's: a mirror has its own ETags.
@@ -2468,6 +2487,7 @@ impl Manager {
                         it.scheduled = false;
                         it.queue = None;
                         it.replace = false;
+                        it.placed = false;
                     }
                     let no_space = live.no_space.lock().unwrap().take();
                     it.status = if st == Status::Paused && live.requeue.load(Ordering::SeqCst) {
@@ -2560,9 +2580,18 @@ impl Manager {
         };
         // `416` is how a server reports "that range does not exist", which for `bytes=0-0`
         // means the resource is empty. Treating it as an error made zero-byte files
-        // undownloadable.
-        let empty = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
-        let r = if empty { r } else { r.error_for_status()? };
+        // undownloadable. But only when it says that the file has 0 bytes: some servers answer so
+        // to every range, whatever the file holds, and those are asked again without one.
+        let refused = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
+        let empty = refused && r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split_once('/').is_some_and(|(_, total)| total.trim() == "0"));
+        let r = match (refused, empty) {
+            (true, false) => match tokio::time::timeout(answer, self.http().get(url).headers(headers.clone()).send()).await {
+                Ok(r) => r?.error_for_status()?,
+                Err(_) => bail!("the server did not answer within {}s", answer.as_secs()),
+            },
+            (_, true) => r,
+            _ => r.error_for_status()?,
+        };
         let partial = !empty && r.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let h = r.headers();
         let text = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -2597,16 +2626,31 @@ impl Manager {
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
         }
+        // The file is in place already, and only its checksum is left to check: stopped while that
+        // was worked out, or it failed (the expected value may have been the wrong one).
+        let whole = !item.segments.is_empty() && item.segments.iter().all(Segment::complete);
+        if item.placed || item.checksum_ok == Some(false) && whole {
+            if item.path.is_file() {
+                self.verify_checksum(id).await?;
+                return Ok(true);
+            }
+            // Moved or deleted since: whatever turns up at its path from now on isn't its own.
+            if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                slot.placed = false;
+            }
+        }
         if ftp::is_ftp(&item.request.url) {
             return self.run_ftp(id, live, item).await;
         }
         // A file host one of the debrid accounts supports: this run fetches the account's direct
         // link (asked afresh each time, since they expire), and the list keeps the host's link.
-        let (mut debrid_name, mut debrid_req) = (None, None);
+        let (mut debrid_name, mut debrid_req, mut unasked) = (None, None, None);
         let accounts = self.settings().debrid;
-        if accounts.iter().any(|a| a.enabled) {
+        if !whole && accounts.iter().any(|a| a.enabled) {
             let http = self.http();
-            if let Some(a) = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await {
+            let found = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await;
+            unasked = found.as_ref().err().cloned();
+            if let Ok(Some(a)) = found {
                 let d = tokio::select! {
                     d = debrid::unrestrict(&http, &a, &item.request.url) => d?,
                     _ = live.cancel.cancelled() => return Ok(false),
@@ -2621,19 +2665,21 @@ impl Manager {
                 debrid_req = Some(item.request.clone());
             }
         }
-        // Downloaded, but it failed its checksum: resuming it checks the file again (the
-        // expected value may have been the wrong one) rather than fetching it a second time.
-        if item.checksum_ok == Some(false) && item.path.is_file() && !item.segments.is_empty() && item.segments.iter().all(Segment::complete) {
-            self.verify_checksum(id).await?;
-            return Ok(true);
-        }
         let headers = Self::headers(&item.request);
 
-        if item.segments.is_empty() {
+        // What is known of the file from when it was added is about the host's own link, which
+        // may be a web page: with a debrid service in it, the address is looked at again.
+        let begun = item.segments.iter().any(|s| s.done > 0 || s.finished);
+        if item.segments.is_empty() || !begun && (debrid_req.is_some() || unasked.is_some()) {
             let p = tokio::select! {
                 p = self.probe(&item.request.url, &headers) => p?,
                 _ = live.cancel.cancelled() => return Ok(false),
             };
+            // A file host's "wait 60 seconds" page, say, when the service that would have given the
+            // file could not say whether it knows the host.
+            if let (Some(why), Some("text/html" | "application/xhtml+xml")) = (&unasked, p.content_type.as_deref()) {
+                bail!("the link answers with a web page, not a file, and it is not known whether your account supports its site ({why}); resume the download to try again");
+            }
             // The server's name can say a different type than the address did: file it in that
             // type's folder, unless a folder was asked for.
             let server_name = p.filename.as_deref().map(sanitize_filename).or(debrid_name).filter(|_| item.request.filename.is_none());
@@ -2701,7 +2747,9 @@ impl Manager {
                 // Progress is recorded only once it is on disk (see `checkpoint`), so the list
                 // is never ahead of a part file that is still there. This catches the one
                 // that is not: deleted, or truncated, between runs.
-                let lost = progressed && (!resumable || f.metadata()?.len() < need);
+                // Without ranges what is there can't be added to, so it is fetched again; but not
+                // when all of it is there, and only the move into place is left.
+                let lost = progressed && ((!resumable && !whole) || f.metadata()?.len() < need);
                 if let Some(sz) = size {
                     disk::preallocate(&f, sz)?;
                 }
@@ -2833,6 +2881,12 @@ impl Manager {
             // not happen; if it does, say so rather than calling it "paused".
             bail!("the transfer stopped before the file was complete; resume it to try again");
         }
+        // With its length not known, nothing sized the file: a try before the one that got
+        // through may have written more than it, and that must not be left at the end.
+        if ctx.size.is_none() {
+            let (f, len) = (file.clone(), live.plan.lock().unwrap().segs.iter().map(|s| s.done).sum());
+            tokio::task::spawn_blocking(move || f.set_len(len)).await.map_err(std::io::Error::other)?.map_err(|e| write_error(e, &part))?;
+        }
         // The handle is closed before the move: Windows refuses to rename some open files.
         drop(ctx);
         drop(file);
@@ -2942,23 +2996,42 @@ impl Manager {
         if src != part {
             let _ = tokio::fs::remove_file(part).await;
         }
-        let removed = live.removed.lock().unwrap().as_ref().map(|(_, how)| *how);
-        match removed {
-            // Removed with its files while the move was under way.
-            Some(Delete::ForGood) => {
-                let _ = std::fs::remove_file(&placed);
-                return Ok(());
-            }
-            Some(Delete::Trash) => {
-                trash_or_keep(&placed);
-                return Ok(());
-            }
-            _ => {}
+        if !self.placed(id, &placed, live) {
+            return Ok(());
         }
         if self.settings().mark_downloads {
             disk::mark_from_internet(&placed, &url, referer.as_deref());
         }
         Ok(())
+    }
+
+    /// Record that download `id`'s finished file is in place, at `path`. False when the download
+    /// was removed with its files while it was being put there: the file has gone too, then.
+    fn placed(&self, id: u64, path: &Path, live: &Live) -> bool {
+        let removed = {
+            // Under the list's lock: a Remove arriving now either finds the download with its file
+            // in place, or was here first and is seen below.
+            let mut db = self.0.db.lock().unwrap();
+            match db.items.get_mut(&id) {
+                Some(it) => {
+                    it.path = path.to_path_buf();
+                    it.placed = true;
+                    None
+                }
+                None => live.removed.lock().unwrap().as_ref().map(|(_, how)| *how),
+            }
+        };
+        match removed {
+            Some(Delete::ForGood) => {
+                let _ = std::fs::remove_file(path);
+            }
+            Some(Delete::Trash) => trash_or_keep(path),
+            Some(Delete::Keep) | None => {
+                self.save_now();
+                return true;
+            }
+        }
+        false
     }
 
     /// The next free name beside `taken` for download `id`, recorded as its path.

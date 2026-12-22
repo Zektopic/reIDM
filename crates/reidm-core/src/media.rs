@@ -17,6 +17,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use tokio::io::AsyncBufReadExt;
 
 /// What to ask yt-dlp for. The request's URL is the page (`https://www.youtube.com/watch?v=…`).
@@ -1040,6 +1041,8 @@ enum Ended {
     Failed { stderr: Vec<String>, code: Option<i32>, progressed: bool },
     /// Stopped by reIDM to start it again with new settings (a new speed limit).
     Restart,
+    /// Stopped by reIDM: another file already has the name it chose.
+    NameTaken,
 }
 
 /// How many times one download runs yt-dlp again after a failure partway through. Each run
@@ -1236,11 +1239,22 @@ impl Manager {
             std::fs::create_dir_all(&work)?;
         }
 
+        // The type its file is turned into at the end, which yt-dlp's first word on its name
+        // doesn't have yet.
+        let becomes = media.audio.as_deref().or(container);
         // In pieces over several connections first; over one if the partial file was begun
         // that way and yt-dlp can't continue it in pieces.
         let mut pieces = true;
         let mut carried_on = 0;
+        // How many names were taken by other files already; see `Ended::NameTaken`.
+        let mut taken = 0;
         loop {
+            // The video's id and format tell two videos of one title apart, and two formats of one.
+            let name = match (taken, name.strip_suffix(".%(ext)s")) {
+                (0, _) | (_, None) => name.clone(),
+                (1, Some(stem)) => format!("{stem} [%(id)s %(format_id)s].%(ext)s"),
+                (n, Some(stem)) => format!("{stem} [%(id)s %(format_id)s] ({n}).%(ext)s"),
+            };
             if live.cancel.load(Ordering::SeqCst) {
                 return Ok(false);
             }
@@ -1336,9 +1350,13 @@ impl Manager {
             #[cfg(unix)]
             cmd.process_group(0);
 
+            // What the folder holds before yt-dlp writes to it: by the time its first word on the
+            // name is read, a short clip may be there already, and that one is its own.
+            let folder = dir.clone();
+            let before = tokio::task::spawn_blocking(move || std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()).await.unwrap_or_default();
             let child = cmd.spawn().with_context(|| format!("cannot run {}", ytdlp.display()));
             let ended = match child {
-                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.subtitles_only).await,
+                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.subtitles_only, becomes, &before).await,
                 Err(e) => Err(e),
             };
             if let Some(p) = &cookies {
@@ -1349,6 +1367,11 @@ impl Manager {
                 Ended::Stopped => return Ok(false),
                 Ended::Restart => {
                     tracing::info!("download {id}: the speed limit changed; restarting yt-dlp with the new one");
+                    continue;
+                }
+                Ended::NameTaken => {
+                    taken += 1;
+                    tracing::info!("download {id}: another file has that name; the video's id and format go into this one's");
                     continue;
                 }
                 Ended::Done(_) if media.subtitles_only => {
@@ -1363,8 +1386,10 @@ impl Manager {
                     let _ = std::fs::remove_dir_all(&work);
                     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     live.progress.store(len, Ordering::Relaxed);
+                    if !self.placed(id, &path, &live) {
+                        return Ok(true);
+                    }
                     if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
-                        it.path = path.clone();
                         it.size = Some(len);
                         it.downloaded = len;
                     }
@@ -1429,7 +1454,8 @@ impl Manager {
 
     /// Follow one run of yt-dlp to its end: its progress into the download's row, Pause, and
     /// changes to the speed limit.
-    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool) -> Result<Ended> {
+    #[allow(clippy::too_many_arguments)]
+    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool, becomes: Option<&str>, before: &HashSet<OsString>) -> Result<Ended> {
         let mut out = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?);
         let err_lines = {
             let mut err = tokio::io::BufReader::new(child.stderr.take().context("no stderr")?);
@@ -1481,7 +1507,15 @@ impl Manager {
             }
             tokio::select! {
                 line = next_line(&mut out, &mut buf) => match line {
-                    Ok(Some(l)) => self.ytdlp_said(id, live, &l, &mut parts, &mut whole, &mut final_path, &mut last_save).await,
+                    Ok(Some(l)) => match l.strip_prefix("REIDM-NAME ") {
+                        // Subtitles alone are named when they are put into the folder.
+                        Some(n) if saves_a_file && !self.ytdlp_may_use(id, Path::new(n.trim()), becomes, before) => {
+                            why_stopped = Some(Ended::NameTaken);
+                            break;
+                        }
+                        Some(_) => {}
+                        None => self.ytdlp_said(id, live, &l, &mut parts, &mut whole, &mut final_path, &mut last_save).await,
+                    },
                     _ => break,
                 },
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
@@ -1572,16 +1606,30 @@ impl Manager {
             if let (Some(w), Some(it)) = (*whole, self.0.db.lock().unwrap().items.get_mut(&id)) {
                 it.size = Some(w);
             }
-        } else if let Some(f) = l.strip_prefix("REIDM-NAME ") {
-            // Where it is going, known before the first byte: the list shows the real name at
-            // once, and removing the download finds its pieces.
-            let p = PathBuf::from(f.trim());
-            if p.is_absolute() {
-                if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
-                    it.path = p;
-                }
-            }
         }
+    }
+
+    /// Where yt-dlp is about to put download `id`'s file, known before the first byte: recorded, so
+    /// the list shows the real name at once and removing the download finds its pieces. False, with
+    /// nothing recorded, when another download or another file has that name: yt-dlp would take the
+    /// file there for its own ("already downloaded") and fetch nothing. `becomes` is the type the
+    /// file is turned into at the end, if any; `before`, what the folder held when yt-dlp started.
+    fn ytdlp_may_use(&self, id: u64, path: &Path, becomes: Option<&str>, before: &HashSet<OsString>) -> bool {
+        if !path.is_absolute() {
+            return true;
+        }
+        let names: Vec<PathBuf> = std::iter::once(path.to_path_buf()).chain(becomes.map(|b| path.with_extension(b))).collect();
+        let on_disk = names.iter().any(|n| n.file_name().is_some_and(|f| before.contains(f)));
+        let mut db = self.0.db.lock().unwrap();
+        // One that an earlier run of this download was given is its own.
+        let own = db.items.get(&id).is_some_and(|it| names.contains(&it.path));
+        if on_disk && !own || db.items.iter().any(|(k, it)| *k != id && names.contains(&it.path)) {
+            return false;
+        }
+        if let Some(it) = db.items.get_mut(&id) {
+            it.path = path.to_path_buf();
+        }
+        true
     }
 }
 

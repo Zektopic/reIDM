@@ -78,7 +78,7 @@ done
 [ -n "$home" ] && out="$home/$out"
 printf '%s' "$temp" > "$here/temp.txt"
 [ -n "$cookies" ] && { printf '%s' "$cookies" > "$here/cookies-at.txt"; ls -l "$cookies" | cut -c1-10 > "$here/cookies-mode.txt"; }
-file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
+file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')
 case "$(cat "$here/mode" 2>/dev/null)" in
   oldpart) case " $* " in *" --concurrent-fragments "*) echo "ERROR: fragment 1 not found, unable to continue" >&2; exit 1 ;; esac ;;
   fail) echo "WARNING: [youtube] something minor" >&2; echo "ERROR: [youtube] abc: Video unavailable" >&2; exit 1 ;;
@@ -90,6 +90,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
             echo "REIDM-PROGRESS 0 1000 NA NA 137"; echo "REIDM-PROGRESS 400 1000 NA NA 137"
             echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1
           fi ;;
+  # A file already there is taken for the finished download, as the real one does.
+  exists) if [ -e "$file" ]; then echo "REIDM-NAME $file"; echo "REIDM-FILE $file"; exit 0; fi ;;
   forbidden) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
   # Subtitles alone: two languages beside where the video would have gone, and no file line.
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
@@ -173,6 +175,39 @@ async fn a_video_is_fetched_by_ytdlp_and_named_after_its_title() {
     let temp = std::fs::read_to_string(tools.join("temp.txt")).unwrap();
     assert!(temp.ends_with(&format!("parts/video-{id}")), "yt-dlp's pieces go to the temporary folder, not {temp:?}");
     assert!(!Path::new(&temp).exists(), "and that folder goes once the file is done");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_videos_of_one_name_are_two_files() {
+    let (m, dl, tools, _dir) = setup("intro", "exists");
+    let named = |page: &str, audio: Option<&str>| Request {
+        url: format!("https://videos.example/{page}"),
+        dir: Some(dl.clone()),
+        media: Some(Media { format: "18".into(), name: Some("{title}".into()), audio: audio.map(str::to_string), ..Default::default() }),
+        ..Default::default()
+    };
+    let a = m.add(named("one", None)).unwrap();
+    let a = wait_for(&m, a, |s| *s == Status::Done).await;
+    let b = m.add(named("two", None)).unwrap();
+    let b = wait_for(&m, b, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(b.status, Status::Done);
+    assert_eq!(a.path, dl.join("Clip.mp4"));
+    assert_ne!(a.path, b.path, "the second shows the first one's file");
+    assert!(b.path.is_file() && b.path.file_name().unwrap().to_string_lossy().starts_with("Clip ["), "{}", b.path.display());
+    // So removing the second takes only its own.
+    m.remove(b.id, true);
+    assert!(a.path.is_file() && !b.path.exists());
+    // A file that isn't in the list keeps its name too, and one that is fetched again takes its own.
+    m.redownload(a.id).unwrap();
+    let again = wait_for(&m, a.id, |s| *s == Status::Done).await;
+    assert_eq!(again.path, a.path);
+    // What it is turned into at the end counts: the sound of another video must not end up there.
+    std::fs::write(dl.join("Clip.mp3"), b"someone's song").unwrap();
+    std::fs::remove_file(tools.join("runs.txt")).unwrap();
+    let c = m.add(named("three", Some("mp3"))).unwrap();
+    let c = wait_for(&m, c, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_ne!(c.path.file_stem(), a.path.file_stem(), "{}", c.path.display());
+    assert_eq!(std::fs::read_to_string(tools.join("runs.txt")).unwrap().lines().count(), 2, "asked again once, with another name");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -342,7 +377,8 @@ async fn ytdlp_gets_its_share_of_the_global_limit_and_a_new_limit_reaches_it() {
     let a = m.add(video(&dl, "18")).unwrap();
     wait_for(&m, a, |_| m.get(a).is_some_and(|i| i.downloaded > 0)).await;
     assert_eq!(arg_of(&runs(&tools)[0], "--limit-rate").as_deref(), Some("1000000"), "alone: all of it");
-    let b = m.add(video(&dl, "140")).unwrap();
+    // Of another name: with the same one, yt-dlp would be run again to give it its own.
+    let b = m.add(Request { filename: Some("Sound.mp4".into()), ..video(&dl, "140") }).unwrap();
     wait_for(&m, b, |_| runs(&tools).len() >= 2).await;
     assert_eq!(arg_of(&runs(&tools)[1], "--limit-rate").as_deref(), Some("500000"), "two running: half each");
 
