@@ -90,7 +90,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                     // Only the rows in view are laid out: a deep scan can find thousands.
-                    egui::ScrollArea::vertical().max_height(list_height(ui, 52.0)).auto_shrink([false, false]).show_rows(ui, 22.0, found.len(), |ui, range| {
+                    egui::ScrollArea::vertical().max_height(list_height(ui, 84.0)).auto_shrink([false, false]).show_rows(ui, 22.0, found.len(), |ui, range| {
                         for (i, f) in found.iter().enumerate().skip(range.start).take(range.len()) {
                             ui.horizontal(|ui| {
                                 if i < selected.len() {
@@ -116,6 +116,12 @@ impl App {
 
                 ui.add_space(8.0);
                 ui.separator();
+                ui.horizontal(|ui| {
+                    label(ui, p, "Save to");
+                    if folder_row(ui, 430.0, &mut self.grab.folder, &self.prefs.recent_dirs) {
+                        self.picker.open(ctx, PickFor::GrabDir, Ask::Folder { start: self.grab.folder.dir.clone() });
+                    }
+                });
                 ui.horizontal(|ui| {
                     // Counted each frame, collected only when used.
                     let n = selected.iter().filter(|s| **s).count();
@@ -144,7 +150,7 @@ impl App {
             self.start_grab();
         }
         if let Some((urls, later)) = queue {
-            self.queue_urls(urls, later);
+            self.queue_urls(urls, later, self.grab.folder.chosen());
         }
         if import {
             self.import_from_file();

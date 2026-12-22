@@ -28,12 +28,9 @@ impl App {
             ui.add_sized(Vec2::new(520.0, 26.0), egui::TextEdit::singleline(&mut self.add.name).hint_text("(leave blank to use the name from the server)"));
             ui.add_space(6.0);
             label(ui, p, "Save to");
-            ui.horizontal(|ui| {
-                ui.add_sized(Vec2::new(430.0, 26.0), egui::TextEdit::singleline(&mut self.add.dir));
-                if ui.button("Browse…").clicked() {
-                    self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.dir.clone() });
-                }
-            });
+            if folder_row(ui, 380.0, &mut self.add.folder, &self.prefs.recent_dirs) {
+                self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.folder.dir.clone() });
+            }
             if self.vm.counts.checksums {
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new("More options").id_salt("add-more").default_open(!self.add.checksum.is_empty()).show(ui, |ui| {
@@ -54,7 +51,8 @@ impl App {
                     self.import_from_file();
                 }
                 if ui.button("Batch with a pattern…").clicked() {
-                    self.batch.open = true;
+                    self.batch.folder = self.add.folder.clone();
+                    self.open_batch();
                 }
                 label(ui, p, "or paste links — the clipboard is read when this opens");
             });
@@ -89,7 +87,7 @@ impl App {
         });
         if let Some(later) = submit {
             let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
-            let dir = Some(self.add.dir.trim().to_string()).filter(|d| !d.is_empty() && self.snap.service.settings.as_ref().is_none_or(|s| s.default_dir != *d));
+            let dir = self.add.folder.chosen();
             if urls.is_empty() {
                 self.toast("Enter an http or https address first");
             } else if urls.len() == 1 {
@@ -106,7 +104,10 @@ impl App {
                 self.cmd.run(move |c| {
                     let r = c.post("/api/downloads", body);
                     reply(move |app: &mut App| match r {
-                        Ok(_) => app.toast(if later { "Added to the scheduled queue" } else { "Download started" }),
+                        Ok(_) => {
+                            app.toast(if later { "Added to the scheduled queue" } else { "Download started" });
+                            app.saved_into(dir);
+                        }
                         Err(e) => {
                             app.toast(format!("Could not add it: {e}"));
                             app.add_again(typed);
@@ -170,6 +171,11 @@ impl App {
                 }
                 Err(_) => {}
             }
+            ui.add_space(6.0);
+            label(ui, p, "Save to");
+            if folder_row(ui, 400.0, &mut self.batch.folder, &self.prefs.recent_dirs) {
+                self.picker.open(ctx, PickFor::BatchDir, Ask::Folder { start: self.batch.folder.dir.clone() });
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let ok = preview.as_ref().is_ok_and(|u| !u.is_empty());
@@ -185,7 +191,7 @@ impl App {
             });
         });
         if let (Some(later), Ok(urls)) = (submit, preview) {
-            self.queue_urls(urls, later);
+            self.queue_urls(urls, later, self.batch.folder.chosen());
             self.batch = BatchState::default();
         }
         if !open {

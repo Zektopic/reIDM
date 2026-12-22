@@ -103,7 +103,7 @@ impl App {
                     ui.label(RichText::new(tr("GRABBER")).size(12.0).color(p.text_dim).strong());
                     let gcol = p.text_dim;
                     if tree_row(ui, p, 4.0, tr("Site grabber…"), None, false, |pt, r| icons::grabber(pt, r, gcol)) {
-                        self.show_grabber = true;
+                        self.open_grabber();
                     }
                 }
                 });

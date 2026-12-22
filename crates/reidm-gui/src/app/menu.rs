@@ -44,7 +44,7 @@ impl App {
                             ui.close();
                         }
                         if ui.button(tr("Add batch download…")).clicked() {
-                            self.batch.open = true;
+                            self.open_batch();
                             ui.close();
                         }
                         ui.separator();
@@ -62,7 +62,7 @@ impl App {
                         }
                         ui.separator();
                         if ui.button(tr("Site Grabber…")).clicked() {
-                            self.show_grabber = true;
+                            self.open_grabber();
                             ui.close();
                         }
                         ui.separator();

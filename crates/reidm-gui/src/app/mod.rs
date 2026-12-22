@@ -54,7 +54,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, list_height, label, segment_map, window};
+use widgets::{accessible, folder_row, list_height, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {

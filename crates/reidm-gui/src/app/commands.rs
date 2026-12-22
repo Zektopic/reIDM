@@ -276,27 +276,54 @@ impl App {
     }
 
     /// Queue every URL in a line- or file-shaped list, and say what happened.
-    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool) {
+    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool, dir: Option<String>) {
         if urls.is_empty() {
             return self.toast("No URLs to add");
         }
-        self.queue_batch(serde_json::json!({ "urls": urls, "later": later }), later, None);
+        self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later }), later, None);
     }
 
     /// `typed`: the Add URL dialog this came from, to go back to if the service refuses it all.
     pub(super) fn queue_batch(&mut self, body: serde_json::Value, later: bool, typed: Option<AddState>) {
         self.toast("Adding…");
+        let dir = body["dir"].as_str().map(str::to_string);
         self.cmd.run(move |c| {
             // A big batch can keep the service busy for a while.
             let r = c.with_timeout(Duration::from_secs(600)).batch(body);
             reply(move |app: &mut App| {
                 let refused = r.is_err();
+                if r.as_ref().is_ok_and(|all| all.iter().any(|one| one.error.is_none())) {
+                    app.saved_into(dir);
+                }
                 app.report_batch(r, later);
                 if let (true, Some(t)) = (refused, typed) {
                     app.add_again(t);
                 }
             })
         });
+    }
+
+    /// The service took downloads into this folder: it is offered again.
+    pub(super) fn saved_into(&mut self, dir: Option<String>) {
+        if dir.is_some_and(|d| self.prefs.saved_into(&d)) {
+            self.prefs.save();
+        }
+    }
+
+    fn default_dir(&self) -> Option<&str> {
+        self.snap.service.settings.as_ref().map(|s| s.default_dir.as_str())
+    }
+
+    pub(super) fn open_batch(&mut self) {
+        let mut folder = std::mem::take(&mut self.batch.folder);
+        folder.follow(self.default_dir());
+        (self.batch.folder, self.batch.open) = (folder, true);
+    }
+
+    pub(super) fn open_grabber(&mut self) {
+        let mut folder = std::mem::take(&mut self.grab.folder);
+        folder.follow(self.default_dir());
+        (self.grab.folder, self.show_grabber) = (folder, true);
     }
 
     /// Open the Add URL dialog, with whatever links are on the clipboard.
@@ -309,13 +336,9 @@ impl App {
                 }
             }
         }
-        if self.add.dir.is_empty() || self.add.dir == self.add.dir_default {
-            if let Some(s) = &self.snap.service.settings {
-                self.add.dir = s.default_dir.clone();
-                self.add.dir_default = s.default_dir.clone();
-            }
-        }
-        self.add.open = true;
+        let mut folder = std::mem::take(&mut self.add.folder);
+        folder.follow(self.default_dir());
+        (self.add.folder, self.add.open) = (folder, true);
     }
 
     /// Read URLs from a text file.
@@ -346,7 +369,7 @@ impl App {
                     });
                     return;
                 }
-                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false);
+                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
             }
             Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
         }
@@ -401,7 +424,9 @@ impl App {
         let Some((purpose, path)) = self.picker.poll() else { return };
         let dir = path.to_string_lossy().into_owned();
         match purpose {
-            PickFor::AddDir => self.add.dir = dir,
+            PickFor::AddDir => self.add.folder.dir = dir,
+            PickFor::BatchDir => self.batch.folder.dir = dir,
+            PickFor::GrabDir => self.grab.folder.dir = dir,
             PickFor::DownloadDir => self.options.form.dir = dir,
             PickFor::CategoryDir(name) => {
                 if let Some((_, d)) = self.options.form.folders.iter_mut().find(|(n, _)| *n == name) {

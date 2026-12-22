@@ -213,7 +213,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
     type Open = fn(&mut App);
     let windows: &[(&str, Open, fn(&App) -> bool)] = &[
         ("Add URL", |a| a.open_add(), |a| a.add.open),
-        ("batch", |a| a.batch.open = true, |a| a.batch.open),
+        ("batch", |a| a.open_batch(), |a| a.batch.open),
         ("Options", |a| a.open_options(), |a| a.options.open),
         ("scheduler", |a| a.open_scheduler(), |a| a.sched.open),
         ("limiter", |a| a.open_limiter(), |a| a.limiter.open),
@@ -228,7 +228,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
         ("look", |a| a.show_look = true, |a| a.show_look),
         ("integration", |a| a.show_integration = true, |a| a.show_integration),
         ("about", |a| a.about = true, |a| a.about),
-        ("grabber", |a| a.show_grabber = true, |a| a.show_grabber),
+        ("grabber", |a| a.open_grabber(), |a| a.show_grabber),
         ("torrent", |a| a.torrent.open_with(None), |a| a.torrent.open),
         ("playlist", |a| a.open_playlist(), |a| a.playlist.open),
     ];
@@ -359,6 +359,27 @@ fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
     assert!(w.shows("4 total"), "one is no selection to add up");
     w.press(w.at("b.zip"), PointerButton::Primary, Modifiers::COMMAND);
     assert!(w.shows("2 selected  ·  2.0 KB  ·  600 B left") && !w.shows("4 total"), "{:?}", w.texts);
+}
+
+#[test]
+fn a_folder_is_asked_for_only_when_changed_and_is_offered_again() {
+    let mut w = Window::new(four());
+    w.app.open_batch();
+    w.settle();
+    assert_eq!((w.app.batch.folder.dir.as_str(), w.app.batch.folder.chosen()), ("/home/me/Downloads", None), "the download folder sorts by type");
+    assert!(!w.shows("Recent"), "nothing to offer yet");
+    w.app.saved_into(Some("/mnt/photos".into()));
+    w.app.saved_into(None);
+    w.settle();
+    w.click(w.at("Recent"));
+    w.click(w.at("/mnt/photos"));
+    assert_eq!(w.app.batch.folder.chosen().as_deref(), Some("/mnt/photos"));
+    // Kept when the window is opened again; one nobody changed follows Options.
+    w.app.open_batch();
+    assert_eq!(w.app.batch.folder.dir, "/mnt/photos");
+    w.app.batch.folder.dir = " ".into();
+    w.app.open_batch();
+    assert_eq!(w.app.batch.folder.dir, "/home/me/Downloads");
 }
 
 #[test]

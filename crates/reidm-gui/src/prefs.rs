@@ -51,6 +51,9 @@ impl Col {
     }
 }
 
+/// How many recent folders are kept.
+const RECENT: usize = 8;
+
 fn usual_columns() -> Vec<Col> {
     Col::USUAL.to_vec()
 }
@@ -151,6 +154,9 @@ pub struct Prefs {
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
+    /// The folders last saved into, newest first, for the *Recent* button beside a folder.
+    #[serde(default)]
+    pub recent_dirs: Vec<String>,
     /// The welcome has been seen (or skipped). A `gui.json` from before it existed means
     /// reIDM has been used already, so it reads as seen.
     #[serde(default = "yes")]
@@ -203,6 +209,7 @@ impl Default for Prefs {
             speed_in_bits: false,
             software_drawing: false,
             queue_column: false,
+            recent_dirs: Vec::new(),
             // Only when there is no gui.json at all: a first run.
             welcomed: false,
             columns: usual_columns(),
@@ -287,6 +294,17 @@ impl Prefs {
         out
     }
 
+    /// Downloads were saved into `dir`: first of the recent folders. Says whether that changed them.
+    pub fn saved_into(&mut self, dir: &str) -> bool {
+        if self.recent_dirs.first().is_some_and(|d| d == dir) {
+            return false;
+        }
+        self.recent_dirs.retain(|d| d != dir);
+        self.recent_dirs.insert(0, dir.to_string());
+        self.recent_dirs.truncate(RECENT);
+        true
+    }
+
     /// Show a hidden column, after the one it usually follows, or hide a shown one.
     pub fn toggle_column(&mut self, c: Col) {
         let mut cols = self.columns();
@@ -344,6 +362,17 @@ mod tests {
         let newer: Prefs = serde_json::from_str(r#"{"dark":true,"columns":["Name","Mood","Finished"]}"#).unwrap();
         assert!(newer.dark);
         assert_eq!(newer.columns, vec![Col::Name, Col::Finished]);
+    }
+
+    #[test]
+    fn recent_folders_are_kept_newest_first_each_once() {
+        let mut p = Prefs::default();
+        for i in 0..10 {
+            assert!(p.saved_into(&format!("/dl/{i}")));
+        }
+        assert_eq!((p.recent_dirs.len(), p.recent_dirs[0].as_str()), (8, "/dl/9"));
+        assert!(p.saved_into("/dl/5") && !p.saved_into("/dl/5"), "nothing to write the second time");
+        assert_eq!(p.recent_dirs, ["/dl/5", "/dl/9", "/dl/8", "/dl/7", "/dl/6", "/dl/4", "/dl/3", "/dl/2"]);
     }
 
     #[test]

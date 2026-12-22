@@ -50,7 +50,7 @@ impl App {
                     }
                     sep(ui);
                     if tool(ui, p, tr("Site\nGrabber"), Icon::Grabber, false).clicked() {
-                        self.show_grabber = true;
+                        self.open_grabber();
                     }
                     if tool(ui, p, tr("Speed\nLimiter"), Icon::Gauge, false).clicked() {
                         self.open_limiter();

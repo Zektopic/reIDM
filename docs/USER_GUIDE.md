@@ -112,7 +112,8 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
 
 - Paste one address or many, one per line.
 - *Save as* names the file (single address only); leave it blank to use the server's name.
-- *Save to* picks the folder for this download.
+- *Save to* picks the folder for this download. **Recent** lists the last eight folders you
+  saved into. The batch dialog and the site grabber have the same row.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
@@ -491,7 +492,7 @@ to three levels deep, and lists what it finds — nothing is downloaded until yo
 - **Types** — extensions to keep, comma-separated; blank means the common file types.
 - **Same host only**, **Include** / **Exclude** text, and **Ask for file sizes** (one request per
   file, so slower).
-- Download the selection now or later, or export the list.
+- Download the selection now or later, into the folder in *Save to*, or export the list.
 
 The grabber reads the page's HTML as the server sends it. For pages that build their links with
 JavaScript, or that need you signed in, use the browser extension's **Resource grabber** instead —
