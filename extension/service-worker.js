@@ -79,8 +79,10 @@ const DIALOG_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long reIDM may take to accept a link (it checks the first byte within 12 s). */
 const ADD_TIMEOUT_MS = 25000;
 const BATCH_TIMEOUT_MS = 60000;
-/** A POST that turned into a download is remembered this long. */
-const POST_MEMORY_MS = 120000;
+/** A submitted form's address is remembered this long: its server may take minutes to make the
+ *  file. A link to the same address stays with the browser meanwhile, which does no harm. */
+const POST_MEMORY_MS = 30 * 60 * 1000;
+const MAX_POSTS = 200;
 /** A "let the browser have it" mark lasts this long. */
 const BYPASS_MS = 15000;
 
@@ -410,8 +412,16 @@ chrome.tabs.onCreated.addListener((t) => {
 // ── things the browser must keep ────────────────────────────────────────
 
 /** Form submissions that turned into downloads. reIDM would fetch the URL with GET, which the
- *  server would answer differently (or not at all), so these stay with the browser. */
+ *  server would answer differently (or not at all), so these stay with the browser. Kept in session
+ *  storage too, as this worker may be stopped before the server answers. */
 const recentPosts = new Map(); // url -> time
+const POSTS_KEY = 'postedForms';
+const postsReady = chrome.storage.session
+  .get(POSTS_KEY)
+  .then((o) => {
+    for (const [url, t] of o[POSTS_KEY] || []) if (!recentPosts.has(url)) recentPosts.set(url, t);
+  })
+  .catch(() => {});
 
 /** URLs the user asked the browser to handle itself: Alt+click, or a hand-off reIDM refused
  *  that the content script then gave back to the browser. */
@@ -426,7 +436,11 @@ chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.method && d.method !== 'GET') {
       recentPosts.set(d.url, Date.now());
-      if (recentPosts.size > 200) prune(recentPosts, POST_MEMORY_MS);
+      postsReady.then(() => {
+        prune(recentPosts, POST_MEMORY_MS);
+        for (const url of recentPosts.keys()) if (recentPosts.size > MAX_POSTS) recentPosts.delete(url);
+        return chrome.storage.session.set({ [POSTS_KEY]: [...recentPosts] });
+      }).catch(() => {});
     }
   },
   { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] },
@@ -564,6 +578,7 @@ async function takeOver(item, suggest) {
   try {
     await settingsReady;
     await pausedReady;
+    await postsReady;
     const why = keepReason(item);
     if (why) {
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${why}`);

@@ -51,6 +51,7 @@
 //      hang it with a made-up manifest;
 //      nothing from an incognito page is asked for with the normal profile's cookies;
 //      other sites get no more of the page's address than the browser would tell them;
+//      a slow form's file stays with the browser;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -198,6 +199,7 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="cross" href="${OTHER}/files/cross.zip" download="cross.zip">cross.zip (on another site)</a>
 <a id="named" href="${OTHER}/files/named.zip">named.zip (on another site)</a>
 <a id="silent" rel="noreferrer" href="/files/named.zip?here">named.zip (here, noreferrer)</a>
+<form method="post" action="/post/slow"><input type="hidden" name="q" value="1"><button id="slowpost" type="submit">slow export</button></form>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -340,6 +342,15 @@ const site = http.createServer((req, res) => {
       else res.once('drain', more);
     };
     return more();
+  }
+  if (u.pathname === '/post/slow') {
+    // The form's file takes a while to make; the same address asked with GET is something else.
+    const posted = req.method === 'POST';
+    req.resume();
+    return void setTimeout(() => {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="slow.csv"', 'Content-Length': 11 });
+      res.end(posted ? 'a,b\n1,2\n3,4' : 'not,the one');
+    }, posted ? 4000 : 0);
   }
   if (u.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'session=ok; Path=/; HttpOnly' });
@@ -1274,6 +1285,7 @@ async function safetyChecks() {
   await giveBackChecks();
   await crossSiteChecks();
   await refererChecks();
+  await formChecks();
   await incognitoChecks();
   await hostileManifestChecks();
 }
@@ -1363,6 +1375,21 @@ async function refererChecks() {
     await deleteItem(got);
   }
   await openPage(`${onRoot()}/safety`);
+}
+
+/** M6: a form whose file takes a while, and a worker that is stopped meanwhile. */
+async function formChecks() {
+  const opt = await extensionPage('options.html');
+  await click('#slowpost');
+  await sleep(700);
+  const s = (await cdp.send('Target.attachToTarget', { targetId: opt.targetId, flatten: true })).sessionId;
+  await cdp.send('ServiceWorker.enable', {}, s);
+  await cdp.send('ServiceWorker.stopAllWorkers', {}, s);
+  check('a slow form’s file, the worker stopped meanwhile: the browser has it', !!(await browserHas('slow.csv', Buffer.from('a,b\n1,2\n3,4'), 15000)), browserFiles().join(', '));
+  check('a slow form’s file: reIDM did not ask for it with GET', !itemFor(await reidmItems(), '/post/slow') && !log.some((l) => l.path === '/post/slow' && l.method === 'GET'));
+  await attachWorker();
+  await opt.close();
+  await forgetBrowserDownloads(['slow']);
 }
 
 /** M2: an incognito page's addresses are not asked for by the normal profile. The browser can't
