@@ -381,6 +381,15 @@ async function tabContext(tabOrId, fallbackIncognito = false) {
 
 const INCOGNITO_OFF = 'reIDM is off in incognito windows. Turn on "Also in incognito windows" in the extension\'s options to use it here.';
 
+/** Tabs of incognito windows: `webRequest` doesn't say in Chrome which its requests come from. */
+const incognitoTabs = new Set();
+const tabsKnown = chrome.tabs.query({}).then((tabs) => {
+  for (const t of tabs) if (t.incognito) incognitoTabs.add(t.id);
+}, () => {});
+chrome.tabs.onCreated.addListener((t) => {
+  if (t.incognito) incognitoTabs.add(t.id);
+});
+
 // ── things the browser must keep ────────────────────────────────────────
 
 /** Form submissions that turned into downloads. reIDM would fetch the URL with GET, which the
@@ -1433,6 +1442,7 @@ function readNextManifest() {
 
 function record(tabId, url, kind, extra = {}) {
   if (tabId === undefined || tabId < 0 || !okUrl(url) || isIgnored(url)) return;
+  if (incognitoTabs.has(tabId) && !settings.captureIncognito) return;
   if (!mediaByTab.has(tabId)) mediaByTab.set(tabId, new Map());
   const tab = mediaByTab.get(tabId);
   const prev = tab.get(url);
@@ -1476,6 +1486,9 @@ function manifestKey(url) {
 function noteManifest(tabId, url, extra, { from = '', store } = {}) {
   if (tabId === undefined || tabId < 0) return;
   record(tabId, url, 'stream', extra);
+  // This worker's requests are the normal profile's: the site would learn that both are the same
+  // person. An incognito page's manifest is listed as it is, without its qualities.
+  if (incognitoTabs.has(tabId)) return;
   const key = manifestKey(url);
   if (!manifestsFetched.has(tabId)) manifestsFetched.set(tabId, new Map());
   const done = manifestsFetched.get(tabId);
@@ -1501,8 +1514,13 @@ function noteManifest(tabId, url, extra, { from = '', store } = {}) {
   readNextManifest();
 }
 
-function onMediaRequest(d) {
+/** What a listener waits for: whose tab it is, and what the user wants of incognito ones. */
+const mediaRulesReady = Promise.all([settingsReady, tabsKnown]);
+
+async function onMediaRequest(d) {
   sniffed(d);
+  if (d.incognito) incognitoTabs.add(d.tabId); // Firefox says so
+  await mediaRulesReady;
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
   // Only listed for now. Any page can ask for any address, and an answer worth reading again has
   // to come first: see `onMediaResponse`.
@@ -1512,8 +1530,10 @@ function onMediaRequest(d) {
 
 // Many players fetch media from addresses with no recognisable extension. The response's own
 // Content-Type says what it is, and Content-Length/Content-Range how big.
-function onMediaResponse(d) {
+async function onMediaResponse(d) {
   sniffed(d);
+  if (d.incognito) incognitoTabs.add(d.tabId);
+  await mediaRulesReady;
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
   if (d.statusCode >= 300 || SEGMENT.test(d.url)) return;
   let mime = '';
@@ -1596,7 +1616,10 @@ function forgetTab(tabId) {
   persistMedia(tabId);
 }
 
-chrome.tabs.onRemoved.addListener(forgetTab);
+chrome.tabs.onRemoved.addListener((tabId) => {
+  forgetTab(tabId);
+  incognitoTabs.delete(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === 'loading' && info.url) {
     // A new document in the tab: the previous page's media is no longer relevant.
@@ -1797,6 +1820,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
   switch (msg.type) {
     case 'media': {
+      if (sender.tab && sender.tab.incognito) incognitoTabs.add(sender.tab.id);
       for (const m of (Array.isArray(msg.items) ? msg.items : []).slice(0, MAX_ITEMS_PER_MESSAGE)) {
         if (!m || !REPORTED_KINDS.has(m.kind)) continue;
         record(tabId, m.url, m.kind, { formats: cleanFormats(m.formats) });
@@ -1872,7 +1896,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'recent-captures':
       return answer(reply, chrome.storage.session.get(CAPTURES_KEY).then((o) => ({ items: o[CAPTURES_KEY] || [] }), () => ({ items: [] })));
     case 'open-grabber':
-      return answer(reply, tabContext(tabId).then((ctx) => openGrabber(tabId, msg.select, ctx.incognito)).then(() => ({ ok: true })));
+      return answer(reply, tabContext(tabId).then((ctx) => openGrabber(tabId, msg.select, ctx.incognito)));
     case 'wake':
       // A dialog whose worker stopped: starting this one has already settled what it held.
       return answer(reply, reconciled.then(() => ({ ok: true })));
@@ -1905,13 +1929,16 @@ chrome.runtime.onInstalled.addListener(() => {
 /** The grabber, for a tab. `select: 'files'` ticks the links to files, so "all links" is one
  *  look and one press rather than hundreds of pages queued blind. */
 async function openGrabber(tabId, select, incognito = false) {
-  if (!Number.isInteger(tabId)) return;
+  if (!Number.isInteger(tabId)) return { ok: false, error: 'there is no page to look at' };
+  await settingsReady;
+  if (incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const q = new URLSearchParams({ tab: String(tabId) });
   if (select === 'files') q.set('select', 'files');
   // The source tab may be closed before the grabber hands anything over; carry its window's
   // incognito state along so the cookies still come from the right store.
   if (incognito) q.set('inc', '1');
   await chrome.tabs.create({ url: chrome.runtime.getURL(`grabber.html?${q}`) });
+  return { ok: true };
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -1929,7 +1956,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   if (info.menuItemId === MENU.grab || info.menuItemId === MENU.page) {
-    if (tab) openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
+    if (!tab) return;
+    const r = await openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
+    if (!r.ok) notify('the grabber did not open', r.error);
   }
 });
 
@@ -1955,4 +1984,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, syncPageHook: () => syncPageHook() };

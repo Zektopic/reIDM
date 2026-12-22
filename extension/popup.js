@@ -218,7 +218,8 @@ $('downloadSelected').addEventListener('click', () => {
 
 $('grab').addEventListener('click', async () => {
   if (!tab) return;
-  await ask({ type: 'open-grabber', tabId: tab.id });
+  const r = await ask({ type: 'open-grabber', tabId: tab.id });
+  if (r && !r.ok) return say(r.error, 'err');
   window.close();
 });
 

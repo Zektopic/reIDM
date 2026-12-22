@@ -299,7 +299,7 @@ most people need are at the top; the rest are under **Advanced**.
 | File types | The built-in list | Space-separated extensions; `R0*` style wildcards work. |
 | Leave downloads smaller than (KB) | 0 | 0 takes everything. |
 | Never take downloads from these sites | — | One host per line; subdomains are included. |
-| Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's. |
+| Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's: a stream's qualities are not looked up there, and the grabber shows no thumbnails and asks for sizes without cookies. |
 | Ask before each download | on | The *Download file info* dialog — name, folder, size; Start download, Download later, Cancel — for downloads the extension takes, clicked file links, the right-click menu, the popup and a video's qualities. Off: they start at once, except programs a page starts by itself, and links offered to [refresh a waiting download](#refreshing-an-expired-address). |
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
 | Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |

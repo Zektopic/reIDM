@@ -49,6 +49,7 @@
 //      a download that can't be resumed is started again;
 //      a page can't use the extension to make requests with the user's SameSite=Strict cookies, nor
 //      hang it with a made-up manifest;
+//      nothing from an incognito page is asked for with the normal profile's cookies;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -1268,6 +1269,7 @@ async function safetyChecks() {
   await wrongFileChecks();
   await giveBackChecks();
   await crossSiteChecks();
+  await incognitoChecks();
   await hostileManifestChecks();
 }
 
@@ -1339,6 +1341,50 @@ async function crossSiteChecks() {
   await deleteItem(got);
   await noDialog();
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+}
+
+/** M2: an incognito page's addresses are not asked for by the normal profile. The browser can't
+ *  be told to allow the extension in incognito from here, so the worker is told a tab is. */
+async function incognitoChecks() {
+  const TAB = 990001;
+  const note = (n) => inWorker(`(async () => {
+    const before = reidm.stats.manifestFetches;
+    reidm.incognitoTabs.add(${TAB});
+    reidm.noteManifest(${TAB}, '${onRoot()}/hls/master.m3u8?${n}', {}, { from: '${onRoot()}' });
+    await new Promise((r) => setTimeout(r, 600));
+    const key = 'reidm-media:${TAB}';
+    return { fetched: reidm.stats.manifestFetches - before, listed: ((await chrome.storage.session.get(key))[key] || []).length };
+  })()`);
+  const off = await note(1);
+  check('incognito, switch off: nothing on the page is noted or asked for', off.fetched === 0 && off.listed === 0, JSON.stringify(off));
+  const opt = await extensionPage('options.html');
+  await inWorker(`(() => { const real = chrome.tabs.get; chrome.tabs.get = async (id) => (id === ${TAB} ? { id, incognito: true, url: '${onRoot()}/gallery' } : real.call(chrome.tabs, id)); return true; })()`);
+  const refused = await opt.run(`chrome.runtime.sendMessage({ type: 'open-grabber', tabId: ${TAB} })`);
+  await sleep(500);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  check('incognito, switch off: the grabber does not open, and says why', !!refused && refused.ok === false && /incognito/.test(refused.error) && !targetInfos.some((t) => t.url.includes('grabber.html')), JSON.stringify(refused));
+  await inWorker('chrome.storage.sync.set({ captureIncognito: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  const on = await note(2);
+  check('incognito, switch on: a manifest is listed but not read with the normal profile', on.fetched === 0 && on.listed === 1, JSON.stringify(on));
+  await inWorker('chrome.storage.sync.set({ captureIncognito: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await inWorker(`reidm.incognitoTabs.delete(${TAB})`);
+  await opt.close();
+
+  // The grabber itself, for a page that was incognito.
+  await openPage(`${onRoot()}/`); // the session cookie
+  await openPage(`${onRoot()}/gallery`);
+  const tabId = await inWorker(`chrome.tabs.query({}).then(t => t.find(x => x.url.endsWith('/gallery')).id)`);
+  const from = log.length;
+  const g = await extensionPage(`grabber.html?tab=${tabId}&inc=1`);
+  const rows = await waitFor('grabber rows', () => g.run(`document.querySelectorAll('#rows tr').length`));
+  const view = await g.run(`({ thumbs: document.querySelectorAll('#rows img').length, title: document.title })`);
+  check('incognito grabber: no thumbnails are fetched, and the tab does not name the page', !!rows && view.thumbs === 0 && !/gallery/.test(view.title), JSON.stringify(view));
+  await g.run(`document.getElementById('sizes').click()`);
+  const sized = await waitFor('the sizes', async () => (/Sizes checked/.test(await g.run(`document.getElementById('msg').textContent`)) ? true : null));
+  const own = log.slice(from).filter((l) => l.site === 'none' && l.mode === 'cors');
+  check('incognito grabber: sizes are asked for without cookies', !!sized && own.length > 0 && !own.some((l) => l.cookie), JSON.stringify(own.slice(0, 3)));
+  await g.close();
+  await openPage(`${onRoot()}/safety`);
 }
 
 /** What an update does to the extension. */
