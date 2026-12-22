@@ -196,8 +196,9 @@ fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize
         let r: Box<dyn Read> = if gz { Box::new(flate2::read::GzDecoder::new(f)) } else { Box::new(f) };
         Ok(::tar::Archive::new(r))
     };
-    // A first pass for the sizes: the headers say what each file holds.
-    let total: u64 = open()?.entries()?.filter_map(|e| e.ok().map(|e| e.header().size().unwrap_or(0))).sum();
+    // A first pass for the sizes. The entry's, not its header's: a large file's is in an extended
+    // header before it, and the plain one may say anything.
+    let total: u64 = open()?.entries()?.filter_map(|e| e.ok().map(|e| e.size())).fold(0, u64::saturating_add);
     room(total, free)?;
     std::fs::create_dir_all(dest)?;
     let mut a = open()?;
@@ -430,6 +431,28 @@ mod tests {
         // Too big for the space there is: nothing written.
         let err = extract(&a, Some(1), None).unwrap_err().to_string();
         assert!(err.contains("more than"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_tar_whose_real_size_is_in_an_extended_header_is_measured_by_it() {
+        let d = dir("pax");
+        let a = d.join("big.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(std::fs::File::create(&a).unwrap(), flate2::Compression::fast());
+            let mut t = ::tar::Builder::new(gz);
+            t.append_pax_extensions([("size", b"3000000".as_slice())]).unwrap();
+            // The plain header says there is nothing in it.
+            let mut h = ::tar::Header::new_ustar();
+            h.set_size(0);
+            h.set_mode(0o644);
+            h.set_entry_type(::tar::EntryType::Regular);
+            t.append_data(&mut h, "zeros.bin", std::io::repeat(0).take(3_000_000)).unwrap();
+            t.into_inner().unwrap().finish().unwrap();
+        }
+        let e = extract(&a, Some(1_000_000), None).unwrap_err().to_string();
+        assert!(e.contains("more than"), "{e}");
+        assert!(!d.join("big").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

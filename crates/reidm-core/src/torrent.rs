@@ -62,6 +62,10 @@ pub struct TorrentStatus {
     pub folder: Option<PathBuf>,
     /// Uploaded to others, in total.
     pub uploaded: u64,
+    /// What of `uploaded` the engine has counted since it last started the torrent: its own count
+    /// begins at nothing each time, and after every restart of reIDM.
+    #[serde(skip)]
+    counted: u64,
     /// Peers connected now.
     pub peers: u32,
     /// Sharing it with others now that it is complete.
@@ -724,10 +728,11 @@ impl Manager {
         // 500 ms for every torrent: look first, and only write when a number moved, so an idle
         // seed doesn't rewrite the list.
         let Some(it) = db.items.get(&id) else { return false };
+        let fresh = |t: &TorrentStatus| st.uploaded_bytes.checked_sub(t.counted).unwrap_or(st.uploaded_bytes);
         let same = it.downloaded == st.progress_bytes
             && it.size == Some(st.total_bytes)
             && it.torrent.as_ref().is_none_or(|t| {
-                t.uploaded == st.uploaded_bytes && t.peers == peers && t.files.iter().map(|f| f.done).eq(st.file_progress.iter().copied().take(t.files.len()))
+                t.counted == st.uploaded_bytes && t.peers == peers && t.files.iter().map(|f| f.done).eq(st.file_progress.iter().copied().take(t.files.len()))
             });
         if same {
             return false;
@@ -736,7 +741,8 @@ impl Manager {
         it.downloaded = st.progress_bytes;
         it.size = Some(st.total_bytes);
         if let Some(t) = it.torrent.as_mut() {
-            t.uploaded = st.uploaded_bytes;
+            t.uploaded += fresh(t);
+            t.counted = st.uploaded_bytes;
             t.peers = peers;
             for (f, done) in t.files.iter_mut().zip(&st.file_progress) {
                 f.done = *done;
@@ -1123,6 +1129,8 @@ fn torrent_share(global: u64, torrents: usize, all: usize) -> u64 {
 /// Finished torrents that are seeding: keep their numbers current, and stop each once it has
 /// shared as much as the share ratio says. Ends when the manager does.
 async fn watch_seeding(me: std::sync::Weak<Inner>) {
+    // Those stopped while downloads are held (a metered connection, a data quota used up).
+    let mut waiting: HashSet<u64> = HashSet::new();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let Some(inner) = me.upgrade() else { return };
@@ -1144,9 +1152,18 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
         let mut changed = false;
         for (id, hash) in seeding {
             let Some(h) = Manager::handle(&s, &hash) else { continue };
+            // Sharing uses the connection as much as downloading does.
+            if m.hold().is_some() {
+                if !h.is_paused() && bounded(s.pause(&h)).await.is_ok() {
+                    waiting.insert(id);
+                }
+            } else if waiting.remove(&id) {
+                let _ = bounded(s.unpause(&h)).await;
+            }
             let st = h.stats();
             changed |= m.record(id, &st);
-            let reached = ratio >= 0.0 && st.total_bytes > 0 && st.uploaded_bytes as f64 >= ratio * st.total_bytes as f64;
+            let uploaded = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or(0, |t| t.uploaded);
+            let reached = ratio >= 0.0 && st.total_bytes > 0 && uploaded as f64 >= ratio * st.total_bytes as f64;
             if reached {
                 let _ = bounded(s.pause(&h)).await;
                 if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
@@ -1254,6 +1271,70 @@ mod tests {
         assert!(is_torrent_url("https://example.org/get/file.TORRENT?token=1"));
         assert!(!is_torrent_url("https://example.org/debian-13.iso"));
         assert!(!is_torrent_url("https://example.org/torrent?x=1"));
+    }
+
+    /// A manager off the network, and download 1 of it: a torrent of one small file, complete and
+    /// shared by its engine.
+    async fn sharing(name: &str) -> (Manager, PathBuf, Arc<librqbit::ManagedTorrent>) {
+        let d = std::env::temp_dir().join(format!("reidm-share-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dl = d.join("dl");
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(dl.join("a.bin"), vec![3u8; 100_000]).unwrap();
+        let m = Manager::open(&d.join("data"), dl.clone(), 2).unwrap();
+        m.update_settings(crate::SettingsPatch { torrent_dht: Some(false), torrent_port: Some(0), ..Default::default() }).unwrap();
+        let made = librqbit::create_torrent(&dl.join("a.bin"), librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(65536) }, &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
+        let hash = made.info_hash().as_string();
+        let opts = AddTorrentOptions { output_folder: Some(dl.to_string_lossy().into()), overwrite: true, ..Default::default() };
+        let h = m.session().await.unwrap().add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), Some(opts)).await.unwrap().into_handle().unwrap();
+        let id = m.add_with(crate::Request { url: format!("magnet:?xt=urn:btih:{hash}"), ..Default::default() }, crate::AddOptions { later: true, ..Default::default() }).unwrap().id;
+        assert_eq!(id, 1);
+        if let Some(it) = m.0.db.lock().unwrap().items.get_mut(&id) {
+            it.status = Status::Done;
+            it.torrent = Some(TorrentStatus { info_hash: hash, seeding: true, ..Default::default() });
+        }
+        (m, d, h)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sharing_waits_with_the_downloads_while_the_connection_is_metered() {
+        let (m, d, h) = sharing("hold").await;
+        let becomes = |paused: bool| {
+            let h = h.clone();
+            async move {
+                let end = Instant::now() + Duration::from_secs(15);
+                while h.is_paused() != paused {
+                    assert!(Instant::now() < end, "paused: {}, not {paused}", h.is_paused());
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        becomes(false).await;
+        m.set_hold(Some("the connection is metered".into()));
+        becomes(true).await;
+        assert!(m.get(1).unwrap().torrent.unwrap().seeding, "it is not over, only waiting");
+        m.set_hold(None);
+        becomes(false).await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_was_uploaded_before_a_restart_still_counts() {
+        let (m, d, h) = sharing("total").await;
+        // The engine counts from nothing each time a torrent is started.
+        let mut st = h.stats();
+        for (now, total) in [(40, 40), (70, 70), (70, 70), (5, 75), (30, 100)] {
+            st.uploaded_bytes = now;
+            m.record(1, &st);
+            assert_eq!(m.get(1).unwrap().torrent.unwrap().uploaded, total);
+        }
+        // And reIDM itself, started again, from what the list says.
+        assert!(m.flush());
+        let m2 = Manager::open(&d.join("data"), d.join("dl"), 2).unwrap();
+        st.uploaded_bytes = 50;
+        m2.record(1, &st);
+        assert_eq!(m2.get(1).unwrap().torrent.unwrap().uploaded, 150);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -438,7 +438,8 @@ raised or set to 0.
 
 **Wait while the connection is metered** (Options › Advanced): when Windows, or NetworkManager on
 Linux, marks the connection as metered — a phone's hotspot, a capped mobile plan — downloads wait,
-and carry on by themselves on an unmetered one. reIDM asks the system once a minute. macOS doesn't
+and carry on by themselves on an unmetered one. Finished torrents stop sharing meanwhile too. reIDM
+asks the system once a minute. macOS doesn't
 say whether a connection is metered, so there this does nothing.
 
 **The browser's sign-in cookies** (Options › Advanced › *Use the browser's sign-in cookies only

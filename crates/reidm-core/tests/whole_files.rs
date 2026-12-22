@@ -6,7 +6,7 @@
 mod http_server;
 
 use http_server::{http, ranged, reply};
-use reidm_core::{AddOptions, Checksum, Delete, Item, Manager, Request, SettingsPatch, Status};
+use reidm_core::{AddOptions, Checksum, CookieMode, CookiePolicy, Delete, Item, Manager, Request, SettingsPatch, Status};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -231,4 +231,36 @@ async fn a_server_that_is_busy_for_a_moment_is_not_held_to_one_connection() {
     assert_eq!(it.status, Status::Done);
     assert!(std::fs::read(&it.path).unwrap() == data);
     assert!(m.host_limits().is_empty(), "nothing was learnt from it: {:?}", m.host_limits());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_address_elsewhere_is_not_sent_the_old_ones_cookies() {
+    let data = body(50_000, 8);
+    let sent = data.clone();
+    let srv = http(move |a, _, s| ranged(a, s, &sent));
+    let (m, _d, dl) = manager("elsewhere");
+    let secret = Request { url: srv.url("/a.bin"), dir: Some(dl), cookie: Some("session=1".into()), authorization: Some("Bearer t".into()), referer: Some("http://page.example/".into()), ..Default::default() };
+    let id = m.add_with(secret, LATER).unwrap().id;
+    // The same server by another name, so another site to a browser.
+    m.refresh_address(id, Request { url: srv.url("/b.bin").replace("127.0.0.1", "localhost"), ..Default::default() }).await.unwrap();
+    assert_eq!(ended(&m, id).await.status, Status::Done);
+    let asked = srv.asked.lock().unwrap().clone();
+    assert!(!asked.is_empty());
+    for a in asked {
+        assert_eq!((a.header("cookie"), a.header("authorization")), (None, None), "{}", a.path);
+        assert_eq!(a.header("referer"), Some("http://page.example/"), "the page it was on is no secret, and often needed");
+    }
+    // On the same site they stay, as before.
+    let (m, _d, dl) = manager("samesite");
+    let id = m.add_with(Request { url: srv.url("/c.bin"), dir: Some(dl), cookie: Some("session=1".into()), ..Default::default() }, LATER).unwrap().id;
+    srv.asked.lock().unwrap().clear();
+    m.refresh_address(id, Request { url: srv.url("/d.bin"), ..Default::default() }).await.unwrap();
+    assert_eq!(ended(&m, id).await.status, Status::Done);
+    assert!(srv.asked.lock().unwrap().iter().all(|a| a.header("cookie") == Some("session=1")));
+    // The setting that keeps the browser's cookies from a site holds for a refreshed address too.
+    m.update_settings(SettingsPatch { browser_cookies: Some(CookiePolicy { mode: CookieMode::None, ..Default::default() }), ..Default::default() }).unwrap();
+    let id = m.add_with(Request { url: srv.url("/e.bin"), ..Default::default() }, LATER).unwrap().id;
+    srv.asked.lock().unwrap().clear();
+    m.refresh_address(id, Request { url: srv.url("/f.bin"), cookie: Some("session=2".into()), ..Default::default() }).await.unwrap();
+    assert!(srv.asked.lock().unwrap().iter().all(|a| a.header("cookie").is_none()));
 }

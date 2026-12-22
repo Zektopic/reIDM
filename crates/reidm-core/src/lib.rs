@@ -41,7 +41,7 @@ pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyK
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2428,6 +2428,13 @@ impl Manager {
         // leaves it exactly as it was.
         let item = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
         let mut req = item.request.clone();
+        // What signs in at the old site is nobody else's business. (The page the link was on is
+        // still where it was, and many servers want to hear of it.)
+        let old = url::Url::parse(&req.url).ok();
+        if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
+            req.cookie = None;
+            req.authorization = None;
+        }
         req.url = u.to_string();
         if new.referer.is_some() {
             req.referer = new.referer;
@@ -2438,6 +2445,10 @@ impl Manager {
         if new.user_agent.is_some() {
             req.user_agent = new.user_agent;
         }
+        if new.authorization.is_some() {
+            req.authorization = new.authorization;
+        }
+        self.cookie_policy(&mut req);
         let p = self.probe(&req.url, &Self::headers(&req)).await.context("the new address could not be reached")?;
         Self::same_file(&item, &p)?;
 
@@ -2498,7 +2509,8 @@ impl Manager {
             // yt-dlp first, and `reidm list` reads the saved list.
             me.save();
             let began = Instant::now();
-            let res = me.run(id, live.clone()).await;
+            // A panic would leave the download running for ever, and its place taken.
+            let res = std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again")));
             let took = began.elapsed().as_secs();
             let st = match res {
                 Ok(true) => Status::Done,
@@ -2665,6 +2677,8 @@ impl Manager {
 
     /// Returns Ok(true) when finished, Ok(false) when paused/cancelled.
     async fn run(&self, id: u64, live: Live) -> Result<bool> {
+        #[cfg(test)]
+        self.0.faults.run();
         let mut item = self.get(id).ok_or_else(|| anyhow!("vanished"))?;
         if let Some(why) = self.short_of_space(&item).await {
             live.stop_for_space(why);
@@ -3493,11 +3507,17 @@ mod tests {
         /// How long every flush takes, in milliseconds, and whether one is under way.
         pub(super) sync_ms: AtomicU64,
         pub(super) syncing: AtomicBool,
+        /// The next run of a download panics.
+        panic: AtomicBool,
     }
 
     impl Faults {
         pub(super) fn free_space(&self) -> Option<u64> {
             self.free_space.load(Ordering::SeqCst).checked_sub(1)
+        }
+
+        pub(super) fn run(&self) {
+            assert!(!self.panic.swap(false, Ordering::SeqCst), "simulated");
         }
 
         pub(super) fn sync(&self) {
@@ -3794,6 +3814,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         m.remove(id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_panics_fails_and_frees_its_place() {
+        let port = serve(vec![1u8; 1000]);
+        let dir = std::env::temp_dir().join(format!("reidm-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+        m.update_settings(SettingsPatch { max_concurrent: Some(1), ..Default::default() }).unwrap();
+        m.0.faults.panic.store(true, Ordering::SeqCst);
+        let ids: Vec<u64> = (0..2).map(|i| m.add(Request { url: format!("http://127.0.0.1:{port}/{i}.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap()).collect();
+        let end = Instant::now() + Duration::from_secs(10);
+        while m.get(ids[1]).unwrap().status != Status::Done {
+            assert!(Instant::now() < end, "{:?}, behind {:?}", m.get(ids[1]).unwrap().status, m.get(ids[0]).unwrap().status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(m.get(ids[0]).unwrap().status, Status::Failed(_)), "{:?}", m.get(ids[0]).unwrap().status);
+        m.resume(ids[0]).unwrap();
+        wait_for("the first one, tried again", || m.get(ids[0]).unwrap().status == Status::Done);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
