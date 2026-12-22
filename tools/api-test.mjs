@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = path.join(ROOT, 'target', 'release', 'reidm');
+const BIN = process.env.REIDM_BIN || path.join(ROOT, 'target', 'release', 'reidm');
 const UI = 61402;
 const LOCAL = 61401;
 const SITE = 61490;
@@ -85,6 +85,8 @@ const env = {
   XDG_CACHE_HOME: path.join(home, '.cache'),
   REIDM_DATA_DIR: data,
   REIDM_UI_PORT: String(UI),
+  // `reidm ui` opens a browser: a stand-in writes down the address instead.
+  PATH: `${path.join(run, 'bin')}${path.delimiter}${process.env.PATH}`,
   RUST_LOG: 'reidm=warn,reidm_core=warn',
 };
 const svc = spawn(BIN, ['daemon', '--dir', dl], { env, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -217,6 +219,22 @@ try {
     const removed = await cli(['rm', String(cliItem.id)]);
     check('cli rm works', removed.code === 0, removed.out.slice(0, 120));
     check('cli rm removed it', (await api('GET', `/api/downloads/${cliItem.id}`)).status === 404);
+  }
+
+  // 9. The web view: its page holds no token, and `reidm ui`'s address lets one tab in, once.
+  const page = await (await fetch(`http://127.0.0.1:${UI}/`)).text();
+  check('the web view is served without the token', page.includes('<title>reIDM</title>') && !page.includes(token));
+  if (process.platform === 'linux') {
+    const opened = path.join(run, 'opened');
+    fs.mkdirSync(path.join(run, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(run, 'bin', 'xdg-open'), `#!/bin/sh\nprintf %s "$1" > '${opened}'\n`, { mode: 0o755 });
+    const ui = await cli(['ui']);
+    const address = await until('reidm ui opens an address', () => fs.existsSync(opened) && fs.readFileSync(opened, 'utf8'), 5000);
+    check('cli ui prints the address it opens', ui.code === 0 && ui.out.includes(address) && !address.includes(token), ui.out);
+    const enter = () => fetch(`http://127.0.0.1:${UI}/api/page-token`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: new URL(address).hash.slice(1) }) });
+    const first = await enter();
+    check('its code is worth the token', first.ok && (await first.json()).token === token, `${first.status}`);
+    check('and only once', (await enter()).status === 401);
   }
 
   await api('POST', '/api/shutdown');

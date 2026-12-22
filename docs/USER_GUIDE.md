@@ -770,4 +770,5 @@ its file, where it started.
 | `parts/` | unfinished downloads; a leftover belongs to a download removed without *delete the file*, and is safe to delete |
 
 **The web view.** `reidm ui` opens the same list in a web browser at `http://127.0.0.1:61002/` —
-handy over SSH or on a machine without a desktop.
+handy over SSH or on a machine without a desktop, where you open the address it prints. That
+address lets one browser tab in; for another one, run `reidm ui` again.
