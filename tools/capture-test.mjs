@@ -45,6 +45,8 @@
 //  16. somebody always has the file, and nobody else gets the user's cookies (the audit of
 //      December 2026):
 //      a tab left open while the extension was updated still downloads;
+//      a web page is not taken in place of the file;
+//      a download that can't be resumed is started again;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -148,10 +150,11 @@ const FILES = {
   '/files/other.zip': body(170 << 10, 26),
   // Check 16.
   '/files/after.zip': body(50 << 10, 31),
+  '/dl/once': body(52 << 10, 32),
 };
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
-const SLOW = { '/slow/a': body(600 << 10, 21), '/slow/b': body(700 << 10, 22) };
+const SLOW = { '/slow/a': body(600 << 10, 21), '/slow/b': body(700 << 10, 22), '/slow/lost': body(400 << 10, 33) };
 const log = [];
 
 const PAGE = `<!doctype html><html><head><title>capture test</title>
@@ -184,6 +187,8 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <style>a,button{display:block;margin:4px;font:14px sans-serif}</style></head><body>
 <a id="here" href="#here">here (goes nowhere)</a>
 <a id="after" href="/files/after.zip">after.zip (the extension was updated since)</a>
+<a id="once" href="/dl/once">once (a one-time link)</a>
+<a id="lost" href="/slow/lost">lost (cannot be resumed)</a>
 </body></html>`;
 
 // A live HLS stream whose player polls its playlists every second (H4).
@@ -274,7 +279,7 @@ const site = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(ytPlayer('BBBBBBBBBBB', 'Video B', 22)));
   }
-  if (SLOW[u.pathname]) {
+  if (SLOW[u.pathname] && !(u.pathname === '/slow/lost' && req.headers.range)) {
     const data = SLOW[u.pathname];
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${path.basename(u.pathname)}.bin"`, 'Content-Length': data.length });
     let at = 0;
@@ -291,6 +296,11 @@ const site = http.createServer((req, res) => {
     // reIDM checks with a ranged request; the browser's own request has none.
     res.writeHead(403);
     return res.end('no');
+  }
+  if (u.pathname === '/dl/once' && req.headers.range) {
+    // The browser used the link; whoever asks next gets a page about it.
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end('<!doctype html><title>This link has been used</title>');
   }
   if (u.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'session=ok; Path=/; HttpOnly' });
@@ -1221,6 +1231,8 @@ async function safetyChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
   await openPage(`${onRoot()}/safety`);
   await leftOverTabChecks();
+  await wrongFileChecks();
+  await giveBackChecks();
 }
 
 /** The browser itself downloaded `name`, whole. */
@@ -1230,6 +1242,38 @@ const browserHas = (name, data, ms) => waitFor(`${name} in the browser folder`, 
 }, ms);
 /** What the extension itself asked `p` for since `from`, or reIDM did: anything but the page. */
 const notThePage = (from, p) => log.slice(from).filter((l) => l.path === p && (l.site === 'none' || !l.site) && l.mode !== 'navigate');
+
+/** H3: reIDM's own request is answered with a web page, as for a link that works once. */
+async function wrongFileChecks() {
+  await click('#once');
+  check('one-time link: the browser keeps the real file, intact', !!(await browserHas('once.bin', FILES['/dl/once'])), browserFiles().join(', '));
+  check('one-time link: reIDM did not save the web page in its place', !itemFor(await reidmItems(), '/dl/once'));
+  await forgetBrowserDownloads(['once']);
+}
+
+/** H1: reIDM refuses, and the browser can't resume its copy: it is started again. */
+async function giveBackChecks() {
+  // The next resume fails as Chrome's own does for a download it can't go on with.
+  await inWorker(`(() => { const real = chrome.downloads.resume; chrome.downloads.resume = (id, cb) => { chrome.downloads.resume = real; real.call(chrome.downloads, 987654, cb); }; return true; })()`);
+  await click('#lost');
+  check('cannot be resumed: the browser starts it again and has it, intact', !!(await browserHas('lost.bin', SLOW['/slow/lost'], 15000)), JSON.stringify(await browserDownloads()));
+  const left = await waitFor('the held copy to go', async () => ((await browserDownloads()).filter((x) => x.url.includes('/slow/lost')).length === 1 ? true : null), 5000);
+  check('cannot be resumed: the held copy is not left behind', !!left, JSON.stringify(await browserDownloads()));
+  const r = (await recent())[0];
+  check('cannot be resumed: "Just now" says the browser kept it', !!r && /lost/.test(r.url) && !!r.error && !r.nothing, JSON.stringify(r));
+  await forgetBrowserDownloads(['lost']);
+
+  // The extension is reloaded while the dialog asks: that is not a Cancel.
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await click('#lost');
+  const d = await dialog();
+  if (d) await dialogShowing(d, /slow\/lost/);
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => true)');
+  await reloadExtension();
+  check('reloaded while a download is held: the browser has it, intact', !!d && !!(await browserHas('lost.bin', SLOW['/slow/lost'], 15000)), JSON.stringify(await browserDownloads()));
+  await forgetBrowserDownloads(['lost']);
+  await openPage(`${onRoot()}/safety`);
+}
 
 /** What an update does to the extension. */
 async function reloadExtension() {

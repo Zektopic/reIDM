@@ -51,8 +51,10 @@ The build makes three changes to the shared sources:
 
 Firefox has no `chrome.downloads.onDeterminingFilename`. The worker's non-Chromium path pauses a
 download when it is created and offers it; reIDM's taking the file cancels the browser's copy, and
-declining resumes it. A very small file may finish before the pause lands, and then stays with
-Firefox. Links, the right-click menu, the video picker, playlists and the grabber are unchanged.
+declining gives it back. In Firefox a pause is a cancel that keeps what has arrived so far, so a
+download caught before its first bytes can't be resumed: `giveBack()` then starts it again, in its
+own container, and says so if even that fails. A very small file may finish before the pause
+lands, and then stays with Firefox. Links, the right-click menu, the video picker, playlists and the grabber are unchanged.
 
 ## How it works
 

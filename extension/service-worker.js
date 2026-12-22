@@ -65,6 +65,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 const VERSION = chrome.runtime.getManifest().version;
 const NATIVE_HOST = 'com.zektopic.reidm';
+/** Firefox refuses calls with properties Chrome has and it doesn't, and the other way round. */
+const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
 /** This worker's identity, written next to every download it holds; see `reconcilePending`. */
 const INSTANCE = crypto.randomUUID();
 const api = (path, port = settings.port) => `http://127.0.0.1:${port}${path}`;
@@ -421,11 +423,53 @@ function keepReason(item) {
   return null;
 }
 
+const isHtml = (mime) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(mime || '');
+
 const callback = (fn) => new Promise((resolve) => fn(() => resolve(!chrome.runtime.lastError)));
 const cancelAndErase = async (id) => {
   await callback((done) => chrome.downloads.cancel(id, done));
   await callback((done) => chrome.downloads.erase({ id }, done));
 };
+
+/**
+ * Let the browser go on with a download held here; `item` is what the browser says about it.
+ * True when the browser has the file or is fetching it, false when nobody is: that has to be told
+ * to the user, not hoped away.
+ */
+async function giveBack(item) {
+  // Firefox settles `resume` only once the whole file has arrived, so after a moment the answer
+  // is read off the download itself.
+  const moment = new Promise((resolve) => setTimeout(resolve, 500));
+  if (await Promise.race([callback((done) => chrome.downloads.resume(item.id, done)), moment])) return true;
+  const [d] = await chrome.downloads.search({ id: item.id }).catch(() => []);
+  if (d && (d.state === 'complete' || (d.state === 'in_progress' && !d.paused))) return true;
+  // Not to be resumed. In Firefox a pause is a cancel, and one that came before the first bytes
+  // (or any on a *Save Link As*) leaves nothing to resume from. So the browser fetches the file
+  // again, as this extension's own download, which `keepReason` leaves alone.
+  const again = { url: item.url };
+  if (FIREFOX) {
+    Object.assign(again, { incognito: !!item.incognito, cookieStoreId: item.cookieStoreId || undefined });
+    if (item.referrer) again.headers = [{ name: 'Referer', value: item.referrer }];
+  } else if (item.incognito) return false; // Chrome would fetch it with the normal profile
+  // Once more without the name, should the browser object to that.
+  for (const filename of new Set([baseName(item.filename) || undefined, undefined])) {
+    try {
+      await chrome.downloads.download({ ...again, filename });
+      await cancelAndErase(item.id);
+      return true;
+    } catch (e) {
+      console.warn('reIDM: the browser would not start a download again', e);
+    }
+  }
+  return false;
+}
+
+/** Nobody is downloading `item`, and only the user can change that. */
+function sayLost(item, error) {
+  const name = baseName(item.filename) || nameFromUrl(item.url) || item.url;
+  recordCapture({ url: item.url, filename: name, error, nothing: true });
+  notify('nobody is downloading this file', `${name}: ${error}, and the browser could not go on with it. Click its link again.`);
+}
 
 /** The core hand-off. `suggest` releases Chrome's filename decision; it must be called exactly
  *  once, and — when reIDM took the download — only after the browser's copy is cancelled, or
@@ -442,6 +486,19 @@ async function takeOver(item, suggest) {
     }
   };
   let paused = false;
+  /** Decided that the browser's copy isn't wanted: nothing may bring it back. */
+  let unwanted = false;
+  /** reIDM doesn't get it after all. What the dialog, *Just now* and the notification say about
+   *  the browser's copy is what really became of it. */
+  const leave = async (error, { choice, quiet } = {}) => {
+    const kept = !paused || (await giveBack(item));
+    release();
+    await pendingDelete(item.id);
+    if (choice) choice.report({ ok: false, error, lost: !kept });
+    if (!kept) return sayLost(item, error);
+    recordCapture({ url: item.finalUrl || item.url, filename: baseName(item.filename) || nameFromUrl(item.url), error });
+    if (!quiet) notify('the browser kept the download', error);
+  };
   try {
     await settingsReady;
     await pausedReady;
@@ -453,6 +510,9 @@ async function takeOver(item, suggest) {
 
     // The reversible half first: stop the transfer while reIDM is asked.
     paused = await callback((done) => chrome.downloads.pause(item.id, done));
+    // Caught on creation (Firefox), one that can't be paused has already arrived: it is the
+    // browser's, and fetching it a second time would help nobody.
+    if (!paused && !chrome.downloads.onDeterminingFilename) return release();
     await pendingSet(item.id, { url: item.url, paused, stage: 'asking' });
 
     const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
@@ -464,6 +524,11 @@ async function takeOver(item, suggest) {
       cookie: await cookieHeader(url, store),
       user_agent: navigator.userAgent,
       verify: true,
+      // reIDM asks for the address a second time, and the answer may be another one: a used
+      // one-time link, "please sign in". What the browser already knows about the file tells the
+      // two apart, so the real one isn't given up for a web page about it.
+      refuse_html: !isHtml(item.mime),
+      expect_size: item.totalBytes > 0 ? item.totalBytes : undefined,
     };
     const armed = await refreshArmed(url);
     // The browser's copy stays paused, and its "Save as" unopened, while the user decides.
@@ -479,21 +544,18 @@ async function takeOver(item, suggest) {
       refresh: armed,
     });
     if (choice.action === 'cancel') {
-      // Cancel: nobody downloads it, neither reIDM nor the browser.
+      // Cancel: nobody downloads it, neither reIDM nor the browser. Noted first, as below, so
+      // that a worker that dies in between doesn't have the next one bring it back.
+      unwanted = true;
+      await pendingSet(item.id, { url: item.url, paused, stage: 'cancelled' });
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
       recordCapture({ url, filename: details.filename, outcome: 'cancelled' });
       return;
     }
-    if (choice.action === 'release') {
-      // Nobody answered: the browser downloads it, as if reIDM weren't there.
-      if (paused) await callback((done) => chrome.downloads.resume(item.id, done));
-      release();
-      await pendingDelete(item.id);
-      recordCapture({ url, filename: details.filename, error: choice.reason || 'no answer' });
-      return;
-    }
+    // Nobody answered: the browser downloads it, as if reIDM weren't there.
+    if (choice.action === 'release') return await leave(choice.reason || 'no answer', { choice, quiet: true });
     details.filename = choice.filename || details.filename;
     if (choice.action === 'later') details.later = true;
     Object.assign(details, refreshFields(choice, armed));
@@ -504,8 +566,9 @@ async function takeOver(item, suggest) {
       r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store) });
     }
     noteOffer(r, armed, choice);
-    choice.report(r);
     if (r.ok) {
+      unwanted = true;
+      choice.report(r);
       // Noted before cancelling, so a worker that dies in between leaves a record saying the
       // browser's copy is redundant rather than one saying it should be resumed.
       await pendingSet(item.id, { url: item.url, paused, stage: 'taken' });
@@ -518,16 +581,11 @@ async function takeOver(item, suggest) {
       announce(r, details.filename || nameFromUrl(url));
       return;
     }
-    if (paused) await callback((done) => chrome.downloads.resume(item.id, done));
-    release();
-    await pendingDelete(item.id);
-    recordCapture({ url, filename: details.filename, error: r.error || 'refused' });
-    notify('the browser kept the download', r.error || 'reIDM refused it');
+    await leave(r.error || 'reIDM refused it', { choice });
   } catch (e) {
-    console.warn('reIDM: hand-off failed; the browser keeps the download', e);
-    if (paused) chrome.downloads.resume(item.id, () => void chrome.runtime.lastError);
-    release();
-    pendingDelete(item.id);
+    console.warn('reIDM: hand-off failed', e);
+    if (unwanted) release();
+    else await leave(errText(e), { quiet: true });
   }
 }
 
@@ -547,9 +605,9 @@ if (chrome.downloads.onDeterminingFilename) {
 /**
  * Downloads another worker was holding when it stopped. Chrome releases a dead worker's hold
  * on the file name but leaves the download paused, so it would wait forever. Whatever its age,
- * a record from another worker is an orphan: resumed for the browser, or — if reIDM had
- * already taken it — cancelled. The URL check guards against a download id reused after a
- * browser restart.
+ * a record from another worker is an orphan: given back to the browser, or — if reIDM had already
+ * taken it, or the user cancelled it — removed there too. The URL check guards against a download
+ * id reused after a browser restart.
  */
 async function reconcilePending() {
   let all = {};
@@ -562,14 +620,18 @@ async function reconcilePending() {
     if (!key.startsWith(PENDING_PREFIX) || !e || e.instance === INSTANCE) continue;
     const id = Number(key.slice(PENDING_PREFIX.length));
     try {
+      // Firefox calls a paused download "interrupted", as Chrome does one whose connection broke
+      // while it was held; either still has to be given back.
       const [d] = await chrome.downloads.search({ id });
-      if (d && d.url === e.url && d.state === 'in_progress') {
-        if (e.stage === 'taken') await cancelAndErase(id);
-        else if (d.paused) await callback((done) => chrome.downloads.resume(id, done));
-        console.info(`reIDM: download ${id} was left by a stopped worker; ${e.stage === 'taken' ? 'reIDM has it' : 'the browser has it now'}`);
+      if (d && d.url === e.url && d.state !== 'complete') {
+        if (e.stage !== 'asking') await cancelAndErase(id);
+        else if (!(await giveBack(d))) sayLost(d, 'the extension stopped while it held the download');
+        console.info(`reIDM: download ${id} was left by a stopped worker while ${e.stage}`);
       }
     } catch (err) {
+      // Not settled: the record stays for the next start.
       console.warn('reIDM: could not settle a left-over download', err);
+      continue;
     }
     await chrome.storage.local.remove(key).catch(() => {});
   }
@@ -606,7 +668,8 @@ function toast(title, message, id) {
   try {
     chrome.notifications.create(
       id || `reidm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      { type: 'basic', iconUrl: 'icons/128.png', title, message: String(message || '').slice(0, 300), priority: 0, silent: true },
+      // Firefox doesn't know `silent` and would refuse the whole notification for it.
+      { type: 'basic', iconUrl: 'icons/128.png', title, message: String(message || '').slice(0, 300), priority: 0, ...(FIREFOX ? {} : { silent: true }) },
       () => void chrome.runtime.lastError,
     );
   } catch {
@@ -681,6 +744,7 @@ const dialog = { windowId: null, creating: false, port: null, current: null, que
 const FALLBACK_TEXT = {
   browser: 'The browser downloads it instead.',
   none: 'Nothing was downloaded.',
+  lost: 'The browser could not go on with it either, so nobody is downloading it. Click its link again.',
 };
 
 /** The folder reIDM will save `name` in, as far as the extension knows: its category's folder
@@ -873,7 +937,7 @@ function onDialogConnect(port) {
           if (r && r.ok) advance();
           else {
             const why = (r && r.error) || 'unknown error';
-            dialogPost({ type: 'error', id: cur.id, text: `reIDM couldn't take it: ${why}. ${FALLBACK_TEXT[cur.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
+            dialogPost({ type: 'error', id: cur.id, text: `reIDM couldn't take it: ${why}. ${FALLBACK_TEXT[r && r.lost ? 'lost' : cur.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
           }
         },
       });
@@ -904,10 +968,10 @@ function armDialogTimer(q) {
     // connection paused for this long); anything else is simply not downloaded.
     const i = dialog.queue.indexOf(q);
     if (i >= 0) dialog.queue.splice(i, 1);
-    settle(q, { action: 'release', reason: 'nobody answered the download dialog', report: () => {} });
-    if (dialog.current === q) {
-      dialogPost({ type: 'error', id: q.id, text: `Nobody answered for ${DIALOG_TIMEOUT_MS / 60000} minutes. ${FALLBACK_TEXT[q.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
-    } else if (dialog.current) dialogPost({ type: 'waiting', waiting: dialog.queue.length });
+    const say = (fallback) => dialogPost({ type: 'error', id: q.id, text: `Nobody answered for ${DIALOG_TIMEOUT_MS / 60000} minutes. ${FALLBACK_TEXT[fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
+    settle(q, { action: 'release', reason: 'nobody answered the download dialog', report: (r) => r && r.lost && dialog.current === q && say('lost') });
+    if (dialog.current === q) say(q.req.fallback);
+    else if (dialog.current) dialogPost({ type: 'waiting', waiting: dialog.queue.length });
   }, DIALOG_TIMEOUT_MS);
 }
 

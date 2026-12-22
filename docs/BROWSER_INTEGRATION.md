@@ -90,7 +90,9 @@ them from there — before anything is saved:
    could show anything, the browser gets the download, as if reIDM weren't there.
 3. It asks reIDM to take the download, sending the final address, the referring page, your
    cookies for that site, and the browser's user agent.
-4. reIDM fetches the first byte to prove it can download it.
+4. reIDM fetches the first byte to prove it can download it. A web page, when the browser was
+   getting a file, is refused: a link that works only once, or a site that wants you to sign in,
+   answers the second request with one.
 5. **Only then** is the browser's copy cancelled and removed from its download list. You see no
    download bubble, no *Save as* dialog, and no partial file.
 6. If reIDM can't take it — it isn't running and can't be started, the site refuses it, it's a
@@ -139,7 +141,8 @@ with the browser until you open reIDM — the popup's **Start reIDM** button tri
 Firefox has no `onDeterminingFilename`, the Chromium API that lets the extension decide a
 download's name before it starts. Firefox downloads are therefore caught as they are created and
 paused as quickly as the browser allows: the dialog asks as usual, reIDM cancels the browser's
-copy when it takes the file, and Firefox resumes it if you decline. A very small file may finish
+copy when it takes the file, and if reIDM doesn't, Firefox goes on with it — from where it was, or
+from the start when it had been paused before its first bytes. A very small file may finish
 before the pause lands; the browser then keeps that one. Links you click, the right-click menu,
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).
