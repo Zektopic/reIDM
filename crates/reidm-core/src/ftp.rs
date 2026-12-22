@@ -50,6 +50,11 @@ pub(crate) fn target(url: &str) -> Result<Target> {
         None if user == "anonymous" => "anonymous@".to_string(),
         None => String::new(),
     };
+    // Each is sent as a line of its own: a line break in one (`%0D%0A` in the address) would
+    // begin another command, of the link's choosing.
+    if [&user, &password, &path].iter().any(|s| s.chars().any(char::is_control)) {
+        bail!("the address holds a line break or another control character");
+    }
     Ok(Target { host, port: u.port().unwrap_or(21), secure, user, password, path })
 }
 
@@ -476,6 +481,15 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_cannot_slip_the_server_another_command() {
+        for bad in ["ftp://h/a.zip%0D%0ADELE%20b.zip", "ftp://h/a%0Ab.zip", "ftp://me%0D%0ASITE%20x@h/a.zip", "ftp://me:p%0Aw@h/a.zip", "ftp://h/a%00.zip"] {
+            let e = target(bad).unwrap_err();
+            assert!(e.to_string().contains("control character"), "{bad}: {e}");
+        }
+        assert!(target("ftp://h/caf%C3%A9%20%23%201.zip").is_ok(), "accents, spaces and signs are fine");
+    }
 
     #[test]
     fn the_address_gives_the_server_the_sign_in_and_the_file() {

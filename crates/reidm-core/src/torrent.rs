@@ -904,6 +904,14 @@ impl Manager {
             if WATCH_SKIPPED.lock().unwrap().get(&path) == Some(&changed) {
                 continue;
             }
+            // Looked at before it is read: a file of any size can be given this name.
+            if meta.len() > MAX_TORRENT_FILE as u64 {
+                tracing::warn!("{} is larger than {} MiB, too large to be a .torrent", path.display(), MAX_TORRENT_FILE >> 20);
+                if rename_aside(&path, "invalid").is_err() {
+                    WATCH_SKIPPED.lock().unwrap().insert(path, changed);
+                }
+                continue;
+            }
             let Ok(bytes) = std::fs::read(&path) else { continue };
             let suffix = match self.add_torrent_file(&bytes, None, Vec::new(), false) {
                 Ok(o) => {

@@ -152,16 +152,19 @@ impl Manager {
         if !matches!(o.outcome, Outcome::New) {
             return Ok(None);
         }
-        // Finished, with its file where the list says: listed as finished, where it is.
-        let here = e.done && e.path.is_absolute() && e.path.exists();
+        // Finished, with its file where the list says: listed as finished, where it is. Only a
+        // torrent's download can be a folder; a list naming any other must not make it one,
+        // since removing the download with its files would then take the folder.
+        let torrent = e.torrent_files.is_some() || torrent::is_torrent_url(&e.url);
+        let here = e.done && e.path.is_absolute() && e.path.metadata().is_ok_and(|m| m.is_file() || (torrent && m.is_dir()));
         {
             let mut db = self.0.db.lock().unwrap();
             if let Some(it) = db.items.get_mut(&o.id) {
                 if e.added > 0 {
                     it.added = e.added;
                 }
-                it.speed_limit = e.speed_limit;
-                it.max_connections = e.max_connections;
+                it.speed_limit = e.speed_limit.filter(|l| *l > 0);
+                it.max_connections = e.max_connections.map(|n| n.clamp(1, settings::MAX_CONNECTIONS));
                 if here {
                     let len = std::fs::metadata(&e.path).ok().filter(|m| m.is_file()).map(|m| m.len());
                     it.path = e.path.clone();

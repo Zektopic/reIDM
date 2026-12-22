@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.30.1
+
+### Security
+
+* **Files extracted from a downloaded archive keep the "from the internet" mark**, so Windows and
+  macOS warn before running a program that came out of one, as they do for the archive.
+* **7z and RAR archives are held to the drive's free space**, as ZIP and tar were: by what they say
+  they hold before extracting, and by what really comes out while extracting.
+* **Remote control: wrong passwords are counted before they are checked.** Guesses sent all at once
+  could all be tried, past the limit of five a minute.
+* **`ftp://` addresses with a line break in them are refused.** One could send the server commands
+  of the link's choosing.
+* **A shared drive's Trash is used only when it is your own folder**, not one another user made
+  there.
+* What yt-dlp, debrid services and Hugging Face answer is read only up to a limit.
+
+### Fixed
+
+* Lowering a running download's connections could end it as failed, with nothing wrong with it,
+  when the other connections finished at that moment.
+* An imported list can no longer ask for any number of connections, nor name a folder as a
+  download's finished file (removing it with its files would have moved the folder to the Trash).
+* The watched folder looks at a `.torrent` file's size before reading it.
+* An archive being extracted when reIDM closed stayed "extracting" for ever; it can be extracted
+  again.
+* **Windows**: the browsers' connection to reIDM is set up without `reg.exe`, which managed PCs
+  often block. Paths with accented letters are read right; before, another download manager's
+  registration at such a path could be taken for nobody's and replaced.
+
 ## 0.30.0
 
 ### Added

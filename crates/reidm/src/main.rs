@@ -7,6 +7,8 @@ mod launch;
 mod logfile;
 mod lookups;
 mod offers;
+#[cfg(windows)]
+mod registry;
 mod remote;
 mod rows;
 mod web;

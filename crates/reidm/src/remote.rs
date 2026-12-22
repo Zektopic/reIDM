@@ -102,11 +102,13 @@ pub struct Remote {
     pub alive: Arc<AtomicBool>,
     sessions: Arc<Mutex<HashMap<String, Instant>>>,
     failures: Arc<Mutex<HashMap<IpAddr, VecDeque<Instant>>>>,
+    /// Passwords being checked at once.
+    checks: Arc<tokio::sync::Semaphore>,
 }
 
 impl Remote {
     pub fn new(mgr: Manager, password_hash: String, alive: Arc<AtomicBool>) -> Remote {
-        Remote { mgr, password_hash: Arc::new(password_hash), alive, sessions: Arc::default(), failures: Arc::default() }
+        Remote { mgr, password_hash: Arc::new(password_hash), alive, sessions: Arc::default(), failures: Arc::default(), checks: Arc::new(tokio::sync::Semaphore::new(2)) }
     }
 
     fn session(&self, h: &HeaderMap) -> bool {
@@ -200,20 +202,34 @@ async fn login(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAdd
     if let Some(x) = gate(&r, peer) {
         return x;
     }
+    // Counted as a wrong one before it is looked at, and taken back when it was right: the check
+    // is slow on purpose, and guesses sent all at once would otherwise all be under way before
+    // the first had failed.
+    let tried = Instant::now();
     {
         let mut fails = r.failures.lock().unwrap_or_else(|p| p.into_inner());
+        fails.retain(|_, q| {
+            q.retain(|t| t.elapsed() < Duration::from_secs(60));
+            !q.is_empty()
+        });
         let q = fails.entry(peer.ip()).or_default();
-        q.retain(|t| t.elapsed() < Duration::from_secs(60));
         if q.len() >= TRIES {
             return (StatusCode::TOO_MANY_REQUESTS, "Too many wrong passwords: wait a minute.").into_response();
         }
+        q.push_back(tried);
     }
+    // A few at a time, however many addresses they come from: each takes a processor for a while.
+    let Ok(_turn) = r.checks.acquire().await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let (stored, password) = (r.password_hash.clone(), f.password);
     let ok = tokio::task::spawn_blocking(move || !stored.is_empty() && check_password(&stored, &password)).await.unwrap_or(false);
     if !ok {
-        r.failures.lock().unwrap_or_else(|p| p.into_inner()).entry(peer.ip()).or_default().push_back(Instant::now());
         tracing::info!("remote control: a wrong password from {}", peer.ip());
         return login_page(if r.password_hash.is_empty() { "No password is set: set one in reIDM's Options first." } else { "That's not the password." });
+    }
+    if let Some(q) = r.failures.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&peer.ip()) {
+        if let Some(i) = q.iter().position(|t| *t == tried) {
+            q.remove(i);
+        }
     }
     let token = crate::web::random_hex(64);
     r.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(token.clone(), Instant::now());

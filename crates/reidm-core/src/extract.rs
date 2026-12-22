@@ -123,7 +123,7 @@ pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>) -> R
         (Kind::Zip, _) => zip(archive, &dest, free),
         (Kind::TarGz, _) => tar(archive, &dest, free, true),
         (Kind::Tar, _) => tar(archive, &dest, free, false),
-        (Kind::SevenZip, Some(sz)) => seven(sz, archive, &dest),
+        (Kind::SevenZip, Some(sz)) => seven(sz, archive, &dest, free),
         (Kind::SevenZip, None) => bail!("7z and RAR archives need 7-Zip (7-zip.org; on Linux the 7zip or p7zip package): install it, then choose Extract again"),
     };
     match r {
@@ -252,26 +252,96 @@ pub fn find_seven_zip() -> Option<PathBuf> {
     None
 }
 
-fn seven(sz: &Path, archive: &Path, dest: &Path) -> Result<usize> {
-    std::fs::create_dir_all(dest)?;
+/// 7-Zip's program with `args`, no window and nothing to type.
+fn seven_command(sz: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(sz);
-    // `-p` with no password: an encrypted archive fails at once instead of waiting for one.
-    // `-snl-` stores no links; `--` so an archive's name can never be read as a switch.
-    c.args(["x", "-y", "-bd", "-p", "-snl-"]).arg(format!("-o{}", dest.display())).arg("--").arg(archive);
     c.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let out = c.output().with_context(|| format!("cannot run {}", sz.display()))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        if err.contains("Wrong password") || err.contains("password") {
-            bail!("the archive is protected by a password; extract it with 7-Zip yourself");
+    c
+}
+
+/// Why 7-Zip failed, from what it wrote to its error output.
+fn seven_failed(stderr: &[u8]) -> anyhow::Error {
+    let err = String::from_utf8_lossy(stderr);
+    if err.contains("Wrong password") || err.contains("password") {
+        return anyhow::anyhow!("the archive is protected by a password; extract it with 7-Zip yourself");
+    }
+    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    anyhow::anyhow!("7-Zip could not extract it{}", if line.is_empty() { String::new() } else { format!(": {line}") })
+}
+
+/// How much the archive says it holds: the sizes in 7-Zip's technical listing, added up.
+fn seven_total(sz: &Path, archive: &Path) -> Result<u64> {
+    use std::io::BufRead;
+    let mut c = seven_command(sz);
+    c.args(["l", "-slt", "-p"]).arg("--").arg(archive);
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().with_context(|| format!("cannot run {}", sz.display()))?;
+    let err = drain(child.stderr.take());
+    // Read as it comes: an archive of a million files lists as a gigabyte of text.
+    let mut total = 0u64;
+    let (mut out, mut line) = (std::io::BufReader::new(child.stdout.take().context("no output")?), Vec::new());
+    while out.by_ref().take(64 << 10).read_until(b'\n', &mut line)? > 0 {
+        if let Some(n) = line.strip_prefix(b"Size = ").and_then(|n| std::str::from_utf8(n).ok()).and_then(|n| n.trim().parse::<u64>().ok()) {
+            total = total.saturating_add(n);
         }
-        bail!("7-Zip could not extract it{}", if line.is_empty() { String::new() } else { format!(": {line}") });
+        line.clear();
+    }
+    let ok = child.wait()?.success();
+    let err = err.join().unwrap_or_default();
+    if !ok {
+        return Err(seven_failed(&err));
+    }
+    Ok(total)
+}
+
+/// Read `pipe` to its end on a thread of its own, keeping the first megabyte: a pipe nobody
+/// reads fills up, and the program then waits on it for ever.
+fn drain(pipe: Option<std::process::ChildStderr>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.by_ref().take(1 << 20).read_to_end(&mut v);
+            let _ = std::io::copy(&mut p, &mut std::io::sink());
+        }
+        v
+    })
+}
+
+fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
+    if free.is_some() {
+        room(seven_total(sz, archive)?, free)?;
+    }
+    std::fs::create_dir_all(dest)?;
+    let before = crate::disk::free_space(dest).ok();
+    let mut c = seven_command(sz);
+    // `-p` with no password: an encrypted archive fails at once instead of waiting for one.
+    // `-snl-` stores no links; `--` so an archive's name can never be read as a switch.
+    c.args(["x", "-y", "-bd", "-p", "-snl-"]).arg(format!("-o{}", dest.display())).arg("--").arg(archive);
+    let mut child = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().with_context(|| format!("cannot run {}", sz.display()))?;
+    let err = drain(child.stderr.take());
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        // What an archive says it holds is its own word. Should more come out, it is stopped
+        // before it has taken the space the drive had to spare.
+        let used = before.zip(crate::disk::free_space(dest).ok()).map(|(was, now)| was.saturating_sub(now));
+        if let (Some(used), Some(spare)) = (used, free) {
+            if used > spare {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("the drive ran out of room to spare while extracting; the archive may hold far more than it says");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let err = err.join().unwrap_or_default();
+    if !status.success() {
+        return Err(seven_failed(&err));
     }
     // What landed there: and nothing that leads outside.
     let mut files = 0;
@@ -417,6 +487,37 @@ mod tests {
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(&args[..5], ["x", "-y", "-bd", "-p", "-snl-"]);
         assert_eq!(args[args.len() - 2], "--", "the archive's name after `--`");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_7z_archive_larger_than_the_room_to_spare_is_refused_or_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("7zroom");
+        let sz = d.join("7z");
+        let fake = |says: &str, does: &str| {
+            std::fs::write(&sz, format!("#!/bin/sh\ncase \"$1\" in l) printf 'Path = a\\nPhysical Size = 99\\nSize = {says}\\nPacked Size = 1\\n\\nPath = b\\nSize = 5\\n'; exit 0 ;; esac\nfor a in \"$@\"; do case \"$a\" in -o*) o=\"${{a#-o}}\" ;; esac; done\n{does}\n")).unwrap();
+            std::fs::set_permissions(&sz, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let a = d.join("big.7z");
+        std::fs::write(&a, b"7z").unwrap();
+        fake("5000000000", "touch \"$o/started\"");
+        let e = extract(&a, Some(1 << 30), Some(&sz)).unwrap_err();
+        assert!(format!("{e:#}").contains("more than the 1024 MiB"), "{e:#}");
+        assert!(!d.join("big").exists(), "refused before anything is written");
+
+        // One that says little and holds much is stopped part way, and doesn't pass as whole.
+        fake("10", "head -c 60000000 /dev/zero > \"$o/bomb\"; sync \"$o/bomb\"; exec sleep 30");
+        let t = std::time::Instant::now();
+        let e = extract(&a, Some(8 << 20), Some(&sz)).unwrap_err();
+        assert!(format!("{e:#}").contains("ran out of room"), "{e:#}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "stopped, not waited for");
+        assert!(!d.join("big").exists() && d.join("big (incomplete)").exists());
+
+        // One that fits comes out as before.
+        fake("10", "printf ok > \"$o/f.txt\"");
+        assert_eq!(extract(&a, Some(1 << 30), Some(&sz)).unwrap().1, 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

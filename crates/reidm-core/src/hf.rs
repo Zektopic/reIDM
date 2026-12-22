@@ -159,7 +159,7 @@ impl Manager {
             let next = r.headers().get(header::LINK).and_then(|l| l.to_str().ok()).and_then(|l| {
                 l.split(',').find(|p| p.contains("rel=\"next\"")).and_then(|p| p.split_once('<')).and_then(|(_, r)| r.split_once('>')).map(|(u, _)| u.to_string())
             });
-            let entries: Vec<serde_json::Value> = r.error_for_status()?.json().await.context("the hub's answer was not a list of files")?;
+            let entries: Vec<serde_json::Value> = serde_json::from_slice(&crate::torrent::read_capped(r.error_for_status()?, 32 << 20, Duration::from_secs(30), "the list of files").await?).context("the hub's answer was not a list of files")?;
             for e in entries {
                 if e["type"] != "file" {
                     continue;
