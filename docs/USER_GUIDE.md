@@ -12,14 +12,21 @@ Opening the window starts the service if it isn't running.
 - [Torrents](#torrents)
 - [The queue and the scheduler](#the-queue-and-the-scheduler)
   - [Queues of your own](#queues-of-your-own)
-- [Debrid accounts](#debrid-accounts)
-- [Image galleries](#image-galleries)
-- [RSS feeds](#rss-feeds)
 - [Languages](#languages)
 - [Making the window yours](#making-the-window-yours)
 - [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections)
 - [The speed limiter](#the-speed-limiter)
 - [The site grabber](#the-site-grabber)
+- [Links from the browser](#links-from-the-browser)
+- [AI models](#ai-models)
+- [Debrid accounts](#debrid-accounts)
+- [Image galleries](#image-galleries)
+- [RSS feeds](#rss-feeds)
+- [Remote control from a phone](#remote-control-from-a-phone)
+- [Portable reIDM](#portable-reidm)
+- [Archives](#archives)
+- [FTP](#ftp)
+- [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload)
 - [Import and export](#import-and-export)
 - [Options](#options)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -41,7 +48,7 @@ name or address.
 
 | Node | Shows |
 |---|---|
-| All Downloads › Video, Music, Documents, Compressed, Programs, Other | by file type |
+| All Downloads › Video, Music, Images, Documents, Compressed, Programs, Other | by file type |
 | Unfinished / Finished | by state |
 | Download Later | downloads added with *Download Later* or moved into the queue |
 | *each queue you make* | the unfinished downloads in it ([Queues of your own](#queues-of-your-own)) |
@@ -53,15 +60,18 @@ status — *Downloading (8)* means eight connections are working — time left, 
 last ran, and its address (or the error, for a download that failed). Click a column header to
 sort; click again to reverse. A small clock before a name marks a download in the scheduled queue.
 
-Select with a click, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
-finished download, or shows the progress of an unfinished one. **Right-click** for: Open, Open
-containing folder, Pause/Resume, **Restart from the beginning**, **Refresh download address…**,
+Select with a click anywhere on a row, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
+finished download, or shows the progress of an unfinished one. **Right-click** for: Open file, Open
+containing folder, Pause/Resume, **Restart from the beginning…**, **Refresh download address…**,
 add to or remove from the scheduled queue, move up or down the [queue](#the-queue-and-the-scheduler),
-Copy address, **Properties…**, Remove, and Remove and delete the file. Deleted files go to the
+Copy address, **Properties…**, Remove from list, and Remove and delete the file…. Deleted files go to the
 **Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
-drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin. A
-download that never finished has no file yet: one of its name in the folder is not touched.
+drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
+Removing an *unfinished* download deletes what it has so far, whichever button you take; reIDM
+says how much that is and asks first. It has no file in your folder yet: one of its name there,
+the browser's own copy perhaps, is not touched. A search or a category unselects what it hides, so
+nothing you can't see is removed along.
 
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
@@ -79,8 +89,13 @@ icon's menu has Show reIDM, Add URL…, Pause all, Resume all, the speed limiter
 tooltip says how many downloads are running and how fast. Options › General turns the icon, and
 closing into it, off; Advanced settings can make minimising hide the window there too. On a Linux
 desktop with nowhere to show the icon (GNOME without the AppIndicator extension), there is none,
-and closing the window closes it. *Tasks › Exit* always closes the window; the service keeps
-downloading.
+and closing the window closes it. So it does in a Wayland session, where a program has no way to
+hide its window: the icon goes with it. *Tasks › Exit* always closes the window; the service keeps
+downloading. Opening reIDM while its window is open or in the notification area brings that window
+back rather than opening a second one.
+
+If the service stops while the window is open (*Background service not running*, top right),
+**Start it again** beside it does; downloads carry on from where they were with *Resume*.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
 sleep, hibernate or shut down the computer once nothing is downloading, waiting or being extracted
@@ -210,8 +225,9 @@ teaches nothing. `reidm hosts` lists what it has learnt.
   you paste;
 - Pause/Resume, Open folder, Refresh address…, and Restart.
 
-**Stopping and resuming.** *Stop* pauses; *Resume* continues from where it stopped, even after a
-restart of the computer. reIDM remembers each part's progress every few seconds, and if the
+**Pausing and resuming.** *Pause* stops a download; *Resume* continues from where it stopped, even
+after a restart of the computer. (Downloads that were running then are listed as paused: *Downloads ›
+Resume all* starts them.) reIDM remembers each part's progress every few seconds, and if the
 partial file on disk turns out to be shorter than its records — power loss, the file deleted — it
 starts that download over rather than leave a hole.
 
@@ -220,9 +236,6 @@ the file it had (`If-Range`) and checks the total size. If the server now has a 
 the download stops with *The file changed on the server since this download began*, instead of
 splicing two versions together. Use **Restart** to fetch the new version.
 
-**When the disk is full.** Before a download would leave less than 200 MB free on its drive
-(Advanced settings), it stops with *Waiting for disk space*; hover over it to see which drive and
-how much more it needs. It carries on by itself once there is room.
 
 **Retrying.** A connection that drops is retried five times, waiting 3 seconds, then twice as long
 each time (up to a minute). A server that stops sending entirely for 60 seconds counts as a dropped
@@ -235,15 +248,12 @@ an old computer or a shared line, *Balanced* (8, 4, 256 KiB, 100, the default) a
 8, 1 MiB, 200) for a fast line and disk. Changing one of those numbers yourself makes it *Custom*.
 
 **Not enough space.** reIDM doesn't fill a drive: before a download starts, and every few seconds
-while it runs, it checks that what is left to write fits with 200 MiB to spare (the Advanced
-setting *free space to keep*). If not, the download pauses — keeping everything it has — and its
-status says how much it needs and how much is free. It carries on by itself within half a minute
-of there being room (*Resume* checks at once; *Pause* makes it wait for you).
+while it runs, it checks that what is left to write fits with 200 MiB to spare (Options › Advanced ›
+*Pause downloads when the disk has less free than*). If not, the download stops with *Waiting for disk
+space*, keeping everything it has; hover over it to see which drive, and how much more it needs. It
+carries on by itself within half a minute of there being room (*Resume* checks at once; *Pause* makes
+it wait for you).
 
-**Checksums.** Give a download the checksum its page publishes (`reidm add --checksum
-sha256:…`, or through the API) and reIDM checks the finished file against it. A file that differs
-is kept, and the download fails saying what was expected and what it got. A finished download's
-checksum can be worked out at any time from its Properties.
 
 **Proxy.** reIDM follows the system's proxy by default, can connect directly, or through a proxy
 you set (HTTP, HTTPS or SOCKS5, with a user name and password and a list of hosts to reach
@@ -375,22 +385,15 @@ View › *Show each download's place in the queue (#)* adds a column with it; cl
 sort by it.
 
 However many downloads the queue starts, no more than *Downloads at the same time* (Options) run
-at once; the rest wait their turn, in the queue's order: new downloads join at the back, and
-*Move to top / up / down / to bottom* changes the order (several selected move together, in their
-own order; finished downloads are stepped over). That limit applies to all downloads, not just the
-queue.
+at once; the rest wait their turn. New downloads join at the back. That limit applies to all
+downloads, not just the queue.
 
 **Keeping the computer awake.** While a download transfers, reIDM keeps the computer from going to
 sleep by itself (an option, on by default; also while seeding, if you ask), and lets it sleep 30
 seconds after the last one.
 
-**When everything is done.** reIDM can quit, or put the computer to sleep, hibernate or shut it down,
-once every download is done — `reidm when-done shutdown`, or the window's menu. It waits for
-something to run and then for nothing to be running or queued, counts down for a minute (anything
-starting again stops the countdown), saves the list and acts, once. The choice is forgotten when
-reIDM stops.
-
-
+**When everything is done**, reIDM can also quit, or put the computer to sleep, hibernate or shut it
+down: Downloads › *When done* (see [The window](#the-window)), or `reidm when-done shutdown`.
 
 ## Languages
 
@@ -398,10 +401,11 @@ reIDM's window follows the system's language when it is one of these, or the one
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
 日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
 columns, statuses, the right-click menu, the status bar and the common buttons are translated;
-the longer explanations in dialogs are in English for now. Japanese and Chinese need a font with
-their characters — Windows and macOS have one; on Linux, install Noto Sans CJK
-(`fonts-noto-cjk`). Arabic and Persian aren't offered yet: the window's toolkit can't shape Arabic
-script or lay out right-to-left text. Translations were made for reIDM and may read stiffly in
+the longer explanations in dialogs are in English for now. Options › General has the same choice.
+Letters the window's own font lacks, in these languages and in file names of any other, are drawn
+with one of the computer's fonts; on Linux, a script shown as boxes needs a font installed
+(`fonts-noto-cjk` for Chinese, Japanese and Korean, `fonts-noto` for most others). Arabic and
+Persian aren't offered yet: the window can't be laid out from right to left. Translations were made for reIDM and may read stiffly in
 places; corrections are welcome (`crates/reidm-gui/i18n/<language>.json`).
 
 ## Making the window yours
@@ -521,7 +525,7 @@ hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
 
 A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox) downloads from file hosts —
 1fichier, Rapidgator, Uploaded and hundreds more — through your paid account, at full speed and
-without the hosts' waiting pages. **Tasks › Debrid accounts…** (or Options › File hosts): paste the
+without the hosts' waiting pages. **Tasks › Debrid accounts…** (also in Options › Downloads): paste the
 API token from the service's site (**Get token** opens the page), tick **On**, **Save**, then
 **Check** to see that it works and until when your subscription runs.
 
@@ -619,7 +623,7 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
 
 `ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
 from the browser, the command line or an aria2 program. A file of 1 MiB or more goes over several
-connections, as many as for web downloads (Options › Connections), each a session of its own
+connections, as many as for web downloads (Options › Advanced), each a session of its own
 fetching one part; a part whose connection breaks is fetched again by another in the same run. A
 server that lets in fewer sessions gets every part through the ones it allows, and reIDM remembers
 its limit for next time; a server that can't restart a transfer part way gets one connection. A
@@ -646,7 +650,7 @@ calls* on, reIDM answers in aria2's place: give those programs reIDM's **address
 (`http://127.0.0.1:6800/jsonrpc`, or `ws://…` for a WebSocket) and **secret** — Help › Browser
 integration shows both with *Copy* buttons, and `reidm aria2` prints them. What they add is an
 ordinary reIDM download: in its category, in the list, under the speed limit and the queue. They
-see reIDM's whole list, and can pause, resume and remove (the file is kept, as in aria2).
+see reIDM's whole list, and can pause, resume and remove (a finished file is kept, as in aria2).
 
 - *aria2 RPC port* — 6800, aria2's own. If aria2 itself runs here, choose another (the window and
   `reidm aria2` say when the port is taken).
@@ -664,9 +668,16 @@ in [Links from the browser](#links-from-the-browser) until you pick. DLC contain
 
 ## Import and export
 
-**Tasks › Import** reads a plain list of addresses (one per line, `#` comments allowed).
+**Tasks › Import a list…** reads a plain list of addresses (one per line, `#` comments allowed), or a
+whole list saved by reIDM.
 
-**Tasks › Export** writes the list as plain addresses (`.txt`). Exports never include cookies.
+**Tasks › Export as a URL list (.txt)…** writes the addresses alone.
+
+**Tasks › Export the whole list (.json)…** also writes where each download is, whether it finished, and
+its queue and limits. Imported here or on another computer, a finished download whose file is there
+comes back as finished; the others come back paused, and start again from the beginning. Neither file
+holds cookies, nor the passwords in reIDM's settings; a password that is part of an address
+(`ftp://me:password@…`) stays in it.
 
 ## Options
 
@@ -679,14 +690,17 @@ or later.
 | **General** tab: | |
 | Start reIDM when you sign in | starts the service in the background at sign-in, so browser downloads are caught before you open the window (the Windows installer turns it on) |
 | Keep the computer awake while downloading | on by default; sleep waits until downloads finish |
-| Dark theme | |
+| Show reIDM's icon in the notification area; Closing the window keeps reIDM in the notification area | on, where the desktop shows such icons |
+| Theme | *Like the system* (the default), *Light* or *Dark*; also in the View menu |
+| Size of everything in the window | 70 to 200 %; also Ctrl and `+`, `-` or `0`. Kept, as are the window's size and place and the columns' widths |
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
-| Show a window when a download completes | |
+| When a download finishes | a notification, the *Download complete* window, or nothing |
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |
 | Updates | *Check now*. reIDM also checks once shortly after it starts |
+| Language | the system's, or one of the [thirteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
@@ -695,7 +709,9 @@ or later.
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
+| Debrid accounts… | file hosts' links through [your own account](#debrid-accounts) |
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
+| Asking before each download | a reminder: this is set in the browser extension's options |
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
 | **Torrents** tab: | |
@@ -722,7 +738,20 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Keep the computer awake while sharing too | off | |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
 | Use the DHT to find peers | on | needed for most magnet links |
+| Take downloads from other managers' extensions | on | see above |
+| Remote control from the local network · Remote control's port | off · 61080 | see [Remote control from a phone](#remote-control-from-a-phone) |
+| Wait while the connection is metered | off | see [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections), as for the next two rows |
+| Data quota · Count the quota per month | 0 (none) · off | in MiB |
+| Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
+| Extract archives when they finish | off | see [Archives](#archives) |
+| Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
+| Cookies file for video sites | none | |
+| Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
+| Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
+| Answer Click'n'Load (port 9666) | off | |
 | Look up names through the SOCKS5 proxy · Torrents use the proxy · Videos use the proxy | on · off · on | with a manual proxy; torrents can only use a SOCKS5 one |
+| Minimising the window hides it in the notification area too | off | |
+| Say so when a download fails, as when one finishes | on | |
 | Temporary folder | `parts` in the [data folder](#where-reidm-keeps-things) | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. On another drive, that move is a copy |
 
 ## Keyboard shortcuts
@@ -761,22 +790,26 @@ In the data folder:
 
 | File | |
 |---|---|
-| `downloads.json` | the download list, including each part's progress |
-| `settings.json` | the service's options: folder, connections, limits, schedule |
-| `gui.json` | the window's own preferences |
+| `downloads.json` | the download list, with each part's progress and the cookies downloads need: don't share it |
+| `settings.json` | the service's options, and the passwords and tokens you gave it: don't share it either |
+| `downloads.json.bak`, `settings.json.bak` | the previous copy of each, used when the file is damaged |
+| `gui.json`, `window.ron` | the window's own preferences; its size, place and columns |
+| `reidm.log`, `reidm.log.1` | the service's log, at most about 10 MB |
+| `stats.json`, `feeds.json`, `hosts.json` | the statistics; what each RSS feed has seen; how many connections each server allows |
+| `other-extensions.json` | choices made in other managers' extensions |
+| `get/` | what `reidm get` needs to carry on where it stopped |
 | `api-token` | the key the window uses to talk to the service (readable only by you) |
 | `browser-extension/` | the extension folder your browser loads |
 | `torrents/` | the torrent engine's records: what each torrent has, so a restart doesn't check every piece again, the peers it knows (`dht.json`), and the `.torrent` files added from disk (`files/`) |
-| `tools/` | yt-dlp and, where needed, Deno and ffmpeg, fetched for video downloads; safe to delete — they are fetched again when needed |
+| `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
+| `parts/` | unfinished downloads (below) |
 
 An unfinished download is written to the temporary folder (`parts/` in the data folder, or the
 one set in Options › Advanced) as `<id>-<name>.reidm`, and moved to its folder when it completes;
-a video's pieces wait in `parts/video-<id>/`. A download begun before reIDM 0.6 carries on beside
-its file, where it started.
-
-| | |
-|---|---|
-| `parts/` | unfinished downloads; a leftover belongs to a download removed without *delete the file*, and is safe to delete |
+a video's pieces wait in `parts/video-<id>/`. Removing an unfinished download deletes them. A download
+begun before reIDM 0.6 carries on beside its file, where it started.
 
 **The web view.** `reidm ui` opens the same list in a web browser at `http://127.0.0.1:61002/` —
-handy over SSH or on a machine without a desktop.
+handy on a machine without a desktop, where you open the address it prints ([over
+SSH](CLI.md#ui), forward the port first). That address lets one browser tab in; for another one, run
+`reidm ui` again.

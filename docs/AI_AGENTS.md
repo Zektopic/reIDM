@@ -7,7 +7,8 @@ starts itself and talks to over its standard input and output.
 
 `reidm mcp` uses reIDM's local API exactly as the `reidm` command line does, with the token any
 program you run can read. It starts reIDM's service if it isn't running. **Nothing an agent does
-deletes a file**: *remove* only takes downloads off the list.
+deletes a finished file**: *remove* takes downloads off the list, and deletes only what an unfinished
+one has so far.
 
 ## Add reIDM to your agent
 
@@ -45,7 +46,7 @@ done"*, or *"What is reIDM downloading right now?"*
 | `get_download` | One download: state, progress, speed, time left, file path |
 | `wait_for_download` | Waits until one finishes, fails or is paused — up to `timeout_seconds` (600, at most 1800) |
 | `pause_downloads`, `resume_downloads` | By `ids`, or `all` |
-| `remove_downloads` | Takes `ids` off the list; their files are kept |
+| `remove_downloads` | Takes `ids` off the list; finished files are kept, what an unfinished one has so far is deleted |
 | `set_speed_limit` | `"2M"`, `"500K"` per second, or `"off"` |
 | `get_status` | Version, counts, total speed, the speed limit, free space |
 | `show_reidm` | Brings reIDM's window to the front, opening it if needed |

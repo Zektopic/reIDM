@@ -90,7 +90,12 @@ pub struct App {
     listeners: Arc<crate::listeners::Listeners>,
     /// Video look-ups a quality menu asks for, polls and picks from.
     lookups: crate::lookups::Lookups,
+    /// The one-time code that lets a browser tab into the web view, and when it was made.
+    ticket: Arc<Mutex<Option<(Instant, String)>>>,
 }
+
+/// How long `reidm ui`'s one-time code can be used: enough to copy the address by hand.
+const TICKET_KEPT: Duration = Duration::from_secs(120);
 
 impl App {
     pub fn new(mgr: Manager, port: u16, shutdown: Arc<tokio::sync::watch::Sender<bool>>) -> App {
@@ -112,6 +117,7 @@ impl App {
             ext_answers: Arc::default(),
             offers,
             lookups: Default::default(),
+            ticket: Arc::default(),
             window_seen: Arc::default(),
             show: Arc::default(),
         }
@@ -263,15 +269,49 @@ async fn exists(mgr: &Manager, id: u64) -> bool {
     blocking(move || mgr.get(id).is_some()).await
 }
 
+/// The web view, which holds nothing secret: any program of any user of this computer can ask
+/// for it. The tab gets the token with a one-time code instead (`page_token`).
 async fn index(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, false) {
         return c.into_response();
     }
-    let mut r = Html(PAGE.replace("__TOKEN__", &app.token)).into_response();
+    let mut r = Html(PAGE).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     r.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     r.headers_mut().insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     r.headers_mut().insert("content-security-policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'".parse().unwrap());
+    r
+}
+
+/// A one-time code for the web view, which `reidm ui` puts in the address it opens. Not the token
+/// itself: other users of the computer can read a program's command line.
+async fn page_ticket(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let code = random_hex(32);
+    *app.ticket.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), code.clone()));
+    Json(serde_json::json!({ "ticket": code })).into_response()
+}
+
+#[derive(Deserialize)]
+struct Ticket {
+    ticket: String,
+}
+
+/// The token, for the first to show the code `page_ticket` made. A wrong one leaves the code
+/// usable, so nobody can spoil it by guessing.
+async fn page_token(State(app): State<App>, h: HeaderMap, Json(b): Json<Ticket>) -> Response {
+    if let Err(c) = guard(&app, &h, false) {
+        return c.into_response();
+    }
+    let mut kept = app.ticket.lock().unwrap_or_else(|p| p.into_inner());
+    if !kept.as_ref().is_some_and(|(at, code)| at.elapsed() < TICKET_KEPT && same_secret(b.ticket.as_bytes(), code.as_bytes())) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    *kept = None;
+    let mut r = Json(serde_json::json!({ "token": *app.token })).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     r
 }
 
@@ -751,7 +791,7 @@ async fn set_queue(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Js
 /// The queues: *Download Later* first (its schedule is the `schedule` setting), then each named
 /// one, with how many downloads each holds and how many of those are running.
 async fn queues(State(app): State<App>, h: HeaderMap) -> Response {
-    if let Err(c) = guard(&app, &h, false) {
+    if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
     let mgr = app.mgr.clone();
@@ -834,7 +874,7 @@ async fn gallery(State(app): State<App>, h: HeaderMap, Json(b): Json<GalleryBody
 
 /// Every debrid service reIDM knows, and whether there is an account for it (never its token).
 async fn debrid(State(app): State<App>, h: HeaderMap) -> Response {
-    if let Err(c) = guard(&app, &h, false) {
+    if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
     let saved = app.mgr.settings().debrid;
@@ -888,11 +928,10 @@ async fn debrid_unrestrict(State(app): State<App>, h: HeaderMap, Json(b): Json<U
 /// What was downloaded: today, this month, in all; the last 30 days; the sites most downloaded
 /// from. `DELETE` clears it.
 async fn stats(State(app): State<App>, h: HeaderMap, method: axum::http::Method) -> Response {
-    let change = method == axum::http::Method::DELETE;
-    if let Err(c) = guard(&app, &h, change) {
+    if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    if change {
+    if method == axum::http::Method::DELETE {
         let mgr = app.mgr.clone();
         blocking(move || mgr.clear_statistics()).await;
         return StatusCode::NO_CONTENT.into_response();
@@ -906,7 +945,7 @@ pub(crate) fn stats_json(mgr: &Manager) -> serde_json::Value {
 
 /// The feeds, each with what it last did.
 async fn feeds(State(app): State<App>, h: HeaderMap) -> Response {
-    if let Err(c) = guard(&app, &h, false) {
+    if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
     Json(feed_list(&app.mgr)).into_response()
@@ -2297,6 +2336,8 @@ pub fn router(app: App) -> Router {
     let big = |n| DefaultBodyLimit::max(n);
     Router::new()
         .route("/", get(index))
+        .route("/api/page-ticket", post(page_ticket))
+        .route("/api/page-token", post(page_token))
         .route("/api/downloads", get(list).post(add).layer(big(TORRENT_BODY)))
         .route("/api/downloads/rows", get(rows))
         .route("/api/downloads/bulk", post(bulk).layer(big(BATCH_BODY)))
@@ -2942,6 +2983,37 @@ mod tests {
         let del = reqwest::Client::new().delete(format!("{}/api/offers/{}", s.base, r["id"])).header("X-Reidm-Token", &s.token).send().await.unwrap();
         assert_eq!(del.status(), 204);
         assert_eq!(s.mgr.list().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nobody_without_the_token_file_learns_the_token_or_reads_anything() {
+        let s = server("page", 1).await;
+        let c = reqwest::Client::new();
+        // Another user's program can send any Host and leave the Origin out.
+        let page = c.get(format!("{}/", s.base)).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains("<title>reIDM</title>") && !page.contains(&s.token), "the page is served, the token isn't in it");
+        for path in ["/api/downloads", "/api/queues", "/api/debrid", "/api/stats", "/api/feeds", "/api/settings", "/api/status", "/api/offers", "/api/hosts", "/api/export", "/api/when-done"] {
+            assert_eq!(c.get(format!("{}{path}", s.base)).send().await.unwrap().status(), 401, "{path} without the token");
+            assert_eq!(s.get(path).send().await.unwrap().status(), 200, "{path} with it");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_web_views_code_lets_one_tab_in_once() {
+        let s = server("ticket", 0).await;
+        let c = reqwest::Client::new();
+        let trade = |code: &str| c.post(format!("{}/api/page-token", s.base)).json(&serde_json::json!({ "ticket": code })).send();
+        assert_eq!(trade("").await.unwrap().status(), 401, "none was made");
+        assert_eq!(c.post(format!("{}/api/page-ticket", s.base)).send().await.unwrap().status(), 401, "making one takes the token");
+        let v: serde_json::Value = s.post("/api/page-ticket", serde_json::json!({})).send().await.unwrap().json().await.unwrap();
+        let code = v["ticket"].as_str().unwrap();
+        assert!(code.len() == 32 && !s.token.contains(code));
+        assert_eq!(trade("0123").await.unwrap().status(), 401);
+        let r = c.post(format!("{}/api/page-token", s.base)).header("Origin", "https://evil.example").json(&serde_json::json!({ "ticket": code })).send().await.unwrap();
+        assert_eq!(r.status(), 403, "not from another site's page");
+        let v: serde_json::Value = trade(code).await.unwrap().json().await.unwrap();
+        assert_eq!(v["token"], s.token.as_str(), "wrong guesses didn't spoil it");
+        assert_eq!(trade(code).await.unwrap().status(), 401, "and it works once");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -366,12 +366,12 @@ enum Cmd {
         /// The download's number, as `reidm list` shows it.
         id: u64,
     },
-    /// Remove a download from the list (add --purge to delete its files).
+    /// Remove a download from the list. A finished file stays (add --purge to delete it); what an
+    /// unfinished download has so far is deleted.
     Rm {
         /// The download's number, as `reidm list` shows it.
         id: u64,
-        /// Also delete the file: a finished one goes to the Trash (the Recycle Bin), a partial
-        /// one is deleted.
+        /// Also delete a finished file: it goes to the Trash (the Recycle Bin).
         #[arg(long)]
         purge: bool,
         /// With `--purge`: delete the file outright, not to the Trash.
@@ -447,7 +447,8 @@ fn api_token() -> Result<String> {
 /// becomes an error carrying the daemon's own explanation.
 async fn api_call(method: reqwest::Method, path: &str, body: Option<serde_json::Value>, timeout: Duration) -> Result<String> {
     let url = format!("http://127.0.0.1:{}{path}", web::ui_port());
-    let mut req = reqwest::Client::new().request(method, &url).header("X-Reidm-Token", api_token()?).timeout(timeout);
+    // Straight to this computer: a proxy set for the whole system would be handed the token.
+    let mut req = reqwest::Client::builder().no_proxy().build()?.request(method, &url).header("X-Reidm-Token", api_token()?).timeout(timeout);
     if let Some(b) = body {
         req = req.json(&b);
     }
@@ -858,7 +859,7 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
                 queues.len() - 1
             } else {
                 match queue_number(Some(name)).await? {
-                    Some(1) => bail!("Download Later is always there: its schedule is in Options › Scheduler"),
+                    Some(1) => bail!("Download Later is always there: its schedule is in the window's Queues and schedules…"),
                     Some(q) => queues.iter().position(|d| d.id == q).ok_or_else(|| anyhow::anyhow!("there is no queue {name:?}"))?,
                     None => bail!("there is no queue {name:?}"),
                 }
@@ -1028,7 +1029,10 @@ fn get_data_dir(url: &str, dir: Option<&std::path::Path>, output: Option<&str>) 
         h ^= b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    std::env::temp_dir().join(format!("reidm-get-{h:016x}"))
+    // In the user's own data folder. The list names the file to write and may hold a cookie, and
+    // the name can be worked out from the address: in a shared /tmp another user could make the
+    // folder first, with a list of their own in it.
+    default_data_dir().join("get").join(format!("{h:016x}"))
 }
 
 /// Hold this for as long as the service runs: a second `reidm daemon` for the same data folder
@@ -1213,7 +1217,7 @@ async fn main() -> Result<()> {
         Cmd::Daemon { connections, dir } => run_daemon(connections, dir).await?,
         Cmd::Get { url, connections, dir, output, referer, cookie } => {
             let data = get_data_dir(&url, dir.as_deref(), output.as_deref());
-            std::fs::create_dir_all(&data)?;
+            std::fs::create_dir_all(&data).with_context(|| format!("cannot create {}", data.display()))?;
             // A second `get` for the same address and name would share this folder's list and
             // part file; the first to finish deletes the folder from under the other.
             let lock_path = data.join("get.lock");
@@ -1759,7 +1763,10 @@ async fn main() -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             }
-            launch::open_url(&format!("http://127.0.0.1:{}/", web::ui_port()));
+            let v = api_post("/api/page-ticket", serde_json::json!({})).await?;
+            let url = format!("http://127.0.0.1:{}/#{}", web::ui_port(), v["ticket"].as_str().unwrap_or_default());
+            println!("opening {url}\nThe address works once, for two minutes.");
+            launch::open_url(&url);
         }
         Cmd::UpdateCheck => {
             let current = env!("CARGO_PKG_VERSION");
@@ -1824,6 +1831,7 @@ mod tests {
     fn get_resumes_in_the_same_folder() {
         let a = get_data_dir("https://x/a.iso", None, None);
         assert_eq!(a, get_data_dir("https://x/a.iso", None, None));
+        assert!(a.starts_with(reidm_core::default_data_dir()), "in the user's own folder, not a shared one");
         assert_ne!(a, get_data_dir("https://x/b.iso", None, None));
         assert_ne!(a, get_data_dir("https://x/a.iso", Some(std::path::Path::new("/tmp")), None));
         assert_ne!(a, get_data_dir("https://x/a.iso", None, Some("first.bin")));

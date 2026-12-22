@@ -7,10 +7,12 @@ build each one are in [BUILDING.md](BUILDING.md#packaging).
 
 | Artifact | Built by | Contents |
 |---|---|---|
-| `reIDM-setup-<v>.exe` | Inno Setup, `packaging/windows/reidm.iss` | `reidm.exe`, `reidm-gui.exe`, `reidm-host.exe`, the browser extension, docs, icon; registers the native-messaging host (`com.zektopic.reidm` for Chrome, Edge, Brave, Vivaldi and Firefox) and a login autostart; Start-menu entries for the user guide and the extension folder |
+| `reIDM-setup-<v>.exe` | Inno Setup, `packaging/windows/reidm.iss` | `reidm.exe`, `reidm-gui.exe`, `reidm-host.exe`, the browser extension, docs, icon; registers the native-messaging host (`com.zektopic.reidm` for Chrome, Edge, Brave and Vivaldi; the service adds Firefox when it starts) and a login autostart; Start-menu entries for the user guide and the extension folder |
 | `reidm_<v>-1_amd64.deb` | `cargo deb -p reidm` | the three binaries, the browser extension in `/usr/share/reidm/extension`, a `.desktop` entry, AppStream metadata, hicolor icons, a systemd user unit, the native-messaging host system-wide for Chrome, Chromium and Edge, and the docs |
 | `reIDM-<v>-universal.dmg` | `packaging/macos/make-dmg.sh` | a drag-to-Applications disk image holding `reIDM.app` (universal, with icon): the window, the service and the native host in `Contents/MacOS`, the extension in `Contents/Resources` |
+| `reIDM-<v>-windows-x64-portable.zip` | the release workflow | the three programs, the browser extension and a file named `portable`; keeps everything in its folder and registers nothing |
 | `reidm-extension-<v>.zip` | `zip` in the release workflow | the browser extension alone |
+| `reidm-extension-firefox-<extension version>.zip` | `tools/build-firefox-extension.mjs` | the extension for Firefox 115 and later |
 
 **The macOS disk image** opens to a window showing `reIDM.app`, an arrow, and a link to
 `/Applications` over a drawn background — drag one onto the other and that's the installation.
@@ -32,9 +34,9 @@ browsers and copies the extension out, as it does at every start.
   sudo ln -sf /Applications/reIDM.app/Contents/MacOS/reidm /usr/local/bin/reidm
   ```
 
-- To start reIDM at login rather than on demand, add it in *System Settings › General › Login
-  Items* (the window opens; closing it leaves the service running). It isn't needed for the
-  browser: the extension starts reIDM when it isn't running.
+- To start reIDM at login rather than on demand, tick *Start reIDM when you sign in* in Options ›
+  General: it starts the service, without a window. The browser doesn't need it: the extension starts
+  reIDM when it isn't running.
 
 **What the packages don't contain: yt-dlp, Deno, ffmpeg.** reIDM fetches them at run time,
 into `tools/` in the user's data folder, the first time a video download needs them, and checks

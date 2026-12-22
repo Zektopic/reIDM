@@ -848,7 +848,7 @@ pub const ADVANCED: &[Advanced] = &[
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn loaded() -> Settings {
@@ -863,7 +863,7 @@ mod tests {
 
     /// The same settings from a current service: everything phase 2 adds, 0.9's switch for
     /// other download managers' extensions, and aria2 RPC and Click'n'Load.
-    fn loaded_08() -> Settings {
+    pub(crate) fn loaded_08() -> Settings {
         serde_json::from_value(json!({
             "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4,
             "speed_limit": 2097152, "limit_enabled": false,

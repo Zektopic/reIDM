@@ -195,6 +195,16 @@ impl App {
         self.confirm = Some(Confirm::Remove(ids));
     }
 
+    /// Right-click › *Remove from list*: at once when only entries go, with the question first
+    /// when an unfinished download's data would go with them.
+    pub(super) fn remove_or_ask(&mut self) {
+        if self.selected_items().iter().any(|i| i.status != Status::Done && i.downloaded > 0) {
+            return self.ask_remove();
+        }
+        let ids = self.selected_ids();
+        self.remove_ids(&ids, "remove");
+    }
+
     /// Stop the background service too, and close the window. Downloads carry on from where
     /// they stopped the next time reIDM starts.
     pub(super) fn quit_completely(&mut self, ctx: &egui::Context) {
@@ -205,6 +215,8 @@ impl App {
             let r = c.post("/api/shutdown", serde_json::json!({}));
             reply(move |app: &mut App| match r {
                 Ok(_) => app.close_window(&ctx),
+                // Stopped already, which is what was asked for.
+                Err(_) if !app.snap.connected => app.close_window(&ctx),
                 Err(e) => app.toast(format!("Could not stop the background service: {e}")),
             })
         });
@@ -268,15 +280,22 @@ impl App {
         if urls.is_empty() {
             return self.toast("No URLs to add");
         }
-        self.queue_batch(serde_json::json!({ "urls": urls, "later": later }), later);
+        self.queue_batch(serde_json::json!({ "urls": urls, "later": later }), later, None);
     }
 
-    pub(super) fn queue_batch(&mut self, body: serde_json::Value, later: bool) {
+    /// `typed`: the Add URL dialog this came from, to go back to if the service refuses it all.
+    pub(super) fn queue_batch(&mut self, body: serde_json::Value, later: bool, typed: Option<AddState>) {
         self.toast("Adding…");
         self.cmd.run(move |c| {
             // A big batch can keep the service busy for a while.
             let r = c.with_timeout(Duration::from_secs(600)).batch(body);
-            reply(move |app: &mut App| app.report_batch(r, later))
+            reply(move |app: &mut App| {
+                let refused = r.is_err();
+                app.report_batch(r, later);
+                if let (true, Some(t)) = (refused, typed) {
+                    app.add_again(t);
+                }
+            })
         });
     }
 
@@ -290,9 +309,10 @@ impl App {
                 }
             }
         }
-        if self.add.dir.is_empty() {
+        if self.add.dir.is_empty() || self.add.dir == self.add.dir_default {
             if let Some(s) = &self.snap.service.settings {
                 self.add.dir = s.default_dir.clone();
+                self.add.dir_default = s.default_dir.clone();
             }
         }
         self.add.open = true;
@@ -395,6 +415,15 @@ impl App {
                     app.toast(format!("Could not change the download folder: {e}"));
                 }
             }),
+            PickFor::Sound { failed } => {
+                let s = Sound::File(path);
+                if failed {
+                    self.prefs.sound_failed = s;
+                } else {
+                    self.prefs.sound_done = s;
+                }
+                self.prefs.save();
+            }
             PickFor::Import => self.import_path(&path),
             PickFor::Export => self.export_list_to(path),
             PickFor::ExportWhole => self.export_whole_to(path),
@@ -470,8 +499,16 @@ impl App {
             None => {}
         }
         // Capturing from the browser: it ends when the daemon stops waiting.
+        let armed = self.snap.service.refresh_armed;
+        if let Some(r) = self.refresh.as_mut().filter(|r| r.capturing && armed == Some(r.id)) {
+            r.armed = true;
+        }
+        if self.refresh.as_ref().is_some_and(|r| r.capturing && self.item(r.id).is_none()) {
+            self.refresh = None;
+            self.toast("That download is no longer in the list");
+        }
         let finished = self.refresh.as_ref().filter(|r| r.capturing).and_then(|r| {
-            let still_armed = self.snap.service.refresh_armed == Some(r.id);
+            let still_armed = armed == Some(r.id) || !r.armed;
             let now_url = self.item(r.id).map(|i| i.request.url.clone()).unwrap_or_default();
             if now_url != r.old_url {
                 Some(true)
@@ -497,7 +534,9 @@ impl App {
     }
 
     pub(super) fn open_selected(&mut self, reveal: bool) {
-        let Some(id) = self.focus.filter(|id| self.selected.contains(id)) else {
+        // The row last clicked, or the only one selected (the focus may be on one just unselected).
+        let only = self.selected.iter().copied().next().filter(|_| self.selected.len() == 1);
+        let Some(id) = self.focus.filter(|id| self.selected.contains(id)).or(only) else {
             return self.toast("Select a download first");
         };
         self.open_id(id, reveal);
@@ -545,7 +584,7 @@ impl App {
             return;
         }
         let old_url = self.item(id).map(|i| i.request.url.clone()).unwrap_or_default();
-        self.refresh = Some(RefreshState { id, url: String::new(), busy: None, error: None, capturing: false, old_url });
+        self.refresh = Some(RefreshState { id, url: String::new(), busy: None, error: None, capturing: false, armed: false, old_url });
     }
 
     /// The service's settings as last polled (at most a few seconds old), or why there are none.
@@ -554,6 +593,9 @@ impl App {
     }
 
     pub(super) fn open_scheduler(&mut self) {
+        if self.sched.open {
+            return; // half-made queues would go
+        }
         let Some(s) = self.known_settings() else {
             return self.toast("The scheduler's settings haven't loaded yet: is the download service running?");
         };
@@ -573,7 +615,8 @@ impl App {
             View::Named(q) => forms.iter().position(|f| f.id == q).unwrap_or(0),
             _ => 0,
         };
-        self.sched = SchedEdit { open: true, forms, sel, error: None };
+        let next_id = forms.iter().map(|f| f.id).max().unwrap_or(1) + 1;
+        self.sched = SchedEdit { open: true, forms, sel, error: None, next_id };
     }
 
     /// The named queues, by number and name, for menus and the sidebar.

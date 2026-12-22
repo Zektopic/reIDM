@@ -1,0 +1,277 @@
+//! The whole window, run without a screen: real frames, real clicks, a list made up here. What
+//! only shows when the parts meet is caught here — until 0.31 a right-click froze the window
+//! for good, and every test there was passed.
+//!
+//! egui panics in a debug build when its lock isn't free within ten seconds, so a frame that
+//! would freeze the window fails its test.
+
+use super::*;
+use crate::view::tests::{row, snap};
+use std::sync::Arc;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+
+struct Window {
+    app: App,
+    ctx: egui::Context,
+    list: std::sync::mpsc::Sender<Snapshot>,
+    time: f64,
+    rev: u64,
+    /// What the last frame drew, and what it asked of the window.
+    texts: Vec<(String, egui::Rect)>,
+    commands: Vec<egui::ViewportCommand>,
+}
+
+fn four() -> Vec<Item> {
+    vec![row(1, "a.zip", "Done", 1000), row(2, "b.zip", "Paused", 400), row(3, "c.iso", "Done", 1000), row(4, "d.mp4", "Paused", 0)]
+}
+
+impl Window {
+    fn new(items: Vec<Item>) -> Window {
+        let ctx = egui::Context::default();
+        let (list, rx) = std::sync::mpsc::channel();
+        let mut prefs = Prefs::default();
+        (prefs.welcomed, prefs.close_explained, prefs.clipboard) = (true, true, false);
+        let mut app = App::with(&ctx, prefs, Poller::of(rx));
+        app.checked_on_start = true; // or it asks GitHub for a new version
+        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, texts: Vec::new(), commands: Vec::new() };
+        w.show(items);
+        w
+    }
+
+    /// A new list from the service.
+    fn show(&mut self, items: Vec<Item>) {
+        self.rev += 1;
+        let mut s = snap(items, self.rev);
+        s.connected = true;
+        let settings = crate::options::tests::loaded_08();
+        s.service = Arc::new(crate::api::Service { version: "0".into(), settings: Some(settings), ..Default::default() });
+        self.list.send(s).unwrap();
+        self.settle();
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            time: Some(self.time),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut f = eframe::Frame::_new_kittest();
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, ui.ctx(), &mut f);
+            eframe::App::ui(app, ui, &mut f);
+        });
+        out.textures_delta.clear(); // there is no screen to put them on
+        self.commands = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+        self.texts.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut self.texts));
+    }
+
+    /// A few frames with nothing happening: windows find their size on the second.
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.texts.iter().any(|(t, _)| t.contains(text))
+    }
+
+    /// The middle of the topmost text that is exactly this.
+    fn at(&self, text: &str) -> Pos2 {
+        let r = self.texts.iter().rev().find(|(t, _)| t == text);
+        r.unwrap_or_else(|| panic!("{text:?} isn't on screen, but {:?}", self.texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center()
+    }
+
+    fn press(&mut self, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
+        self.frame(vec![Event::PointerMoved(pos), Event::ModifiersChanged(modifiers)]);
+        self.frame(vec![Event::PointerButton { pos, button, pressed: true, modifiers }]);
+        self.frame(vec![Event::PointerButton { pos, button, pressed: false, modifiers }]);
+        self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle();
+        self.time += 1.0; // the next click is not half of a double one
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        self.press(pos, PointerButton::Primary, Modifiers::NONE);
+    }
+
+    fn right_click(&mut self, pos: Pos2) {
+        self.press(pos, PointerButton::Secondary, Modifiers::NONE);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+        self.settle();
+    }
+
+    /// Right of the file name, in the row it is in: over its Status or Size.
+    fn beside(&self, name: &str, column: &str) -> Pos2 {
+        Pos2::new(self.at(column).x, self.at(name).y + 8.0)
+    }
+
+    fn selected(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.app.selected.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
+}
+
+#[test]
+fn a_right_click_opens_the_menu_anywhere_on_a_row_and_means_that_row() {
+    let mut w = Window::new(four());
+    assert!(w.shows("a.zip") && w.shows("4 total"), "{:?}", w.texts);
+    w.right_click(w.at("a.zip"));
+    assert!(w.shows("Open file"), "the menu of a finished download");
+    assert_eq!((w.selected(), w.app.focus), (vec![1], Some(1)));
+    w.key(Key::Escape);
+    assert!(!w.shows("Open file"));
+
+    // Two rows picked, the menu opened on the first of them, in another column.
+    w.click(w.beside("a.zip", "Status"));
+    assert_eq!(w.selected(), [1], "a click beside the name selects the row");
+    let c = w.beside("c.iso", "Size");
+    w.press(c, PointerButton::Primary, Modifiers::COMMAND);
+    assert_eq!((w.selected(), w.app.focus), (vec![1, 3], Some(3)));
+    w.right_click(w.beside("a.zip", "Status"));
+    assert!(w.shows("Open file"));
+    assert_eq!((w.selected(), w.app.focus), (vec![1, 3], Some(1)), "Open and Properties are for the row under the menu");
+    w.click(w.at("Properties…"));
+    assert_eq!(w.app.props.as_ref().map(|p| p.id), Some(1));
+}
+
+#[test]
+fn removing_asks_only_when_data_goes_and_enter_never_deletes_it() {
+    let mut w = Window::new(four());
+    w.click(w.at("b.zip"));
+    w.right_click(w.at("b.zip"));
+    w.click(w.at("Remove from list"));
+    assert!(matches!(&w.app.confirm, Some(Confirm::Remove(ids)) if ids == &[2]), "400 bytes of it are there");
+    assert!(w.shows("will be deleted"), "{:?}", w.texts);
+    w.key(Key::Enter);
+    assert!(w.app.confirm.is_some(), "Enter doesn't take a button that loses something");
+    w.key(Key::Escape);
+    assert!(w.app.confirm.is_none());
+
+    // A finished one: Enter takes its entry off the list, and doesn't open the file as well.
+    w.click(w.at("a.zip"));
+    w.key(Key::Delete);
+    assert!(w.app.confirm.is_some() && !w.shows("will be deleted"));
+    w.key(Key::Enter);
+    assert!(w.app.confirm.is_none() && w.app.props.is_none());
+    assert!(!w.selected().contains(&1), "removed: {:?}", w.selected());
+}
+
+#[test]
+fn what_the_search_hides_is_no_longer_selected() {
+    let mut w = Window::new(four());
+    w.app.selected = [1, 2, 3, 4].into();
+    w.app.search = "zip".into();
+    w.settle();
+    assert_eq!(w.selected(), [1, 2]);
+    w.app.search.clear();
+    w.app.view = View::Category(Category::Video);
+    w.settle();
+    assert_eq!(w.selected(), [] as [u64; 0]);
+}
+
+#[test]
+fn every_window_opens_in_both_themes_and_escape_closes_it() {
+    type Open = fn(&mut App);
+    type IsOpen = fn(&App) -> bool;
+    let windows: &[(&str, Open, IsOpen)] = &[
+        ("Add URL", |a| a.open_add(), |a| a.add.open),
+        ("batch", |a| a.batch.open = true, |a| a.batch.open),
+        ("Options", |a| a.open_options(), |a| a.options.open),
+        ("scheduler", |a| a.open_scheduler(), |a| a.sched.open),
+        ("limiter", |a| a.open_limiter(), |a| a.limiter.open),
+        ("Properties", |a| a.open_props(2), |a| a.props.is_some()),
+        ("refresh", |a| a.open_refresh(2), |a| a.refresh.is_some()),
+        ("feeds", |a| a.open_feeds(), |a| a.feeds.open),
+        ("gallery", |a| a.open_gallery(), |a| a.gallery.open),
+        ("debrid", |a| a.open_debrid(), |a| a.debrid.open),
+        ("statistics", |a| a.open_stats(), |a| a.stats.open),
+        ("models", |a| a.models.open = true, |a| a.models.open),
+        ("columns", |a| a.show_columns = true, |a| a.show_columns),
+        ("look", |a| a.show_look = true, |a| a.show_look),
+        ("integration", |a| a.show_integration = true, |a| a.show_integration),
+        ("about", |a| a.about = true, |a| a.about),
+        ("grabber", |a| a.show_grabber = true, |a| a.show_grabber),
+        ("torrent", |a| a.torrent.open_with(None), |a| a.torrent.open),
+        ("playlist", |a| a.open_playlist(), |a| a.playlist.open),
+    ];
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut w = Window::new(four());
+        w.app.prefs.set_theme(theme);
+        for (name, open, is_open) in windows {
+            let before = w.texts.len();
+            open(&mut w.app);
+            assert!(is_open(&w.app), "{name} opens");
+            w.settle();
+            assert!(w.texts.len() > before, "{name} shows something");
+            w.key(Key::Escape);
+            assert!(!is_open(&w.app), "Esc closes {name}");
+        }
+        assert_eq!(w.app.prefs.dark, theme == ThemeChoice::Dark);
+    }
+}
+
+#[test]
+fn every_tab_of_options_is_drawn_and_cancel_keeps_the_language() {
+    let mut w = Window::new(four());
+    w.app.prefs.advanced_settings = true;
+    w.app.open_options();
+    w.settle();
+    for tab in ["Folders", "Downloads", "Network", "Torrents", "Advanced", "General"] {
+        w.click(w.at(tab));
+        assert!(w.app.options.open && w.shows("Save"), "{tab}");
+    }
+    // Esc in a text field leaves the field: it used to throw away every change in the dialog.
+    w.click(w.at("Folders"));
+    w.click(w.at("/home/me/Downloads"));
+    w.key(Key::Escape);
+    assert!(w.app.options.open);
+    w.app.prefs.speed_in_bits = true;
+    w.app.prefs.mini = true;
+    w.click(w.at("Cancel"));
+    assert!(!w.app.options.open && !w.app.prefs.speed_in_bits && w.app.prefs.mini, "only what Options shows goes back");
+}
+
+#[test]
+fn a_refused_address_comes_back_to_the_dialog() {
+    let mut w = Window::new(four());
+    w.app.open_add();
+    w.app.add.urls = "https://example.com/x.zip".into();
+    w.app.add.name = "mine.zip".into();
+    w.settle();
+    w.click(w.at("Start download"));
+    // Nobody answers at the address the test's client has.
+    let end = Instant::now() + Duration::from_secs(20);
+    while !w.app.add.open && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+        w.settle();
+    }
+    assert!(w.app.add.open, "back, instead of losing what was typed");
+    assert_eq!((w.app.add.urls.as_str(), w.app.add.name.as_str()), ("https://example.com/x.zip", "mine.zip"));
+}
+
+#[test]
+fn the_title_says_what_is_downloading_and_nothing_is_asked_for_twice() {
+    let mut w = Window::new(vec![row(1, "a.zip", "Running", 370)]);
+    assert_eq!(w.app.title, "37% a.zip - reIDM");
+    assert!(w.commands.is_empty(), "an unchanged frame asks nothing of the window: {:?}", w.commands);
+    w.show(vec![row(1, "a.zip", "Done", 1000)]);
+    assert_eq!(w.app.title, "reIDM");
+}

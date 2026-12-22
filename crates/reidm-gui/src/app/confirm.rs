@@ -11,12 +11,23 @@ impl App {
             [one] => format!("“{}”", self.item(*one).map(|i| i.file_name().to_string()).unwrap_or_default()),
             many => format!("{} downloads", many.len()),
         };
+        // What an unfinished download has so far goes with its entry, whichever button is taken.
+        let lost: Vec<u64> = match c {
+            Confirm::Remove(ids) => ids.iter().filter_map(|id| self.item(*id)).filter(|i| i.status != Status::Done && i.downloaded > 0).map(|i| i.downloaded).collect(),
+            _ => Vec::new(),
+        };
         let (title, text, detail) = match c {
-            Confirm::Remove(ids) => (
-                "Remove",
-                format!("Remove {} from the list?", name(ids)),
-                if self.delete_for_good { "Removing from the list keeps the files. Deleting them for good can't be undone." } else { "Removing from the list keeps the files. Deleted files go to the Trash (the Recycle Bin), where you can get them back." }.to_string(),
-            ),
+            Confirm::Remove(ids) => {
+                let mut d = match lost.len() {
+                    0 => String::new(),
+                    _ if ids.len() == 1 => format!("It isn't finished: the {} it has so far will be deleted. ", size_human(lost[0])),
+                    n => format!("{n} of them {} finished: the {} already downloaded will be deleted. ", if n == 1 { "isn't" } else { "aren't" }, size_human(lost.iter().sum())),
+                };
+                if ids.iter().any(|id| self.item(*id).is_some_and(|i| i.status == Status::Done)) {
+                    d.push_str(if self.delete_for_good { "Removing from the list keeps finished files. Deleting them for good can't be undone." } else { "Removing from the list keeps finished files. Deleted files go to the Trash (the Recycle Bin), where you can get them back." });
+                }
+                ("Remove", format!("Remove {} from the list?", name(ids)), d)
+            }
             Confirm::Restart(ids) => {
                 let done = ids.iter().filter(|id| self.item(**id).is_some_and(|i| i.status == Status::Done)).count();
                 let got: u64 = ids.iter().filter_map(|id| self.item(*id)).filter(|i| i.status != Status::Done).map(|i| i.downloaded).sum();
@@ -45,6 +56,7 @@ impl App {
                 format!("Quit reIDM while {} running?", if *n == 1 { "a download is".to_string() } else { format!("{n} downloads are") }),
                 "They stop now, and carry on from where they were the next time reIDM starts. Downloads from the browser won't be caught until then.".to_string(),
             ),
+            Confirm::ClearStatistics => ("Clear statistics", "Forget everything that was counted?".to_string(), "A data quota starts counting again from nothing, so downloads it holds back carry on. This can't be undone.".to_string()),
         };
         let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
         let mut open = true;
@@ -62,7 +74,8 @@ impl App {
                 let danger = |t: &str| egui::Button::new(RichText::new(t).color(egui::Color32::WHITE)).fill(p.err);
                 match c {
                     Confirm::Remove(_) => {
-                        if ui.button(RichText::new("Remove from list").strong()).clicked() || enter {
+                        // Enter takes it only where it loses nothing.
+                        if ui.button(RichText::new("Remove from list").strong()).clicked() || enter && lost.is_empty() {
                             choice = Some("remove");
                         }
                         if ui.add(danger(if for_good { "Remove and delete the files for good" } else { "Remove and delete the files" })).clicked() {
@@ -90,6 +103,11 @@ impl App {
                     Confirm::Quit(_) => {
                         if ui.add(danger("Quit")).clicked() {
                             choice = Some("quit");
+                        }
+                    }
+                    Confirm::ClearStatistics => {
+                        if ui.add(danger("Clear them")).clicked() {
+                            choice = Some("clear-statistics");
                         }
                     }
                 }
@@ -122,6 +140,7 @@ impl App {
                 self.bulk(ids, "remove", |n| format!("Removed {n} completed download(s) from the list"));
             }
             (Confirm::Close { tray }, "close") => self.closed_explained(ctx, tray),
+            (Confirm::ClearStatistics, "clear-statistics") => self.clear_statistics(),
             (Confirm::Close { .. } | Confirm::Quit(_), "quit") => self.quit_completely(ctx),
             _ => {}
         }

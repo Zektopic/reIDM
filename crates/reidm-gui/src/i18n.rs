@@ -68,8 +68,14 @@ pub fn match_language(tag: &str) -> Option<&'static str> {
     }
 }
 
-/// The system's language, if it is one offered.
+/// The system's language, if it is one offered. Looked up once: on a Mac that starts a program,
+/// and the language menu asks on every frame.
 pub fn system_language() -> Option<&'static str> {
+    static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(find_system_language)
+}
+
+fn find_system_language() -> Option<&'static str> {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         if let Some(l) = std::env::var(var).ok().filter(|v| !v.is_empty()) {
             // LANGUAGE may list several, `de:en`.
@@ -124,44 +130,6 @@ pub fn trf(template: &'static str, args: &[(&str, &str)]) -> String {
         s = s.replace(&format!("{{{name}}}"), value);
     }
     s
-}
-
-/// A font with the language's characters, when the window's own lacks them: Chinese and Japanese.
-pub fn font_for(code: &str) -> Option<Vec<u8>> {
-    if !matches!(code, "ja" | "zh-CN") {
-        return None;
-    }
-    let candidates: &[&str] = if cfg!(windows) {
-        if code == "ja" { &["C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"] } else { &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\simhei.ttf", "C:\\Windows\\Fonts\\simsun.ttc"] }
-    } else if cfg!(target_os = "macos") {
-        &["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/Library/Fonts/Arial Unicode.ttf"]
-    } else {
-        &[
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-            "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
-            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-        ]
-    };
-    candidates.iter().find_map(|p| std::fs::read(p).ok())
-}
-
-/// Give egui the fonts `code` needs, after its own.
-pub fn apply_fonts(ctx: &egui::Context, code: &str) -> bool {
-    let mut fonts = egui::FontDefinitions::default();
-    let Some(bytes) = font_for(code) else {
-        ctx.set_fonts(fonts);
-        return !matches!(code, "ja" | "zh-CN");
-    };
-    fonts.font_data.insert("language".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(family).or_default().push("language".into());
-    }
-    ctx.set_fonts(fonts);
-    true
 }
 
 #[cfg(test)]

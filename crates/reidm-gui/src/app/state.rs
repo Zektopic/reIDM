@@ -30,15 +30,19 @@ pub(super) enum PickFor {
     ExportFound(Vec<String>),
     /// The download folder, from the first-run welcome: saved at once.
     WelcomeDir,
+    /// The sound for a finished download, or for a failed one.
+    Sound { failed: bool },
 }
 
 /// The Add URL dialog.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct AddState {
     pub(super) open: bool,
     pub(super) urls: String,
     pub(super) name: String,
     pub(super) dir: String,
+    /// The download folder `dir` was filled in with: a folder nobody changed follows Options.
+    pub(super) dir_default: String,
     /// The text `count` was worked out for: parsing ten thousand pasted lines on every frame
     /// would make typing crawl.
     pub(super) parsed: String,
@@ -133,6 +137,9 @@ pub(super) struct RefreshState {
     pub(super) error: Option<String>,
     /// Waiting for the browser to supply the address.
     pub(super) capturing: bool,
+    /// The service has been seen waiting for this one: once it no longer is, that is over. Until
+    /// then the list on screen may simply be older than the request.
+    pub(super) armed: bool,
     /// The address when capturing started, to tell a refresh from a timeout.
     pub(super) old_url: String,
 }
@@ -196,6 +203,9 @@ pub(super) struct SchedEdit {
     /// Which of `forms` is shown.
     pub(super) sel: usize,
     pub(super) error: Option<String>,
+    /// The number the next new queue gets. Never one deleted a moment ago in this dialog: its
+    /// downloads are still in the service's queue of that number, and would be in the new one.
+    pub(super) next_id: u32,
 }
 
 #[derive(Default)]
@@ -220,7 +230,7 @@ pub(super) struct PropsState {
     /// running or its result.
     pub(super) algo: crate::checksum::Algo,
     pub(super) expected: String,
-    pub(super) verifying: Option<Receiver<Result<String, String>>>,
+    pub(super) verifying: Option<(crate::checksum::Algo, Receiver<Result<String, String>>)>,
     pub(super) verified: Option<(crate::checksum::Algo, Result<String, String>)>,
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.

@@ -94,6 +94,25 @@ pub fn probe(ctx: &egui::Context) -> Receiver<bool> {
     rx
 }
 
+/// Whether the desktop is set to dark: on Linux neither X11 nor Wayland says, but the desktop's
+/// portal does. `None` when it doesn't answer or has no preference.
+#[cfg(target_os = "linux")]
+pub fn desktop_is_dark() -> Option<bool> {
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let portal = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").ok()?;
+    let v: zbus::zvariant::OwnedValue = portal.call("Read", &("org.freedesktop.appearance", "color-scheme")).ok()?;
+    // A variant in a variant; 1 is dark, 2 is light, 0 no preference.
+    let mut v: &zbus::zvariant::Value = &v;
+    while let zbus::zvariant::Value::Value(inner) = v {
+        v = inner;
+    }
+    match v {
+        zbus::zvariant::Value::U32(1) => Some(true),
+        zbus::zvariant::Value::U32(2) => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn host_present() -> bool {
     let ask = || -> zbus::Result<bool> {
@@ -155,7 +174,10 @@ impl Tray {
 
         let (tx, commands) = std::sync::mpsc::channel();
         install_handlers(tx, ctx.clone());
+        // A name of its own: the library's default holds the process number, and KDE, which
+        // remembers "always hidden" and "always shown" by it, forgot the choice at every start.
         let icon = TrayIconBuilder::new()
+            .with_id("reidm")
             .with_menu(Box::new(menu))
             .with_icon(icon()?)
             .with_tooltip("reIDM")

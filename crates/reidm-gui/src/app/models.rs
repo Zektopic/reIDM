@@ -82,11 +82,14 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .default_size(Vec2::new(620.0, 420.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_pos(ctx.content_rect().center() - Vec2::new(310.0, 220.0))
             .show(ctx, |ui| {
                 label(ui, p, "A model from Hugging Face: its name (organisation/model) or its page's address.");
                 ui.horizontal(|ui| {
                     let r = ui.add_sized(Vec2::new(420.0, 26.0), egui::TextEdit::singleline(&mut m.model).hint_text("TheBloke/Llama-2-7B-GGUF"));
+                    if r.changed() {
+                        m.list = None; // of another model
+                    }
                     if (ui.add_enabled(m.loading.is_none() && !m.model.trim().is_empty(), egui::Button::new("List files")).clicked()
                         || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                         && !m.model.trim().is_empty()
@@ -107,7 +110,7 @@ impl App {
                 if let Some(l) = &m.list {
                     ui.separator();
                     label(ui, p, &format!("{} ({}) — ticked: what reIDM picks; tick others to add them.", l.model, l.revision));
-                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(list_height(ui, 34.0)).auto_shrink([false, false]).show(ui, |ui| {
                         for (i, f) in l.files.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut m.ticks[i], "");

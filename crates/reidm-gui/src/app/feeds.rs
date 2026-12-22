@@ -70,6 +70,9 @@ pub(super) struct FeedsWindow {
 
 impl App {
     pub(super) fn open_feeds(&mut self) {
+        if self.feeds.open {
+            return;
+        }
         let Some(s) = self.known_settings() else {
             return self.toast("The feeds haven't loaded yet: is the download service running?");
         };
@@ -234,7 +237,7 @@ impl App {
                         ui.separator();
                         let n = l.entries.iter().filter(|e| e.matches).count();
                         label(ui, p, &format!("{} — {n} of {} entries match", l.title, l.entries.len()));
-                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(180.0)).show(ui, |ui| {
                             for e in &l.entries {
                                 ui.label(RichText::new(format!("{}  {}", if e.matches { "✔" } else { "·" }, e.title)).color(if e.matches { p.text } else { p.text_dim }));
                             }
