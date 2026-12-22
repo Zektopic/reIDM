@@ -2874,8 +2874,8 @@ impl Manager {
         if *saved == Some(mark) {
             return Ok(());
         }
-        let f = file.clone();
-        tokio::task::spawn_blocking(move || f.sync_data()).await.map_err(std::io::Error::other)?.context("cannot flush the download to the disk")?;
+        let (me, f) = (self.clone(), file.clone());
+        tokio::task::spawn_blocking(move || me.sync_part(&f)).await.map_err(std::io::Error::other)?.context("cannot flush the download to the disk")?;
         for s in &mut segs {
             s.active = false;
             s.claimed = 0;
@@ -3268,15 +3268,9 @@ impl Manager {
             p.segs[idx].start + p.segs[idx].done
         };
         let data = std::mem::take(buf);
-        let file = ctx.file.clone();
-        #[cfg(test)]
-        let faults = self.0.faults.clone();
+        let (me, file) = (self.clone(), ctx.file.clone());
         let (data, res) = tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some(r) = faults.write(&file, &data, off) {
-                return (data, r);
-            }
-            let r = disk::write_at(&file, &data, off);
+            let r = me.write_part(&file, &data, off);
             (data, r)
         })
         .await
@@ -3298,6 +3292,22 @@ impl Manager {
         *buf = data;
         buf.clear();
         Ok(())
+    }
+
+    /// Write to a part file. The engine's tests can have the disk fail or stall here.
+    fn write_part(&self, f: &std::fs::File, data: &[u8], off: u64) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(r) = self.0.faults.write(f, data, off) {
+            return r;
+        }
+        disk::write_at(f, data, off)
+    }
+
+    /// Have the disk hold what was written to a part file.
+    fn sync_part(&self, f: &std::fs::File) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.0.faults.sync();
+        f.sync_data()
     }
 }
 
@@ -3326,17 +3336,29 @@ mod tests {
     pub(super) struct Faults {
         /// Once this many bytes have been written (0: never), writes fail. What still fits of
         /// the write that crosses the line is written, as a real short write would be.
-        fail_after: AtomicU64,
+        pub(super) fail_after: AtomicU64,
         written: AtomicU64,
         /// The free space every drive reports, plus one (0: the real figure).
         free_space: AtomicU64,
         /// How long the next write takes, in milliseconds; only that one.
         stall_next: AtomicU64,
+        /// How long every flush takes, in milliseconds, and whether one is under way.
+        pub(super) sync_ms: AtomicU64,
+        pub(super) syncing: AtomicBool,
     }
 
     impl Faults {
         pub(super) fn free_space(&self) -> Option<u64> {
             self.free_space.load(Ordering::SeqCst).checked_sub(1)
+        }
+
+        pub(super) fn sync(&self) {
+            let ms = self.sync_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                self.syncing.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(ms));
+                self.syncing.store(false, Ordering::SeqCst);
+            }
         }
 
         pub(super) fn write(&self, f: &std::fs::File, data: &[u8], off: u64) -> Option<std::io::Result<()>> {

@@ -620,6 +620,9 @@ its limit for next time; a server that can't restart a transfer part way gets on
 broken download resumes where it stopped. reIDM notes the file's size and date on the server, and
 refuses to continue onto a file that has changed since.
 
+A connection that breaks or is refused is tried again as often as Options says for every download
+(*Retries*); a server that goes quiet is given up on after the time it has to answer.
+
 To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
 (they are kept with the download, as part of its address). Without them reIDM signs in as
 `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
