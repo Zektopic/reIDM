@@ -61,6 +61,16 @@ For a second, throw-away service beside the real one (a test, a measurement), se
 `REIDM_DATA_DIR`, for both `reidm daemon` and the clients. The browser extension always uses the
 standard ports.
 
+### The web view's way in
+
+`GET /` serves the web view without a token in it, because any user of the computer can ask for
+that page. `reidm ui` lets a tab in like this; a program of yours can do the same:
+
+- `POST /api/page-ticket` (with the token) answers `{ "ticket": "…" }`, a code for the address
+  `http://127.0.0.1:61002/#<ticket>`. A new one replaces the last.
+- `POST /api/page-token` with `{ "ticket": "…" }` (no token) answers `{ "token": "…" }` the first
+  time, within two minutes; anything else gets `401`.
+
 ## Downloads
 
 ### `GET /api/downloads`
@@ -960,7 +970,7 @@ the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host
 | `changePosition` | `POS_SET` 0 = top, `POS_END` = bottom, `POS_CUR` ± = up/down one |
 | `getOption`, `changeOption` | `dir`, `out`, `max-download-limit` |
 | `getGlobalOption`, `changeGlobalOption` | `max-overall-download-limit`, `max-overall-upload-limit`, `max-concurrent-downloads`; others accepted and ignored |
-| `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished and failed downloads off the list (files kept) |
+| `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished downloads off the list (files kept), and failed ones that have nothing yet; a failed one with part of its file stays, as it can still be resumed |
 | refused | `addMetalink`, `changeUri`, `shutdown`, `forceShutdown` |
 
 ## Click'n'Load
