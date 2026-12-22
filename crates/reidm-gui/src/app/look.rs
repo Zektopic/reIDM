@@ -108,7 +108,7 @@ impl App {
                     if chosen {
                         ui.painter().circle_stroke(r.center(), 12.5, egui::Stroke::new(2.0, p.text));
                     }
-                    accessible(ui, &resp, p, egui::WidgetType::RadioButton, name, Some(chosen));
+                    accessible(ui, &resp, p, egui::Role::RadioButton, name, Some(chosen));
                     if resp.on_hover_text(name).clicked() {
                         prefs.accent = if c == theme::ACCENTS[0].1 { None } else { Some(c) };
                         changed = true;

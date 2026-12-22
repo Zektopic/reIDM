@@ -131,6 +131,6 @@ pub(super) fn tool(ui: &mut egui::Ui, p: &Palette, label: &str, icon: Icon, prim
     for (i, line) in lines.iter().enumerate() {
         painter.text(egui::Pos2::new(rect.center().x, rect.top() + 28.0 + i as f32 * 13.0), egui::Align2::CENTER_TOP, *line, egui::FontId::proportional(12.0), fg);
     }
-    accessible(ui, &resp, p, egui::WidgetType::Button, label, None);
+    accessible(ui, &resp, p, egui::Role::Button, label, None);
     resp.on_hover_text(label.replace('\n', " "))
 }

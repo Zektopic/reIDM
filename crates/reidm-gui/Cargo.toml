@@ -17,9 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
 
-egui = "0.36"
-egui_extras = "0.36"
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
+egui = "0.38"
+egui_extras = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Window icon only; the packaged formats carry their own copies.
 png = "0.18"

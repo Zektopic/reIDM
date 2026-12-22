@@ -562,7 +562,7 @@ impl eframe::App for App {
             if left.is_zero() {
                 self.toast = None;
             } else {
-                egui::Area::new(egui::Id::new("toast"))
+                egui::Area::new(egui::Id::unique("toast"))
                     .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -48.0))
                     .order(egui::Order::Tooltip)
                     .show(&ctx, |ui| {

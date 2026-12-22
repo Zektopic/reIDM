@@ -45,7 +45,7 @@ pub(super) fn segment_map(ui: &mut egui::Ui, p: &Palette, it: &Item, segments: &
 
 /// A visible keyboard focus for widgets the window paints itself (egui draws one only for its
 /// own), and a name for screen readers, which can't read painted text.
-pub(super) fn accessible(ui: &egui::Ui, resp: &egui::Response, p: &Palette, typ: egui::WidgetType, name: &str, selected: Option<bool>) {
+pub(super) fn accessible(ui: &egui::Ui, resp: &egui::Response, p: &Palette, typ: egui::Role, name: &str, selected: Option<bool>) {
     let name = name.replace('\n', " ");
     resp.widget_info(|| match selected {
         Some(s) => egui::WidgetInfo::selected(typ, true, s, &name),

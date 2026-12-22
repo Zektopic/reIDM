@@ -35,7 +35,7 @@ impl App {
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
         egui::Window::new(it.file_name())
-            .id(egui::Id::new("props"))
+            .id(egui::Id::unique("props"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
