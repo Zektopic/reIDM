@@ -9,6 +9,18 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-22 — CI: one run per change, superseded runs cancelled
+
+**Context.** `ci.yml` ran on every `push` and every `pull_request`, so each push to a PR branch
+started two identical runs. The Linux job runs on one self-hosted runner, one job at a time, for
+45–55 minutes, so a stack of six PRs queued for hours behind duplicates. Cancelling the
+duplicates by hand left a red ✗ on every PR, which read as failing CI.
+
+**Decision.** `push` runs only for `main`; a pull request is tested by its `pull_request` run. A
+`concurrency` group per pull request (or per ref, for `main`) cancels the run still going when
+a newer push arrives. A release tag no longer starts it as well: `release.yml` builds and tests
+tags itself. `workflow_dispatch` stays, for a run on any branch by hand.
+
 ## 2026-12-21 — The other managers checked again; Awesome Downloader 0.2's preferences (0.30.0)
 
 **Context.** A week after the 14 December comparison, all three projects had released again:
