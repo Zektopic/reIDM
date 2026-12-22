@@ -85,6 +85,7 @@ whose path is stable. It checks, among other things, that:
 | `--host-key KEY` | Windows: where checks 7–8 register the test's native host, under `HKCU\Software\KEY\NativeMessagingHosts` (default `Google\Chrome`, which Chrome for Testing also reads) |
 | `REIDM_PROMPT=1` | turn on the browser's *Ask where to save each file* |
 | `REIDM_ONLY_GRABBER=1` | run only the resource-grabber checks |
+| `REIDM_ONLY_SAFETY=1` | run only the checks that somebody always has the file and that other sites don't get the user's cookies or addresses |
 | `REIDM_SHOT_CMD`, `REIDM_SHOT_DIR` | a command that takes a screenshot, run at key moments, and where to keep them |
 | `KEEP=1` | keep the temporary folder (profile, logs, downloads) for inspection |
 
