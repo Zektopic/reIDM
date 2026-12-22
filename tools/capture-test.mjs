@@ -52,6 +52,8 @@
 //      nothing from an incognito page is asked for with the normal profile's cookies;
 //      other sites get no more of the page's address than the browser would tell them;
 //      a slow form's file stays with the browser;
+//      programs with a disguised name ask, "Never on this site" covers what a page starts elsewhere,
+//      and a dialog that vanishes doesn't block the next one.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -158,6 +160,11 @@ const FILES = {
   '/dl/once': body(52 << 10, 32),
   '/files/cross.zip': body(56 << 10, 34),
   '/files/named.zip': body(58 << 10, 35),
+  '/files/dot.zip': body(60 << 10, 36),
+  '/dl/vanished': body(62 << 10, 37),
+  '/dl/next': body(64 << 10, 38),
+  '/dl/skipped': body(66 << 10, 39),
+  '/files/skipped.zip': body(68 << 10, 40),
 };
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
@@ -200,6 +207,11 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="named" href="${OTHER}/files/named.zip">named.zip (on another site)</a>
 <a id="silent" rel="noreferrer" href="/files/named.zip?here">named.zip (here, noreferrer)</a>
 <form method="post" action="/post/slow"><input type="hidden" name="q" value="1"><button id="slowpost" type="submit">slow export</button></form>
+<a id="dot" href="/files/dot.zip" download="setup.exe.">dot.zip (saved as setup.exe)</a>
+<a id="vanished" href="/dl/vanished">vanished (its dialog closes at once)</a>
+<a id="next" href="/dl/next">next (the download after it)</a>
+<a id="skipped" href="${OTHER}/dl/skipped">skipped (started by a page on the never list)</a>
+<a id="skipped2" href="${OTHER}/files/skipped.zip">skipped.zip (the same, by its link)</a>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -1287,6 +1299,7 @@ async function safetyChecks() {
   await refererChecks();
   await formChecks();
   await incognitoChecks();
+  await smallChecks();
   await hostileManifestChecks();
 }
 
@@ -1434,6 +1447,58 @@ async function incognitoChecks() {
   check('incognito grabber: sizes are asked for without cookies', !!sized && own.length > 0 && !own.some((l) => l.cookie), JSON.stringify(own.slice(0, 3)));
   await g.close();
   await openPage(`${onRoot()}/safety`);
+}
+
+async function smallChecks() {
+  // L1: `setup.exe.` is saved as `setup.exe`.
+  await click('#dot');
+  const d = await dialog();
+  const v = d && (await dialogShowing(d, /dot\.zip/));
+  check('a program behind a trailing dot still asks, and warns', !!v && v.program, JSON.stringify(v));
+  if (d) await press(d, 'cancel');
+  await noDialog();
+
+  // L6: only the dialog's own page may use the dialog's port.
+  const heard = await inContentScript(`new Promise((resolve) => {
+    const p = chrome.runtime.connect({ name: 'confirm' });
+    p.onMessage.addListener((m) => resolve(m.type));
+    p.onDisconnect.addListener(() => resolve('closed'));
+    p.postMessage({ type: 'hello' });
+  })`);
+  check('a page’s script cannot stand in for the dialog', heard === 'closed', heard);
+
+  // L7: a port that is not one can't send reIDM's requests somewhere else.
+  await inWorker(`chrome.storage.sync.set({ port: '1@localhost' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  check('a port setting that is not a port is not used', !!(await inWorker('reidm.ping().then(i => !!i)')));
+  await inWorker('chrome.storage.sync.set({ port: 61002 }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  const seen = await inContentScript(`chrome.storage.local.get('reidm-status').then((o) => Object.keys(o['reidm-status'] || {}))`);
+  check('pages’ scripts learn only whether reIDM is up, not its folders', JSON.stringify(seen) === '["up"]', JSON.stringify(seen));
+
+  // L8: a dialog that is gone before the browser says it opened.
+  await inWorker(`chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => {
+    const real = chrome.windows.create;
+    chrome.windows.create = async (o) => { chrome.windows.create = real; const w = await real.call(chrome.windows, o); await chrome.windows.remove(w.id); await new Promise(r => setTimeout(r, 500)); return w; };
+    return true;
+  })`);
+  await click('#vanished');
+  await sleep(3000);
+  const stuck = (await browserDownloads()).filter((x) => x.url.includes('/dl/vanished') && x.state === 'in_progress');
+  check('a dialog that vanishes as it opens: the download is not left stuck', !stuck.length, JSON.stringify(stuck));
+  await click('#next');
+  const n = await dialog();
+  check('a dialog that vanishes as it opens: the next download still gets one', !!(n && (await dialogShowing(n, /\/dl\/next/))));
+  if (n) await press(n, 'cancel');
+  await noDialog();
+
+  // L11: "Never on this site" is about the page the user is on, wherever its files are.
+  await inWorker(`chrome.storage.sync.set({ askBeforeDownload: false, skipHosts: ['127.0.0.1'] }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  for (const [sel, name, p] of [['#skipped', 'skipped.bin', '/dl/skipped'], ['#skipped2', 'skipped.zip', '/files/skipped.zip']]) {
+    await click(sel);
+    const kept = await browserHas(name, FILES[p], 10000);
+    check(`never on this site: ${name} from another host stays with the browser`, !!kept && !itemFor(await reidmItems(), p));
+  }
+  await inWorker(`chrome.storage.sync.set({ skipHosts: [] }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await forgetBrowserDownloads(['vanished', 'next', 'skipped']);
 }
 
 /** What an update does to the extension. */

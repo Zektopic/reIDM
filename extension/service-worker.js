@@ -69,7 +69,9 @@ const NATIVE_HOST = 'com.zektopic.reidm';
 const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
 /** This worker's identity, written next to every download it holds; see `reconcilePending`. */
 const INSTANCE = crypto.randomUUID();
-const api = (path, port = settings.port) => `http://127.0.0.1:${port}${path}`;
+/** Only a whole number can stand after `127.0.0.1:`; anything else there could name another host. */
+const portOr = (port, other) => (Number.isInteger(Number(port)) && port >= 1 && port <= 65535 ? Number(port) : other);
+const api = (path, port = settings.port) => `http://127.0.0.1:${portOr(port, DEFAULTS.port)}${path}`;
 const isHttp = (url) => /^https?:/i.test(url || '');
 const isIgnored = (url) => !url || (settings.ignore || []).some((p) => url.startsWith(p));
 const errText = (e) => String((e && e.message) || e || 'unknown error');
@@ -135,8 +137,12 @@ function typeListed(name) {
 
 /** Files that run as programs. A page can start one without the user asking, and reIDM saves
  *  it without the browser's download protection, so these always get the dialog. */
-const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH'.split(' '));
-const isProgram = (name) => PROGRAM_EXT.has(extOf(name));
+const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
+/** By the name reIDM would save it under, which has no dots or spaces at its end. */
+const isProgram = (name) => {
+  const m = /\.([a-z0-9]+)[\s.]*$/i.exec(String(name || ''));
+  return !!m && PROGRAM_EXT.has(m[1].toUpperCase());
+};
 
 /** A sensible file name for a URL, so reIDM does not have to guess. */
 function nameFromUrl(url) {
@@ -153,30 +159,37 @@ const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() || null : null);
 
 // ── talking to reIDM ────────────────────────────────────────────────────
 
-/** The last thing we know about reIDM, mirrored to `storage.local` so content scripts can
- *  decide synchronously whether to intercept a click. */
+/** The last thing we know about reIDM. Whether it is up goes to `storage.local`, so that content
+ *  scripts can decide synchronously whether to intercept a click; the rest, the user's folders
+ *  among it, is none of theirs, and is kept for the next worker in session storage. */
 let status = { up: false, version: null };
+const STATUS_KEY = 'reidm-status';
 
 /** Seed from the stored copy: a worker that starts with reIDM down must be able to correct a
  *  stored "up" left by the previous session. Without this, `publishStatus` compares against an
  *  in-memory status that is already `false` and never writes the correction. */
-const statusSeeded = chrome.storage.local
-  .get('reidm-status')
-  .then((o) => {
-    const saved = o['reidm-status'];
-    if (saved && typeof saved.up === 'boolean') status = { ...status, ...saved };
+let publishedUp = null;
+const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.storage.session.get(STATUS_KEY)])
+  .then(([shared, own]) => {
+    if (publishedUp !== null) return; // this worker has found out for itself meanwhile
+    const { up, ...more } = shared[STATUS_KEY] || {};
+    // Versions before 1.11 left the folders there as well: that is written over.
+    if (typeof up === 'boolean' && !Object.keys(more).length) publishedUp = up;
+    status = { ...status, ...own[STATUS_KEY], up: !!up };
   })
   .catch(() => {});
 
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
 function publishStatus(next) {
-  const same = ['up', 'version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
+  const same = ['version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
     && JSON.stringify(status.folders ?? null) === JSON.stringify(next.folders ?? null);
   status = next;
-  if (same) return;
+  if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
+  if (status.up === publishedUp) return;
+  publishedUp = status.up;
   stats.statusWrites++;
-  chrome.storage.local.set({ 'reidm-status': status }).catch(() => {});
+  chrome.storage.local.set({ [STATUS_KEY]: { up: status.up } }).catch(() => {});
 }
 
 /** Ask reIDM how it is. `port` tests another port without adopting it (the options page). */
@@ -248,13 +261,16 @@ async function send(details) {
   // One id for this hand-off, the same on every attempt below: a reIDM that knows it (0.8 and
   // later) answers a repeat with its first answer instead of adding the link a second time.
   const body = { ...details, request_id: details.request_id || crypto.randomUUID() };
-  let r = await post('/ext/add', body);
-  if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add', body);
+  // reIDM stops checking a link just before this stops waiting for it (`within_ms`), or it could
+  // still take one that the browser has gone on with.
+  const add = (ms) => post('/ext/add', body.verify ? { ...body, within_ms: ms - 1000 } : body, ms);
+  let r = await add(ADD_TIMEOUT_MS);
+  if (!r.ok && r.unreachable && (await launchReidm())) r = await add(ADD_TIMEOUT_MS);
   // A timeout leaves open whether reIDM took the link. Asking once more settles it instead of
   // guessing — guessing "no" would have both reIDM and the browser download it. reIDM answers
   // the repeated `request_id` with what it made of the first; an older reIDM still answers an
   // address it already has with "existing", without checking it again.
-  if (!r.ok && r.timedOut) r = await post('/ext/add', body, BATCH_TIMEOUT_MS);
+  if (!r.ok && r.timedOut) r = await add(BATCH_TIMEOUT_MS);
   return r;
 }
 
@@ -488,7 +504,7 @@ function keepReason(item) {
   if (!isHttp(item.url) || !isHttp(url)) return 'made by the page itself (blob/data), nothing to hand over';
   if (isIgnored(item.url) || isIgnored(url)) return 'ignored address';
   if (item.incognito && !settings.captureIncognito) return 'incognito';
-  if (hostSkipped(item.url) || hostSkipped(url)) return 'site is on the never-capture list';
+  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return 'site is on the never-capture list';
   if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
   if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
@@ -639,8 +655,9 @@ async function takeOver(item, suggest) {
     Object.assign(details, refreshFields(choice, armed));
     let r = await send(details);
     // A redirect's target can be bound to the request that produced it; the original address
-    // is worth one more try before giving up.
-    if (!r.ok && !r.unreachable && item.url !== url && isHttp(item.url)) {
+    // is worth one more try before giving up — after a no, not after silence, which may still
+    // turn into a yes.
+    if (!r.ok && !r.unreachable && !r.timedOut && item.url !== url && isHttp(item.url)) {
       r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store, item.referrer) });
     }
     noteOffer(r, armed, choice);
@@ -923,7 +940,7 @@ function advance() {
   if (probing) {
     probeSize(r.url, credentialsFor(r.url, r.from, r.store)).then((p) => {
       if (dialog.current !== next) return;
-      dialogPost({ type: 'size', id: next.id, size: p.size, note: 'checked when it starts', filename: r.nameFromServer ? p.filename : null });
+      dialogPost({ type: 'size', id: next.id, size: p.size, note: 'checked when it starts', filename: r.nameFromServer ? p.filename : null, program: isProgram(p.filename) });
     });
   }
 }
@@ -950,6 +967,9 @@ function openDialog() {
     } finally {
       dialog.creating = false;
     }
+    // Closed before the browser had said which window it was, so `onRemoved` meant nothing then.
+    const id = dialog.windowId;
+    if (id != null && !(await chrome.windows.get(id).catch(() => null)) && dialog.windowId === id) dialogGone();
   })();
 }
 
@@ -1035,7 +1055,10 @@ function onDialogConnect(port) {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === 'confirm') onDialogConnect(port);
+  if (port.name !== 'confirm') return;
+  // Content scripts can open a port as well, and must not answer for the user.
+  if (((port.sender && port.sender.url) || '').startsWith(chrome.runtime.getURL('confirm.html'))) onDialogConnect(port);
+  else port.disconnect();
 });
 
 /** How long the request now on screen waits for an answer. Armed when it is shown, not when it
@@ -1105,7 +1128,10 @@ async function captureLink(msg, sender) {
   if (/^magnet:/i.test(url || '')) return captureMagnet(msg, sender);
   await pausedReady;
   if (!settings.capture || !isHttp(url) || isIgnored(url) || hostSkipped(url)) return { ok: false, error: 'not captured' };
-  if (sitePaused(url) || sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
+  // The frame with the link, and the page around it, which is the one the popup's switches name.
+  const pages = [sender.url, sender.tab && sender.tab.url].filter(Boolean);
+  if (pages.some(hostSkipped)) return { ok: false, error: 'site is on the never-capture list' };
+  if ([url, ...pages].some(sitePaused)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let filename = msg.filename || nameFromUrl(url) || undefined;
@@ -1615,7 +1641,7 @@ function applySniffing() {
  * The MAIN-world hook (inject.js) is a content script registered here, not a `<script>` the
  * content script adds: registered for `document_start` in the page's world it runs before the
  * page's own scripts, a page's CSP can't block it, and it needs no web-accessible resource
- * that any site could probe to see that reIDM is installed. It is registered only while media
+ * that any site could fetch. (A page that looks for it can still tell: its `fetch` is wrapped.) It is registered only while media
  * detection is on, so with it off no page has its `fetch` wrapped.
  */
 const HOOK_ID = 'reidm-hook';

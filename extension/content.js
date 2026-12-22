@@ -191,7 +191,7 @@
         return;
       }
       if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-      if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href)) return;
+      if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href) || skippedHost(location.href)) return;
       const name = promisedName(a);
       if (!listed(href) && !listed(name)) return;
 

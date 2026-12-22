@@ -252,6 +252,7 @@ async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath
   did = await runBackground(extension, { item: file(), until: settled });
   check('taken: Firefox’s copy is removed', did.recent.outcome === 'new' && !did.item && !did.downloads.length && !did.resumed, did);
   check('taken: reIDM is told what Firefox knows of the file', did.added.length === 1 && did.added[0].refuse_html === true && did.added[0].expect_size === 5000, did);
+  check('taken: reIDM gives up on its check before the extension gives up on reIDM', did.added.length === 1 && did.added[0].within_ms === 24000, did);
   check('taken: with the cookies of the container it was started in', did.added.length === 1 && did.added[0].cookie === 'account=firefox-container-2', did);
 
   did = await runBackground(extension, { item: { ...file(), state: 'complete' }, until: () => false });
