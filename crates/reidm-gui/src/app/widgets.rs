@@ -6,6 +6,11 @@ pub(super) fn window(title: &str) -> egui::Window<'_> {
     egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
 }
 
+/// The height for a list that fills its window, down to the `footer` under it.
+pub(super) fn list_height(ui: &egui::Ui, footer: f32) -> f32 {
+    (ui.available_height() - footer).max(120.0)
+}
+
 pub(super) fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).color(p.text_dim).size(12.0));
 }

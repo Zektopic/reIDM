@@ -19,7 +19,9 @@ directories.workspace = true
 
 egui = "0.38"
 egui_extras = "0.38"
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "accesskit"] }
+# `system_fonts`: a letter the built-in fonts lack comes from one of the computer's.
+# `persistence`: the window's size and place, the zoom and the column widths are kept.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "persistence", "wayland", "x11", "accesskit"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Window icon only; the packaged formats carry their own copies.
 png = "0.18"
@@ -36,6 +38,8 @@ notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 pollster = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Already in the tree through eframe; to ask whether the window is a Wayland one.
+raw-window-handle = "0.6"
 # Already in the tree through `ksni`, `notify-rust` and AccessKit; used directly only to ask
 # whether anything shows tray icons at all.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

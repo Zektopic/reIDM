@@ -77,6 +77,9 @@ impl App {
     /// Options opens on the settings last polled, and fetches them again: Save sends only what
     /// changed against those, and is offered only once they are known.
     pub(super) fn open_options(&mut self) {
+        if self.options.open {
+            return;
+        }
         let base = self.known_settings().map(|s| OptionsForm::from_settings(&s));
         let o = &mut self.options;
         if let Some(b) = &base {
@@ -131,6 +134,13 @@ impl App {
         .collect();
         if !tabs.iter().any(|(t, _)| *t == self.options.tab) {
             self.options.tab = OptTab::General;
+        }
+        // Opened before the service answered: the settings have come with the list since.
+        if self.options.base.is_none() {
+            if let Some(b) = self.known_settings().map(|s| OptionsForm::from_settings(&s)) {
+                self.options.form = b.clone();
+                self.options.base = Some(b);
+            }
         }
         let mut open = true;
         let mut save = false;
@@ -212,13 +222,11 @@ impl App {
     /// Close Options without saving: the window's own preferences go back too, except the
     /// Advanced switch, which is a choice of view rather than a setting.
     pub(super) fn cancel_options(&mut self) {
-        let advanced = self.prefs.advanced_settings;
         if let Some(before) = self.options.prefs_before.take() {
-            self.prefs = before;
-        }
-        if self.prefs.advanced_settings != advanced {
-            self.prefs.advanced_settings = advanced;
-            self.prefs.save();
+            self.prefs.undo_options(&before);
+            if self.prefs.advanced_settings != before.advanced_settings {
+                self.prefs.save();
+            }
         }
         self.options.open = false;
     }
@@ -233,18 +241,18 @@ impl App {
         if let Some(px) = &mut o.form.proxy {
             px.tidy_host();
         }
-        if let (Some(on), true) = (o.autostart, o.autostart != o.autostart_before) {
-            if let Err(e) = crate::autostart::set(on) {
-                self.toast(format!("Could not change starting at sign-in: {e}"));
-            }
-        }
+        let autostart = match (o.autostart, o.autostart != o.autostart_before) {
+            (Some(on), true) => crate::autostart::set(on).err().map(|e| format!("Options saved, but starting at sign-in could not be changed: {e}")),
+            _ => None,
+        };
+        let saved = autostart.unwrap_or_else(|| "Options saved".into());
         let patch = self.options.base.as_ref().map(|b| self.options.form.changes(b)).unwrap_or_default();
         if patch.is_empty() {
-            self.toast("Options saved");
+            self.toast(saved);
             return;
         }
-        self.save_settings(serde_json::Value::Object(patch), |app, r| match r {
-            Ok(()) => app.toast("Options saved"),
+        self.save_settings(serde_json::Value::Object(patch), move |app, r| match r {
+            Ok(()) => app.toast(saved),
             Err(e) => {
                 // Back to the dialog, as edited, to put it right.
                 app.options.open = true;
@@ -267,9 +275,13 @@ impl App {
         if self.tray_available == Some(true) {
             ui.checkbox(&mut self.prefs.tray, "Show reIDM's icon in the notification area");
             caption(ui, p, "Its menu adds links, pauses or resumes everything, and says what to do when the downloads are done.");
-            ui.add_enabled_ui(self.prefs.tray, |ui| {
+            ui.add_enabled_ui(self.prefs.tray && !self.stays_put, |ui| {
                 ui.checkbox(&mut self.prefs.close_to_tray, "Closing the window keeps reIDM in the notification area");
-                caption(ui, p, "Downloads carry on either way; the icon brings the window back.");
+                caption(ui, p, if self.stays_put {
+                    "Not on Wayland, where a program can't hide its window: closing it closes reIDM's window and icon, and downloads carry on in the background."
+                } else {
+                    "Downloads carry on either way; the icon brings the window back."
+                });
             });
         }
 
@@ -292,8 +304,28 @@ impl App {
         });
 
         section(ui, "Look");
-        ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
-        caption(ui, p, "Light text on a dark background.");
+        ui.horizontal(|ui| {
+            ui.label(tr("Theme"));
+            self.theme_choice(ui);
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Size of everything in the window");
+            // Applied on letting go: while it is dragged, the slider would move under the pointer.
+            let now = (ui.ctx().zoom_factor() * 100.0).round() as u32;
+            let id = egui::Id::unique("options-zoom");
+            let mut z = ui.data(|d| d.get_temp::<u32>(id)).unwrap_or(now);
+            let r = ui.add(egui::Slider::new(&mut z, 70..=200).step_by(5.0).suffix(" %"));
+            if r.dragged() {
+                ui.data_mut(|d| d.insert_temp(id, z));
+            } else {
+                ui.data_mut(|d| d.remove::<u32>(id));
+                if z != now {
+                    ui.ctx().set_zoom_factor(z as f32 / 100.0);
+                }
+            }
+        });
+        caption(ui, p, "Also with Ctrl and + or −, and Ctrl+0 for the normal size (Cmd on a Mac).");
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             ui.checkbox(&mut self.prefs.software_drawing, "Draw the window without the graphics card");
@@ -328,8 +360,10 @@ impl App {
         });
         caption(ui, p, "Asks GitHub for the newest release; nothing is downloaded or installed by itself.");
 
-        section(ui, "Language");
-        label(ui, p, "English. reIDM isn't translated yet.");
+        section(ui, tr("Language"));
+        let shown = self.prefs.language.as_deref().and_then(|c| crate::i18n::LANGUAGES.iter().find(|(l, _)| *l == c)).map_or(tr("System language"), |(_, n)| *n);
+        egui::ComboBox::from_id_salt("language").selected_text(shown).width(220.0).show_ui(ui, |ui| self.language_choice(ui));
+        caption(ui, p, "The menus, the list and the common buttons; the rest is in English. Kept at once.");
     }
 
     /// Options › Folders: where downloads go, and where each type of file goes.

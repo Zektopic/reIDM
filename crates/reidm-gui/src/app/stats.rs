@@ -138,24 +138,28 @@ impl App {
                 });
             }
             ui.add_space(8.0);
-            if ui.button("Clear statistics").on_hover_text("Forget what was downloaded; a data quota starts counting again").clicked() {
+            if ui.button("Clear statistics…").on_hover_text("Forget what was downloaded; a data quota starts counting again").clicked() {
                 clear = true;
             }
         });
         if clear {
-            self.cmd.run(move |c| {
-                let r = c.request("DELETE", "/api/stats", None, &[]);
-                reply(move |app: &mut App| match r {
-                    Ok(_) => {
-                        app.toast("Statistics cleared");
-                        app.load_stats();
-                    }
-                    Err(e) => app.toast(format!("Could not clear the statistics: {e}")),
-                })
-            });
+            self.confirm = Some(Confirm::ClearStatistics);
         }
         if !open {
             self.stats.open = false;
         }
+    }
+
+    pub(super) fn clear_statistics(&mut self) {
+        self.cmd.run(move |c| {
+            let r = c.request("DELETE", "/api/stats", None, &[]).and_then(|r| r.into_result());
+            reply(move |app: &mut App| match r {
+                Ok(_) => {
+                    app.toast("Statistics cleared");
+                    app.load_stats();
+                }
+                Err(e) => app.toast(format!("Could not clear the statistics: {e}")),
+            })
+        });
     }
 }

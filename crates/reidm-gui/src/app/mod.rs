@@ -18,6 +18,8 @@ mod galleries;
 mod look;
 mod stats;
 mod grabber;
+#[cfg(test)]
+mod headless;
 mod intake;
 mod integration;
 mod lifecycle;
@@ -40,7 +42,7 @@ use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
 use crate::model::{eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, Sound, ThemeChoice};
 use crate::theme::{self, Palette};
 use crate::view::{SortKey, ViewModel};
 use crate::worker::{Reply, Worker};
@@ -52,7 +54,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, label, segment_map, window};
+use widgets::{accessible, list_height, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {
@@ -72,6 +74,8 @@ enum Confirm {
     Close { tray: bool },
     /// Quit everything while this many downloads are running.
     Quit(usize),
+    /// Forget the statistics, which a data quota counts by.
+    ClearStatistics,
 }
 
 struct Toast {
@@ -134,6 +138,18 @@ pub struct App {
     tray_failed: bool,
     /// Hidden in the tray.
     hidden: bool,
+    /// The window can't be hidden: Wayland has no way to, and ignores being asked.
+    stays_put: bool,
+    was_minimized: bool,
+    /// The title last given to the window.
+    title: String,
+    /// Whether the desktop is dark, asked for on Linux, where the window system doesn't say.
+    desktop_dark: Option<bool>,
+    desktop_dark_rx: Option<Receiver<Option<bool>>>,
+    was_focused: bool,
+    /// A text field had the keyboard at the end of the last frame: egui takes it away on Esc
+    /// before anything here can ask.
+    typing: bool,
     /// Closing for real, not into the tray.
     quitting: bool,
     /// The *When done* countdown the user cancelled, and the one last brought to the front
@@ -183,6 +199,18 @@ pub struct App {
     remote_password: String,
 }
 
+/// Is this window a Wayland one? Asked of the window rather than of the environment: under
+/// XWayland, or with a Wayland session it couldn't join, it is an X11 one.
+fn on_wayland(_cc: &eframe::CreationContext<'_>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        return _cc.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_)));
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 /// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
 fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
@@ -192,15 +220,23 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool) -> Self {
         let mut prefs = Prefs::load();
         if force_dark {
-            prefs.dark = true;
+            prefs.set_theme(ThemeChoice::Dark);
         }
+        prefs.dark = prefs.theme() == ThemeChoice::Dark || prefs.dark && prefs.theme() == ThemeChoice::System;
         theme::apply(&cc.egui_ctx, prefs.dark, prefs.accent);
-        // The language chosen, else the system's; and a font with its characters when needed.
-        let lang = crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
-        crate::i18n::apply_fonts(&cc.egui_ctx, lang);
-        let poller = Poller::start(Some(cc.egui_ctx.clone()));
+        // The language chosen, else the system's.
+        crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
+        let mut app = Self::with(&cc.egui_ctx, prefs, Poller::start(Some(cc.egui_ctx.clone())));
+        app.stays_put = on_wayland(cc);
+        app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
+        app
+    }
+
+    /// The window's state over any source of snapshots: without a tray icon, and touching nothing
+    /// of the desktop's by itself, so that the tests can run the whole window.
+    fn with(ctx: &egui::Context, prefs: Prefs, poller: Poller) -> Self {
         let cmd = {
-            let (ctx, poke) = (cc.egui_ctx.clone(), poller.poke.clone());
+            let (ctx, poke) = (ctx.clone(), poller.poke.clone());
             Worker::start(poller.client.clone(), move || {
                 // Show the command's effect now rather than at the next poll.
                 let _ = poke.send(());
@@ -234,16 +270,23 @@ impl App {
             limiter: LimiterEdit::default(),
             props: None,
             show_integration: false,
-            ctx: cc.egui_ctx.clone(),
+            ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
             notifying: Vec::new(),
             noted_rev: 0,
             tray: None,
-            tray_probe: Some(crate::tray::probe(&cc.egui_ctx)),
+            tray_probe: None,
             tray_available: None,
             tray_failed: false,
             hidden: false,
+            stays_put: false,
+            was_minimized: false,
+            title: "reIDM".into(),
+            desktop_dark: None,
+            desktop_dark_rx: None,
+            was_focused: false,
+            typing: false,
             quitting: false,
             countdown_cancelled: None,
             countdown_seen: None,
@@ -334,12 +377,29 @@ impl App {
         self.selected_items().iter().map(|i| i.id).collect()
     }
 
-    /// Esc closes the dialog on top. The confirmation and the countdown handle their own.
-    fn escape(&mut self) {
+    /// Esc closes the dialog on top; says whether there was one. The confirmation and the
+    /// countdown handle their own. The windows opened from others come first.
+    fn escape(&mut self) -> bool {
         if self.confirm.is_some() || self.snap.service.when_done.is_some_and(|w| w.fires_at.is_some_and(|at| self.countdown_cancelled != Some(at))) {
-            return;
+            return true;
         }
-        if self.batch.open {
+        if self.refresh.as_ref().is_some_and(|r| !r.capturing) {
+            self.refresh = None;
+        } else if self.debrid.open {
+            self.debrid.open = false;
+        } else if self.stats.open {
+            self.stats.open = false;
+        } else if self.feeds.open {
+            self.feeds.open = false;
+        } else if self.gallery.open {
+            self.gallery.open = false;
+        } else if self.models.open {
+            self.models.open = false;
+        } else if self.show_columns {
+            self.show_columns = false;
+        } else if self.show_look {
+            self.show_look = false;
+        } else if self.batch.open {
             self.batch.open = false;
         } else if self.sched.open {
             self.sched.open = false;
@@ -365,28 +425,16 @@ impl App {
             self.prefs.welcomed = true;
             self.prefs.save();
         } else {
-            self.clip_offers.pop_front();
+            return self.clip_offers.pop_front().is_some();
         }
+        true
     }
 
     /// Cmd+W on a Mac: the dialog in front closes; with none open, the window does — into the
     /// menu bar when reIDM's icon is there, as the close button does.
     #[cfg(target_os = "macos")]
     fn close_command(&mut self, ctx: &egui::Context) {
-        let dialog = self.batch.open
-            || self.sched.open
-            || self.limiter.open
-            || self.options.open
-            || self.add.open
-            || self.props.is_some()
-            || self.show_integration
-            || self.about
-            || self.show_grabber
-            || self.torrent.open
-            || self.playlist.open;
-        if dialog {
-            self.escape();
-        } else if self.confirm.is_none() {
+        if !self.escape() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -412,7 +460,10 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use crate::view::Nav;
         use egui::Key;
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        // Esc first closes an open drop-down, and in Options leaves a text field: taken for the
+        // dialog's own, it threw away everything changed there.
+        let inside = egui::Popup::is_any_open(ctx) || self.options.open && self.typing;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !inside {
             self.escape();
         }
         // Cmd+W, as every Mac app has it, even while typing in a dialog.
@@ -420,7 +471,9 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W)) {
             self.close_command(ctx);
         }
-        if ctx.egui_wants_keyboard_input() {
+        // A question on screen has the keys to itself: Enter there answers it, and opened the
+        // finished file under it as well.
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
             return;
         }
         let (keys, paste) = ctx.input(|i| {
@@ -469,7 +522,9 @@ impl App {
                         }
                     }
                 }
-                (Key::Delete, _) if !self.selected.is_empty() => self.confirm = Some(Confirm::Remove(self.selected_ids())),
+                // Backspace is the key marked "delete" on a Mac.
+                (Key::Delete, _) if !self.selected.is_empty() => self.ask_remove(),
+                (Key::Backspace, _) if cfg!(target_os = "macos") && !self.selected.is_empty() => self.ask_remove(),
                 (Key::A, _) if m.command => self.selected = self.vm.ids(&self.snap).collect(),
                 (Key::N, _) if m.command => self.open_add(),
                 (Key::Insert, _) => self.open_add(),
@@ -488,6 +543,75 @@ impl App {
     }
 }
 
+impl App {
+    /// Which theme *Like the system* comes to. The window system says on Windows and macOS; on
+    /// Linux the desktop is asked, at the start and whenever the window comes to the front.
+    fn follow_theme(&mut self, ctx: &egui::Context) {
+        if let Some(Ok(d)) = self.desktop_dark_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.desktop_dark = d;
+            self.desktop_dark_rx = None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            if focused && !self.was_focused && self.desktop_dark_rx.is_none() && self.prefs.theme() == ThemeChoice::System {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::tray::desktop_is_dark());
+                    ctx.request_repaint();
+                });
+                self.desktop_dark_rx = Some(rx);
+            }
+            self.was_focused = focused;
+        }
+        match self.prefs.theme() {
+            ThemeChoice::Dark => self.prefs.dark = true,
+            ThemeChoice::Light => self.prefs.dark = false,
+            ThemeChoice::System => {
+                // Until something answers, as it was the last time.
+                if let Some(dark) = self.desktop_dark.or(ctx.system_theme().map(|t| t == egui::Theme::Dark)) {
+                    self.prefs.dark = dark;
+                }
+            }
+        }
+    }
+
+    /// The choice of theme, as radio buttons, for the View menu and Options.
+    fn theme_choice(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut picked = false;
+        for t in ThemeChoice::ALL {
+            if ui.radio(self.prefs.theme() == t, t.label()).clicked() {
+                self.prefs.set_theme(t);
+                self.was_focused = false;
+                picked = true;
+            }
+        }
+        picked
+    }
+
+    /// The choice of language, for the View menu and Options; kept at once.
+    fn language_choice(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::i18n::{set, system_language, LANGUAGES};
+        let mut pick: Option<Option<String>> = None;
+        let sys = system_language().and_then(|c| LANGUAGES.iter().find(|(l, _)| *l == c)).map_or("English", |(_, n)| *n);
+        if ui.radio(self.prefs.language.is_none(), format!("{} ({sys})", tr("System language"))).clicked() {
+            pick = Some(None);
+        }
+        ui.separator();
+        for (code, name) in LANGUAGES {
+            if ui.radio(self.prefs.language.as_deref() == Some(code), name).clicked() {
+                pick = Some(Some(code.to_string()));
+            }
+        }
+        let Some(choice) = pick else { return false };
+        set(choice.as_deref().or(system_language()).unwrap_or("en"));
+        self.prefs.language = choice;
+        self.prefs.save();
+        true
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.run_logic(ctx);
@@ -496,6 +620,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.refresh_props();
+        self.follow_theme(&ctx);
         if self.applied_theme != Some((self.prefs.dark, self.prefs.accent)) {
             theme::apply(&ctx, self.prefs.dark, self.prefs.accent);
             if self.applied_theme.is_some() {
@@ -553,6 +678,7 @@ impl eframe::App for App {
         self.welcome_window(&ctx, &p);
         self.clipboard_prompt(&ctx, &p);
         self.drops(&ctx, &p);
+        self.typing = ctx.text_edit_focused();
 
         // Draw again only when something will have changed. A new snapshot and a command's
         // answer each ask for a frame themselves; what is left is time passing.

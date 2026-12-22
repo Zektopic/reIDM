@@ -53,7 +53,7 @@ status — *Downloading (8)* means eight connections are working — time left, 
 last ran, and its address (or the error, for a download that failed). Click a column header to
 sort; click again to reverse. A small clock before a name marks a download in the scheduled queue.
 
-Select with a click, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
+Select with a click anywhere on a row, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
 finished download, or shows the progress of an unfinished one. **Right-click** for: Open, Open
 containing folder, Pause/Resume, **Restart from the beginning**, **Refresh download address…**,
 add to or remove from the scheduled queue, move up or down the [queue](#the-queue-and-the-scheduler),
@@ -61,6 +61,9 @@ Copy address, **Properties…**, Remove, and Remove and delete the file. Deleted
 **Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
 drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
+Removing an *unfinished* download deletes what it has so far, whichever button you take; reIDM
+says how much that is and asks first. A search or a category unselects what it hides, so nothing
+you can't see is removed along.
 
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
@@ -78,8 +81,13 @@ icon's menu has Show reIDM, Add URL…, Pause all, Resume all, the speed limiter
 tooltip says how many downloads are running and how fast. Options › General turns the icon, and
 closing into it, off; Advanced settings can make minimising hide the window there too. On a Linux
 desktop with nowhere to show the icon (GNOME without the AppIndicator extension), there is none,
-and closing the window closes it. *Tasks › Exit* always closes the window; the service keeps
-downloading.
+and closing the window closes it. So it does in a Wayland session, where a program has no way to
+hide its window: the icon goes with it. *Tasks › Exit* always closes the window; the service keeps
+downloading. Opening reIDM while its window is open or in the notification area brings that window
+back rather than opening a second one.
+
+If the service stops while the window is open (*Background service not running*, top right),
+**Start it again** beside it does; downloads carry on from where they were with *Resume*.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
 sleep, hibernate or shut down the computer once nothing is downloading or waiting (paused, failed
@@ -394,10 +402,11 @@ reIDM's window follows the system's language when it is one of these, or the one
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
 日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
 columns, statuses, the right-click menu, the status bar and the common buttons are translated;
-the longer explanations in dialogs are in English for now. Japanese and Chinese need a font with
-their characters — Windows and macOS have one; on Linux, install Noto Sans CJK
-(`fonts-noto-cjk`). Arabic and Persian aren't offered yet: the window's toolkit can't shape Arabic
-script or lay out right-to-left text. Translations were made for reIDM and may read stiffly in
+the longer explanations in dialogs are in English for now. Options › General has the same choice.
+Letters the window's own font lacks, in these languages and in file names of any other, are drawn
+with one of the computer's fonts; on Linux, a script shown as boxes needs a font installed
+(`fonts-noto-cjk` for Chinese, Japanese and Korean, `fonts-noto` for most others). Arabic and
+Persian aren't offered yet: the window can't be laid out from right to left. Translations were made for reIDM and may read stiffly in
 places; corrections are welcome (`crates/reidm-gui/i18n/<language>.json`).
 
 ## Making the window yours
@@ -670,14 +679,16 @@ or later.
 | **General** tab: | |
 | Start reIDM when you sign in | starts the service in the background at sign-in, so browser downloads are caught before you open the window (the Windows installer turns it on) |
 | Keep the computer awake while downloading | on by default; sleep waits until downloads finish |
-| Dark theme | |
+| Theme | *Like the system* (the default), *Light* or *Dark*; also in the View menu |
+| Size of everything in the window | 70 to 200 %; also Ctrl and `+`, `-` or `0`. Kept, as are the window's size and place and the columns' widths |
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
-| Show a window when a download completes | |
+| When a download finishes | a notification, the *Download complete* window, or nothing |
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |
 | Updates | *Check now*. reIDM also checks once shortly after it starts |
+| Language | the system's, or one of the [thirteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |

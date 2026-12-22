@@ -154,14 +154,7 @@ impl App {
             label(ui, p, "A WAV file plays everywhere; others where the system's player knows them.");
         });
         if let Some(failed) = pick {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Sound", &["wav", "ogg", "mp3", "flac", "aiff", "m4a"]).pick_file() {
-                if failed {
-                    self.prefs.sound_failed = Sound::File(f);
-                } else {
-                    self.prefs.sound_done = Sound::File(f);
-                }
-                changed = true;
-            }
+            self.picker.open(ctx, PickFor::Sound { failed }, Ask::Open { title: "Choose a sound", filter: ("Sound", &["wav", "ogg", "mp3", "flac", "aiff", "m4a"]) });
         }
         if let Some((s, failed)) = test {
             crate::sound::play(&s, failed);

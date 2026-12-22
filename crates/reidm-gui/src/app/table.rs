@@ -64,7 +64,11 @@ impl App {
                 // The place in the queue, when asked for and the service keeps one.
                 let show_place = self.prefs.queue_column && self.vm.counts.ordered;
                 let cols = self.prefs.columns();
+                // A click on a text is a click on its row, not the start of marking its letters.
+                ui.style_mut().interaction.selectable_labels = false;
                 let mut table = TableBuilder::new(ui)
+                    // The whole row answers, not the file name alone.
+                    .sense(egui::Sense::click())
                     // Widths are kept per layout: another order or set of columns starts afresh.
                     .id_salt(("downloads", show_place, cols.clone()))
                     .striped(false)
@@ -172,6 +176,9 @@ impl App {
                                 });
                             }
 
+                            // The file name's own response: it is dragged and takes the focus,
+                            // so it lies over the row's and gets the clicks on it.
+                            let mut on_name: Option<egui::Response> = None;
                             // The columns as the user has them: their order, without the hidden ones.
                             for c in &cols {
                                 match c {
@@ -219,17 +226,7 @@ impl App {
                                                     p.text_dim,
                                                 );
                                             }
-                                            if resp.clicked() {
-                                                resp.surrender_focus();
-                                                let (c, s) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                                                click = Some((id, c, s));
-                                            }
-                                            if resp.double_clicked() {
-                                                open_req = Some(id);
-                                            }
-                                            if resp.secondary_clicked() {
-                                                ctx_menu = Some(id);
-                                            }
+                                            on_name = Some(resp);
                                         });
                                     }
                                     Col::Size => {
@@ -316,6 +313,19 @@ impl App {
                                     }
                                 }
                             }
+                            for resp in on_name.into_iter().chain(Some(row.response())) {
+                                if resp.clicked() {
+                                    resp.surrender_focus();
+                                    let m = ctx.input(|i| i.modifiers);
+                                    click = Some((id, m.ctrl || m.command, m.shift));
+                                }
+                                if resp.double_clicked() {
+                                    open_req = Some(id);
+                                }
+                                if resp.secondary_clicked() {
+                                    ctx_menu = Some(id);
+                                }
+                            }
                         });
                     });
 
@@ -373,7 +383,12 @@ impl App {
                     if !self.selected.contains(&id) {
                         self.select_only(id);
                     }
-                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("ctxmenu-for"), (id, ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())));
+                    // Open, Properties and the like mean the row the menu was opened on.
+                    self.focus = Some(id);
+                    // Asked before, never inside `memory_mut`: both take egui's one lock, and until
+                    // 0.31 this froze the window for good at every right-click.
+                    let at = ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default();
+                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("ctxmenu-for"), (id, at)));
                 }
                 if let Some((id, pos)) = ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for"))) {
                     // Which moves would change anything, for the queue entries below.
@@ -387,8 +402,9 @@ impl App {
                     match self.item(id).cloned() {
                         Some(it) => {
                             let area = egui::Area::new(egui::Id::unique("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.set_min_width(220.0);
+                                egui::Frame::popup(ui.style()).show(ui, |ui| ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                                    egui::containers::menu::menu_style(ui.style_mut());
+                                    ui.set_width(230.0);
                                     let mut pick = |ui: &mut egui::Ui, label: &str, cmd: CtxCmd| {
                                         if ui.button(label).clicked() {
                                             ctx_cmd = Some(cmd);
@@ -454,7 +470,7 @@ impl App {
                                     ui.separator();
                                     pick(ui, tr("Remove from list"), CtxCmd::Remove);
                                     pick(ui, tr("Remove and delete the file…"), CtxCmd::RemoveFile);
-                                });
+                                }));
                             });
                             // Close on any click elsewhere, or once a command was picked.
                             let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && ctx_menu.is_none();
@@ -493,10 +509,7 @@ impl App {
                         self.copy_text(ctx, u);
                         self.toast("Address copied");
                     }
-                    Some(CtxCmd::Remove) => {
-                        let ids = self.selected_ids();
-                        self.remove_ids(&ids, "remove");
-                    }
+                    Some(CtxCmd::Remove) => self.remove_or_ask(),
                     // Deleting files is asked about first, in the same dialog as Remove.
                     Some(CtxCmd::RemoveFile) => self.ask_remove(),
                     None => {}

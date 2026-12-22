@@ -31,27 +31,33 @@ pub enum Event {
 #[derive(Default)]
 pub struct Watch {
     last: HashMap<u64, Status>,
-    primed: bool,
+    /// When the list was last looked at (Unix seconds); `None` before the first look.
+    looked: Option<u64>,
 }
 
 impl Watch {
-    pub fn update<'a>(&mut self, items: impl Iterator<Item = &'a Item>) -> Vec<Event> {
+    /// `now` is the time in Unix seconds. A download first seen already finished is news when it
+    /// finished since the last look: with the window in the background, looks are seconds apart,
+    /// and most small downloads begin and end between two. One imported as finished isn't.
+    pub fn update<'a>(&mut self, items: impl Iterator<Item = &'a Item>, now: u64) -> Vec<Event> {
         let mut events = Vec::new();
         let mut seen = HashSet::new();
         for it in items {
             seen.insert(it.id);
             let before = self.last.insert(it.id, it.status.clone());
-            if !self.primed {
-                continue;
-            }
+            let Some(looked) = self.looked else { continue };
+            // The list was fetched a moment before it was looked at.
+            let since = |at: Option<u64>| at.is_some_and(|t| t + 2 >= looked);
             match (&it.status, before) {
                 (Status::Done, Some(b)) if b != Status::Done => events.push(Event::Finished(it.id)),
                 (Status::Failed(_), Some(b)) if !matches!(b, Status::Failed(_)) => events.push(Event::Failed(it.id)),
+                (Status::Done, None) if since(it.finished_at) => events.push(Event::Finished(it.id)),
+                (Status::Failed(_), None) if since(it.last_try) => events.push(Event::Failed(it.id)),
                 _ => {}
             }
         }
         self.last.retain(|id, _| seen.contains(id));
-        self.primed = true;
+        self.looked = Some(now);
         events
     }
 }
@@ -143,15 +149,22 @@ mod tests {
     fn only_changes_after_the_first_look_are_events() {
         let mut w = Watch::default();
         let a = [row(1, "a.zip", "Done", 1000), row(2, "b.zip", "Running", 10), row(3, "c.zip", "Running", 0)];
-        assert!(w.update(a.iter()).is_empty(), "finished before the window opened");
+        assert!(w.update(a.iter(), 100).is_empty(), "finished before the window opened");
         let b = [row(1, "a.zip", "Done", 1000), row(2, "b.zip", "Done", 1000), row(3, "c.zip", "Failed", 0), row(4, "d.zip", "Done", 1000)];
-        assert_eq!(w.update(b.iter()), vec![Event::Finished(2), Event::Failed(3)], "a new download already done is not news either");
-        assert!(w.update(b.iter()).is_empty(), "nothing twice");
+        assert_eq!(w.update(b.iter(), 105), vec![Event::Finished(2), Event::Failed(3)], "one imported as finished is not news either");
+        assert!(w.update(b.iter(), 110).is_empty(), "nothing twice");
+        // A small download begins and ends between two looks.
+        let mut quick = [row(5, "e.zip", "Done", 1000), row(6, "f.zip", "Failed", 0), row(7, "old.zip", "Done", 1000)];
+        quick[0].finished_at = Some(112);
+        quick[1].last_try = Some(110);
+        quick[2].finished_at = Some(40);
+        assert_eq!(w.update(quick.iter(), 115), vec![Event::Finished(5), Event::Failed(6)]);
+        assert!(w.update(quick.iter(), 120).is_empty());
         // Failing again, or a retry that fails, is said once per failure.
         let c = [row(3, "c.zip", "Running", 0)];
-        assert!(w.update(c.iter()).is_empty());
+        assert!(w.update(c.iter(), 125).is_empty());
         let d = [row(3, "c.zip", "Failed", 0)];
-        assert_eq!(w.update(d.iter()), vec![Event::Failed(3)]);
+        assert_eq!(w.update(d.iter(), 130), vec![Event::Failed(3)]);
     }
 
     #[test]

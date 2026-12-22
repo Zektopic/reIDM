@@ -32,7 +32,8 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("New queue").clicked() {
-                            let id = s.forms.iter().map(|f| f.id).max().unwrap_or(1) + 1;
+                            let id = s.next_id;
+                            s.next_id += 1;
                             let mut name = format!("Queue {id}");
                             while s.forms.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
                                 name.push('+');

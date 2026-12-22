@@ -52,10 +52,35 @@ pub enum Sound {
     File(std::path::PathBuf),
 }
 
+/// Light or dark, or whichever the system is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeChoice::System => crate::i18n::tr("Like the system"),
+            ThemeChoice::Light => crate::i18n::tr("Light"),
+            ThemeChoice::Dark => crate::i18n::tr("Dark"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
+    /// The theme on screen: what `theme` comes to at the moment.
     #[serde(default)]
     pub dark: bool,
+    /// `None` in a `gui.json` from before 0.31, whose `dark` was the choice.
+    #[serde(default)]
+    theme: Option<ThemeChoice>,
     /// 0.7's "Show a window when a download completes", read once into `on_finish`.
     #[serde(default = "yes", skip_serializing)]
     notify_complete: bool,
@@ -137,6 +162,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             dark: false,
+            theme: Some(ThemeChoice::System),
             notify_complete: true,
             clipboard: true,
             close_explained: false,
@@ -168,7 +194,17 @@ impl Default for Prefs {
 }
 
 fn path() -> std::path::PathBuf {
+    if cfg!(test) {
+        // Never the preferences of whoever runs the tests.
+        return std::env::temp_dir().join(format!("reidm-gui-test-{}.json", std::process::id()));
+    }
     reidm_core::default_data_dir().join("gui.json")
+}
+
+/// Where eframe keeps the window's size and place, the zoom and the column widths: beside
+/// `gui.json`, so a portable copy takes them along.
+pub fn window_state_path() -> std::path::PathBuf {
+    reidm_core::default_data_dir().join("window.ron")
 }
 
 impl Prefs {
@@ -183,7 +219,31 @@ impl Prefs {
         if self.on_finish.is_none() && !self.notify_complete {
             self.on_finish = Some(OnFinish::Nothing);
         }
+        self.theme = Some(self.theme());
         self
+    }
+
+    pub fn theme(&self) -> ThemeChoice {
+        self.theme.unwrap_or(if self.dark { ThemeChoice::Dark } else { ThemeChoice::Light })
+    }
+
+    pub fn set_theme(&mut self, t: ThemeChoice) {
+        self.theme = Some(t);
+    }
+
+    /// Undo what the Options dialog changes, back to `before`; not what was chosen elsewhere
+    /// (the columns, the language, an accent colour) while it was open.
+    pub fn undo_options(&mut self, before: &Prefs) {
+        self.theme = before.theme;
+        self.tray = before.tray;
+        self.close_to_tray = before.close_to_tray;
+        self.minimize_to_tray = before.minimize_to_tray;
+        self.on_finish = before.on_finish;
+        self.notify_failures = before.notify_failures;
+        self.software_drawing = before.software_drawing;
+        self.speed_in_bits = before.speed_in_bits;
+        self.clipboard = before.clipboard;
+        self.watch_clipboard = before.watch_clipboard;
     }
 
     /// The columns to show, in order: each once, *File Name* always.
@@ -229,6 +289,32 @@ mod tests {
         let old: Prefs = serde_json::from_str("{\"dark\":true}").unwrap();
         assert_eq!(old.columns(), Col::ALL.to_vec(), "a gui.json from before shows every column");
         assert!(old.sidebar && old.side_queues && old.accent.is_none() && old.sound_done == Sound::Off);
+    }
+
+    #[test]
+    fn the_theme_follows_the_system_only_where_nobody_chose_one() {
+        assert_eq!(Prefs::default().theme(), ThemeChoice::System, "a first run");
+        for (dark, theme) in [(true, ThemeChoice::Dark), (false, ThemeChoice::Light)] {
+            let old: Prefs = serde_json::from_str(&format!("{{\"dark\":{dark}}}")).unwrap();
+            let mut p = old.migrated();
+            assert_eq!(p.theme(), theme, "a gui.json from before keeps its look");
+            p.set_theme(ThemeChoice::System);
+            let again: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+            assert_eq!(again.migrated().theme(), ThemeChoice::System);
+        }
+    }
+
+    #[test]
+    fn cancelling_options_leaves_what_was_chosen_elsewhere() {
+        let before = Prefs::default();
+        let mut p = before.clone();
+        p.speed_in_bits = true;
+        p.set_theme(ThemeChoice::Dark);
+        p.language = Some("de".into());
+        p.columns = vec![Col::Name, Col::Size];
+        p.undo_options(&before);
+        assert!(!p.speed_in_bits && p.theme() == ThemeChoice::System);
+        assert_eq!((p.language.as_deref(), p.columns.len()), (Some("de"), 2));
     }
 
     #[test]

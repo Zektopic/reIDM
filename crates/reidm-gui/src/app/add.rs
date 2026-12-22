@@ -102,21 +102,31 @@ impl App {
                 if let Some(c) = checksum {
                     body["checksum"] = c;
                 }
-                self.add = AddState::default();
+                let typed = std::mem::take(&mut self.add);
                 self.cmd.run(move |c| {
                     let r = c.post("/api/downloads", body);
                     reply(move |app: &mut App| match r {
                         Ok(_) => app.toast(if later { "Added to the scheduled queue" } else { "Download started" }),
-                        Err(e) => app.toast(format!("Could not add it: {e}")),
+                        Err(e) => {
+                            app.toast(format!("Could not add it: {e}"));
+                            app.add_again(typed);
+                        }
                     })
                 });
             } else {
-                self.queue_batch(serde_json::json!({ "urls": urls, "later": later, "queue": into }), later);
-                self.add = AddState::default();
+                let typed = std::mem::take(&mut self.add);
+                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into }), later, Some(typed));
             }
         }
         if !open {
             self.add.open = false;
+        }
+    }
+
+    /// Back to the dialog, as it was filled in, after the service refused it.
+    pub(super) fn add_again(&mut self, typed: AddState) {
+        if !self.add.open {
+            self.add = AddState { open: true, ..typed };
         }
     }
 

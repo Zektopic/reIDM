@@ -88,7 +88,7 @@ impl App {
                         w.ticks.iter_mut().for_each(|t| *t = false);
                     }
                 });
-                egui::ScrollArea::vertical().max_height(260.0).show_rows(ui, 20.0, g.files.len(), |ui, rows| {
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(260.0)).show_rows(ui, 20.0, g.files.len(), |ui, rows| {
                     for i in rows {
                         let f = &g.files[i];
                         ui.checkbox(&mut w.ticks[i], if f.video { format!("{}  (video)", f.name) } else { f.name.clone() });
