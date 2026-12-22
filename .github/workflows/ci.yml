@@ -3,9 +3,17 @@ permissions:
   contents: read
 
 on:
+  # Pushes to main only: a branch with a pull request is tested by that pull request, and a
+  # push to it used to start a second, identical run on the one self-hosted Linux runner.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+# A newer push to the same pull request (or to main) makes the run still going pointless: it
+# is cancelled, rather than left to hold the self-hosted runner for an hour.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
