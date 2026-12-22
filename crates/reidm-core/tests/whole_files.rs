@@ -211,3 +211,24 @@ async fn a_file_hosts_page_is_not_saved_as_the_file_when_the_debrid_service_cann
         assert!(why.contains("Real-Debrid") && why.contains("web page"), "{why}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_busy_for_a_moment_is_not_held_to_one_connection() {
+    let data = body(4 << 20, 6);
+    let sent = data.clone();
+    let start = Instant::now();
+    let srv = http(move |a, n, s| {
+        // The look at the address is answered; then a second of "busy" for everyone.
+        if n > 0 && start.elapsed() < Duration::from_millis(1200) {
+            reply(s, "503 Service Unavailable", "", b"");
+        } else {
+            ranged(a, s, &sent);
+        }
+    });
+    let (m, _d, dl) = manager("busy");
+    let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dl), ..Default::default() }).unwrap();
+    let it = ended(&m, id).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(std::fs::read(&it.path).unwrap() == data);
+    assert!(m.host_limits().is_empty(), "nothing was learnt from it: {:?}", m.host_limits());
+}

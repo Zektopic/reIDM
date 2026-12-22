@@ -30,6 +30,10 @@ const OP_WAIT: Duration = Duration::from_secs(120);
 /// fetch another torrent on the same machine at once). Long enough for a quiet swarm, short
 /// enough that a torrent nobody is sharing stops holding a queue slot and says so.
 const METADATA_WAIT: Duration = Duration::from_secs(30 * 60);
+/// A torrent that has brought nothing for this long goes on trying, but no longer counts as one of
+/// the downloads running at once: a few that nobody shares would otherwise keep every other
+/// download waiting for as long as they are in the list.
+const STEPS_ASIDE_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 * 60 });
 
 /// What to download of a torrent; on [`Request::torrent`]. The request's URL is the magnet link,
 /// or the address of the `.torrent` file.
@@ -83,11 +87,15 @@ pub struct TorrentInfo {
     pub size: u64,
 }
 
+fn is_magnet(url: &str) -> bool {
+    url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+}
+
 /// Whether `url` is a torrent rather than a file to fetch: a magnet link, or an address whose
 /// file is a `.torrent`.
 pub fn is_torrent_url(url: &str) -> bool {
     let u = url.trim();
-    if u.len() >= 7 && u[..7].eq_ignore_ascii_case("magnet:") {
+    if is_magnet(u) {
         return true;
     }
     url::Url::parse(u).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"))
@@ -103,7 +111,7 @@ pub fn magnet_name(url: &str) -> Option<String> {
 /// the same network, say, or one the link's site runs. At most [`NAMED_PEERS`] of them.
 pub fn magnet_peers(url: &str) -> Vec<String> {
     let u = url.trim();
-    if !(u.len() >= 7 && u[..7].eq_ignore_ascii_case("magnet:")) {
+    if !is_magnet(u) {
         return Vec::new();
     }
     let Some((_, q)) = u.split_once('?') else { return Vec::new() };
@@ -437,6 +445,15 @@ impl Manager {
         tx
     }
 
+    /// Say whether torrent `id` counts as one of the downloads running at once; when it stops
+    /// counting, the next one waiting starts.
+    fn step_aside(&self, id: u64, live: &Live, aside: bool) {
+        if live.aside.swap(aside, Ordering::SeqCst) != aside && aside {
+            tracing::info!("download {id}: nothing has come for a while; it goes on trying, and others may run meanwhile");
+            self.pump();
+        }
+    }
+
     /// Download a torrent. Ok(true) when complete (it then goes on seeding, if it should),
     /// Ok(false) when stopped.
     pub(crate) async fn run_torrent(&self, id: u64, live: Live, item: Item) -> Result<bool> {
@@ -471,6 +488,7 @@ impl Manager {
 
         let mut last_save = Instant::now();
         let mut last_space = Instant::now();
+        let mut last_moved = (Instant::now(), 0);
         loop {
             // reIDM doesn't see the torrent engine's writes, so it looks at the space now and then.
             if last_space.elapsed() >= crate::SPACE_CHECK_EVERY {
@@ -501,6 +519,11 @@ impl Manager {
             }
             self.record(id, &st);
             live.progress.store(st.progress_bytes, Ordering::Relaxed);
+            // Checking what is on disk is work too, and ends by itself.
+            if st.progress_bytes != last_moved.1 || matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }) {
+                last_moved = (Instant::now(), st.progress_bytes);
+            }
+            self.step_aside(id, &live, last_moved.0.elapsed() >= STEPS_ASIDE_AFTER);
             let note = match &st.state {
                 librqbit::TorrentStatsState::Initializing { .. } => Some("checking what is already on disk"),
                 _ if st.progress_bytes == 0 && peers_of(&st) == 0 => Some("looking for peers"),
@@ -570,7 +593,16 @@ impl Manager {
         };
         let asked = Instant::now();
         let describe = tokio::time::timeout(METADATA_WAIT, s.add_torrent(add, Some(AddTorrentOptions { list_only: true, initial_peers: (!peers.is_empty()).then(|| peers.clone()), ..Default::default() })));
-        let Some(described) = unless_stopped(&live.cancel, describe).await else { return Ok(None) };
+        tokio::pin!(describe);
+        let described = match tokio::time::timeout(STEPS_ASIDE_AFTER, unless_stopped(&live.cancel, &mut describe)).await {
+            Ok(d) => d,
+            Err(_) => {
+                self.step_aside(id, live, true);
+                unless_stopped(&live.cancel, describe).await
+            }
+        };
+        self.step_aside(id, live, false);
+        let Some(described) = described else { return Ok(None) };
         let described = described.map_err(|_| anyhow!("no peer described this torrent within {} minutes: nobody may be sharing it, or torrent traffic is blocked (a firewall or VPN). Resume to keep looking; DHT is in Options › Torrents", METADATA_WAIT.as_secs() / 60))??;
         if asked.elapsed() > Duration::from_secs(60) {
             tracing::info!("download {id}: a peer described the torrent after {}s", asked.elapsed().as_secs());
@@ -1222,6 +1254,15 @@ mod tests {
         assert!(is_torrent_url("https://example.org/get/file.TORRENT?token=1"));
         assert!(!is_torrent_url("https://example.org/debian-13.iso"));
         assert!(!is_torrent_url("https://example.org/torrent?x=1"));
+    }
+
+    #[test]
+    fn a_link_may_hold_any_letter_anywhere() {
+        // Its eighth byte is the middle of a letter: cut there, the link took its whole batch down.
+        for u in ["ftp://ünicode.example/f", "magnetü", "ü", ""] {
+            assert!(!is_torrent_url(u), "{u}");
+            assert!(magnet_peers(u).is_empty(), "{u}");
+        }
     }
 
     #[test]

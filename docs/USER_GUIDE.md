@@ -83,8 +83,8 @@ and closing the window closes it. *Tasks › Exit* always closes the window; the
 downloading.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
-sleep, hibernate or shut down the computer once nothing is downloading or waiting (paused, failed
-and sharing torrents don't count). It waits until something has run since you chose it, so
+sleep, hibernate or shut down the computer once nothing is downloading, waiting or being extracted
+(paused, failed and sharing torrents don't count). It waits until something has run since you chose it, so
 choosing *Shut down* with nothing to do doesn't shut the computer down a minute later. A
 60-second countdown with **Cancel** comes up first, and the window comes to the front for it;
 anything starting again stops the countdown. It happens once, and the choice goes back to *Do
@@ -186,7 +186,8 @@ Every download is split into parts fetched in parallel — 8 connections by defa
 a connection finishes its part early, it takes over half of whatever part has the most left. A
 server that refuses extra connections just ends up with fewer; the download carries on — and
 reIDM remembers it: the next download from that server opens only as many connections as worked,
-for two weeks, rather than being refused again. `reidm hosts` lists what it has learnt.
+for two weeks, rather than being refused again. A server that is too busy for anyone for a moment
+teaches nothing. `reidm hosts` lists what it has learnt.
 
 **Properties** (double-click a running download, or right-click › Properties) shows:
 
@@ -301,7 +302,8 @@ can't be in the list twice, whether its link is a magnet (in either form of its 
 `.torrent` from another site. The status column says
 *Downloading · 25 peers*; *Transfer rate* shows the upload beside the download (*↑ 120 KB/s*).
 Properties shows its info hash, what it has uploaded, its share ratio, its peers and — for a
-torrent of several files — each file's progress.
+torrent of several files — each file's progress. A torrent that has brought nothing for three minutes
+goes on looking, but no longer counts as one of the downloads running at once, so it holds up no other.
 
 **Choosing its files again.** In Properties (or right-click › **Choose files…**), tick or untick
 a torrent's files and **Apply**. A file ticked later is downloaded, even after the torrent has

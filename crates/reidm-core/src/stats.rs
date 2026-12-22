@@ -10,6 +10,7 @@ use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// Days kept.
@@ -126,10 +127,14 @@ pub(crate) struct Stats {
     file: PathBuf,
     pub(crate) data: Mutex<Data>,
     seen: Mutex<HashMap<u64, u64>>,
-    dirty: Mutex<bool>,
+    /// Something changed since the last save. Not a lock: taken while `data` was held in one place
+    /// and the other way round in another, two could wait for each other for ever.
+    dirty: AtomicBool,
+    /// Held while the file is written, by one at a time.
+    saving: Mutex<()>,
     /// Keep a record (the setting `keep_statistics`). Without one, nothing is written and no
     /// site is named; each day's total is still counted in memory, since the data quota is.
-    keep: std::sync::atomic::AtomicBool,
+    keep: AtomicBool,
 }
 
 pub(crate) fn today() -> NaiveDate {
@@ -140,18 +145,17 @@ impl Stats {
     pub(crate) fn load(data_dir: &Path) -> Stats {
         let file = data_dir.join("stats.json");
         let data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Stats { file, data: Mutex::new(data), seen: Mutex::default(), dirty: Mutex::new(false), keep: std::sync::atomic::AtomicBool::new(true) }
+        Stats { file, data: Mutex::new(data), seen: Mutex::default(), dirty: AtomicBool::new(false), saving: Mutex::default(), keep: AtomicBool::new(true) }
     }
 
     /// Keep a record, or stop: turned off, the record there is goes — the file, and the sites —
     /// leaving only the totals the data quota needs, in memory.
     pub(crate) fn set_keep(&self, keep: bool) {
-        use std::sync::atomic::Ordering;
         if self.keep.swap(keep, Ordering::SeqCst) == keep || keep {
             return;
         }
         self.data.lock().unwrap().hosts.clear();
-        *self.dirty.lock().unwrap() = false;
+        self.dirty.store(false, Ordering::SeqCst);
         if let Err(e) = std::fs::remove_file(&self.file) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("cannot delete the statistics: {e}");
@@ -160,7 +164,7 @@ impl Stats {
     }
 
     fn keeping(&self) -> bool {
-        self.keep.load(std::sync::atomic::Ordering::SeqCst)
+        self.keep.load(Ordering::SeqCst)
     }
 
     /// Running downloads' progress now, by id with their host: what arrived since the last look
@@ -181,7 +185,7 @@ impl Stats {
         let ids: std::collections::HashSet<u64> = now.iter().map(|(id, _, _)| *id).collect();
         seen.retain(|id, _| ids.contains(id));
         if added {
-            *self.dirty.lock().unwrap() = true;
+            self.dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -196,7 +200,7 @@ impl Stats {
         let before = self.seen.lock().unwrap().remove(&id);
         if let Some(b) = before.filter(|b| bytes > *b) {
             self.data.lock().unwrap().add_bytes(today(), host.filter(|_| self.keeping()), bytes - b);
-            *self.dirty.lock().unwrap() = true;
+            self.dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -208,27 +212,28 @@ impl Stats {
         } else {
             d.failed += 1;
         }
-        *self.dirty.lock().unwrap() = true;
+        self.dirty.store(true, Ordering::SeqCst);
     }
 
     /// Write `stats.json` when something changed.
     pub(crate) fn save(&self) {
-        let mut dirty = self.dirty.lock().unwrap();
-        if !*dirty || !self.keeping() {
+        let _one = self.saving.lock().unwrap();
+        // Cleared before the figures are read: a change after that is for the next save.
+        if !self.keeping() || !self.dirty.swap(false, Ordering::SeqCst) {
             return;
         }
         let bytes = serde_json::to_vec_pretty(&*self.data.lock().unwrap());
         if let Ok(b) = bytes {
-            match crate::store::write_atomic(&self.file, &b) {
-                Ok(()) => *dirty = false,
-                Err(e) => tracing::warn!("cannot save the statistics: {e:#}"),
+            if let Err(e) = crate::store::write_atomic(&self.file, &b) {
+                self.dirty.store(true, Ordering::SeqCst);
+                tracing::warn!("cannot save the statistics: {e:#}");
             }
         }
     }
 
     pub(crate) fn clear(&self) {
         *self.data.lock().unwrap() = Data::default();
-        *self.dirty.lock().unwrap() = true;
+        self.dirty.store(true, Ordering::SeqCst);
         self.save();
     }
 }
@@ -261,6 +266,38 @@ mod tests {
         s.finished(true);
         s.save();
         assert!(dir.join("stats.json").exists(), "kept again from now on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_ending_as_the_statistics_are_saved_does_not_stop_everything() {
+        let dir = std::env::temp_dir().join(format!("reidm-stats-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = std::sync::Arc::new(Stats::load(&dir));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        for t in 0..4u64 {
+            let (s, tx) = (s.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let mut n = 0;
+                while std::time::Instant::now() < until {
+                    n += 1000;
+                    match t {
+                        0 => s.finished(true),
+                        1 => s.sample(&[(1, n, None)]),
+                        _ => s.save(),
+                    }
+                }
+                let _ = tx.send(t);
+            });
+        }
+        for _ in 0..4 {
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "two of them wait for each other");
+        }
+        s.save();
+        let saved = Stats::load(&dir);
+        assert_eq!(*saved.data.lock().unwrap(), *s.data.lock().unwrap(), "and what was counted last is saved");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

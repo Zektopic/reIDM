@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 /// One request, as it came.
 #[derive(Clone)]
 pub struct Asked {
+    #[allow(dead_code)]
     pub path: String,
     /// Every header, names in lower case.
     pub headers: Vec<(String, String)>,

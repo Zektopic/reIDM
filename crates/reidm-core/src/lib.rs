@@ -69,7 +69,7 @@ const WRITE_AT_LEAST_EVERY: Duration = Duration::from_secs(1);
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(3);
 /// How often a download that has lost connections (a flaky line, a server that refused one
 /// for a while) tries to get back up to its full number.
-const TOP_UP_EVERY: Duration = Duration::from_secs(30);
+const TOP_UP_EVERY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// How long to wait for a download to stop before changing what it is.
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 /// The longest file name reIDM gives a download, in bytes. File systems allow 255, and the part
@@ -405,6 +405,43 @@ struct Plan {
     /// Of `workers`, those told to stop that still have what they hold to write. They count as
     /// working until then: their range is theirs, so if the others finish first, one stays.
     leaving: usize,
+    /// The server has just refused a connection, with this many left. That is its limit only if it
+    /// goes on serving those: when it was too busy for anyone, they are refused as well.
+    refused: Option<usize>,
+    /// Connections whose request the server has accepted, and is answering now.
+    served: usize,
+}
+
+/// One connection being served, counted in its [`Plan`] until dropped.
+struct Served<'a>(&'a Mutex<Plan>);
+
+impl<'a> Served<'a> {
+    fn begin(plan: &'a Mutex<Plan>) -> Self {
+        plan.lock().unwrap().served += 1;
+        Served(plan)
+    }
+}
+
+impl Drop for Served<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).served -= 1;
+    }
+}
+
+/// An extraction under way, counted until dropped.
+struct Extracting(Arc<Inner>);
+
+impl Extracting {
+    fn begin(m: &Manager) -> Self {
+        m.0.extracting.fetch_add(1, Ordering::SeqCst);
+        Extracting(m.0.clone())
+    }
+}
+
+impl Drop for Extracting {
+    fn drop(&mut self) {
+        self.0.extracting.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Plan {
@@ -514,6 +551,8 @@ struct Live {
     queue_limiter: Option<Arc<Limiter>>,
     /// Its number of connections was raised: add them now rather than at the next top-up.
     retarget: Arc<tokio::sync::Notify>,
+    /// It goes on, but doesn't count as one of those running at once: a torrent nobody shares.
+    aside: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -528,6 +567,7 @@ impl Live {
             no_space: Arc::default(),
             queue_limiter: None,
             retarget: Arc::default(),
+            aside: Arc::default(),
         }
     }
 
@@ -574,6 +614,11 @@ struct Inner {
     db_path: PathBuf,
     settings_path: PathBuf,
     settings: Mutex<Settings>,
+    /// Held from reading the settings to having written them, so that of two changes at once the
+    /// later one is the one saved, and neither writes into the other's file.
+    saving_settings: Mutex<()>,
+    /// Archives being extracted now.
+    extracting: std::sync::atomic::AtomicUsize,
     /// Built from the settings (proxy, time limits), and built again when they change. A
     /// running download takes the new one for its next connection.
     http: RwLock<reqwest::Client>,
@@ -1078,6 +1123,8 @@ impl Manager {
             db_path,
             settings_path,
             settings: Mutex::new(settings),
+            saving_settings: Mutex::default(),
+            extracting: Default::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
             limiter,
@@ -1147,7 +1194,9 @@ impl Manager {
             what
         };
         let me = self.clone();
+        let under_way = Extracting::begin(self);
         tokio::task::spawn_blocking(move || {
+            let _under_way = under_way;
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
             let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
@@ -1240,6 +1289,7 @@ impl Manager {
     }
 
     fn save_settings(&self) -> Result<()> {
+        let _one = self.0.saving_settings.lock().unwrap();
         let s = self.0.settings.lock().unwrap().clone();
         store::write_atomic(&self.0.settings_path, &serde_json::to_vec_pretty(&s)?)
     }
@@ -1713,7 +1763,7 @@ impl Manager {
             // db before live, like every other lock site in this type.
             let db = self.0.db.lock().unwrap();
             let mut live = self.0.live.lock().unwrap();
-            let free = limit.saturating_sub(live.len());
+            let free = limit.saturating_sub(live.values().filter(|l| !l.aside.load(Ordering::SeqCst)).count());
             if free == 0 {
                 return;
             }
@@ -1725,7 +1775,7 @@ impl Manager {
             let queues = self.0.settings.lock().unwrap().queues.clone();
             let queue_of = |it: &Item| it.scheduled.then(|| it.queue.unwrap_or(DEFAULT_QUEUE));
             let mut running: HashMap<u32, usize> = HashMap::new();
-            for id in live.keys() {
+            for id in live.iter().filter(|(_, l)| !l.aside.load(Ordering::SeqCst)).map(|(id, _)| id) {
                 if let Some(q) = db.items.get(id).and_then(|it| queue_of(it)) {
                     *running.entry(q).or_default() += 1;
                 }
@@ -2855,6 +2905,15 @@ impl Manager {
                     }
                 },
                 _ = top_up.tick(), if splittable => {
+                    // All of them at work, the one added last time among them: more than was
+                    // learnt while the server was busy, perhaps.
+                    let served = {
+                        let p = live.plan.lock().unwrap();
+                        (p.served == p.workers).then_some(p.served)
+                    };
+                    if let (Some(n), Some(h)) = (served, hosts::host_of(&ctx.url)) {
+                        self.0.hosts.serves(&h, n);
+                    }
                     self.top_up(&ctx, &mut tasks);
                 }
                 // Raised by hand: up to the new number at once.
@@ -3090,15 +3149,13 @@ impl Manager {
                 // on with fewer beats failing the whole download.
                 if p.workers > 0 && !is_fatal(&e) && !ctx.live.cancel.load(Ordering::SeqCst) {
                     let working = p.workers;
+                    // A refusal (not a broken line) may say how many the server allows; the next
+                    // bytes to come show whether it does.
+                    if is_busy(&e) {
+                        p.refused = Some(working);
+                    }
                     drop(p);
                     tracing::info!("download {}: dropping a connection ({e:#}); {working} still working", ctx.id);
-                    // A refusal (not a broken line) says how many the server allows: the next
-                    // download from it starts with that many.
-                    if is_busy(&e) {
-                        if let Some(h) = hosts::host_of(&ctx.url) {
-                            self.0.hosts.learn(&h, working);
-                        }
-                    }
                     return Ok(());
                 }
                 return Err(e);
@@ -3152,8 +3209,13 @@ impl Manager {
                     // A server refusing an extra connection will keep refusing it; when others
                     // are working, give the range back at once rather than after a minute of
                     // retries.
-                    if is_busy(&e) && ctx.live.plan.lock().unwrap().workers > 1 {
-                        return Err(e);
+                    if is_busy(&e) {
+                        let mut p = ctx.live.plan.lock().unwrap();
+                        if p.workers > 1 {
+                            return Err(e);
+                        }
+                        // Alone and refused all the same: it isn't their number.
+                        p.refused = None;
                     }
                     attempt += 1;
                     if ctx.opts.out_of_retries(attempt) {
@@ -3244,17 +3306,22 @@ impl Manager {
             /// The download's number of connections was lowered, and this one is over it.
             Shed,
         }
+        let host = hosts::host_of(&ctx.url);
+        let _served = Served::begin(&ctx.live.plan);
         let mut stream = resp.bytes_stream();
         let cancel = &ctx.live.cancel;
         let mut buf: Vec<u8> = Vec::new();
         let mut held_since = Instant::now();
         // Gives up on a server that accepted the request and then went silent, instead of
-        // holding the slot forever. Reset by every read, not recreated.
+        // holding the slot forever. Reset for every read, not recreated.
         let idle_limit = ctx.opts.idle_timeout();
         let write_batch = ctx.opts.write_buffer_kib << 10;
         let idle = tokio::time::sleep(idle_limit);
         tokio::pin!(idle);
         let outcome: Result<End> = loop {
+            // From here on it is the server's time, not that of the speed limit or the disk, which
+            // can be longer than a server may stay silent.
+            idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
             let chunk = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Ok(End::Cancelled),
@@ -3265,7 +3332,6 @@ impl Manager {
                     Some(Ok(c)) => c,
                 },
             };
-            idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
             let want = chunk.len() as u64;
             // Pace first, then claim: the claim should cover a write, not a wait.
             ctx.live.limiter.take(want, cancel.cancelled()).await;
@@ -3276,7 +3342,7 @@ impl Manager {
             // How much of this chunk is still ours: another connection may have taken the far
             // end of the range since the request went out. What is taken is claimed until it
             // is written, so a split can't hand it to someone else meanwhile.
-            let take = {
+            let (take, allowed) = {
                 let mut p = ctx.live.plan.lock().unwrap();
                 // Marked as leaving here, under the lock, so two connections can't both leave
                 // for the one too many. It is counted out once its last bytes are written.
@@ -3289,8 +3355,13 @@ impl Manager {
                 let room = if s.end == u64::MAX { u64::MAX } else { (s.end + 1).saturating_sub(pos) };
                 let t = room.min(want);
                 s.claimed += t;
-                t as usize
+                (t as usize, p.refused.take())
             };
+            // Served on while another was refused: so many the server allows, and the next download
+            // from it starts with that many.
+            if let (Some(n), Some(h)) = (allowed, &host) {
+                self.0.hosts.learn(h, n);
+            }
             if buf.is_empty() {
                 held_since = Instant::now();
             }
@@ -3402,6 +3473,10 @@ mod tests {
 
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    mod http_server {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/http_server.rs"));
+    }
 
     /// Make the part file's writes fail the way a full disk does, to prove what a failed write
     /// leaves behind.
@@ -3674,6 +3749,94 @@ mod tests {
         m.resume(id).unwrap();
         wait_for("the resumed download to finish", || m.get(id).unwrap().status == Status::Done);
         assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data, "the resumed file differs from the original");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_the_speed_limit_is_not_the_server_going_quiet() {
+        use http_server::{http, reply};
+        let data: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let srv = http(move |_, _, s| reply(s, "200 OK", "", &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-slow-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        // The shortest time a server may go quiet, and other connections that have taken more
+        // than that much of the limit: this one's first bytes have to wait for them.
+        m.update_settings(SettingsPatch { idle_timeout_secs: Some(10), speed_limit: Some(10_000), limit_enabled: Some(true), ..Default::default() }).unwrap();
+        let limiter = m.0.limiter.clone();
+        let _others = tokio::spawn(async move { limiter.take(120_000, std::future::pending()).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        assert_eq!(srv.count(), 2, "one look and one transfer: the server was never at fault");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_learnt_too_low_is_raised_by_what_the_server_serves() {
+        // Slowed down to take ten seconds: still at it when the connections are looked at.
+        let port = serve(vec![7u8; 40_000_000]);
+        let dir = std::env::temp_dir().join(format!("reidm-raise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 8).unwrap();
+        m.0.hosts.learn("127.0.0.1", 1);
+        let id = m.add_with(Request { url: format!("http://127.0.0.1:{port}/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }, AddOptions { later: true, ..Default::default() }).unwrap().id;
+        m.set_connections(id, Some(4)).unwrap();
+        m.set_speed_limit(id, Some(4_000_000)).unwrap();
+        m.resume(id).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while m.0.hosts.limit("127.0.0.1") != Some(4) {
+            assert!(Instant::now() < end && m.get(id).unwrap().status != Status::Done, "still held to {:?}", m.0.hosts.limit("127.0.0.1"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        m.remove(id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_nobody_shares_lets_other_downloads_run() {
+        let data = b"a file".to_vec();
+        let sent = data.clone();
+        let srv = http_server::http(move |_, _, s| http_server::reply(s, "200 OK", "", &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-stalled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        m.update_settings(SettingsPatch { max_concurrent: Some(1), torrent_dht: Some(false), ..Default::default() }).unwrap();
+        let t = m.add(Request { url: "magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233".into(), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while m.get(id).unwrap().status != Status::Done {
+            assert!(Instant::now() < end, "still {:?}, behind a torrent that is {:?}", m.get(id).unwrap().status, m.get(t).unwrap().status);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(m.get(t).unwrap().status, Status::Running, "the torrent goes on looking");
+        m.pause(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_changed_at_once_are_all_saved_whole() {
+        let dir = std::env::temp_dir().join(format!("reidm-settings-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8u64 {
+                let m = &m;
+                s.spawn(move || {
+                    for i in 0..10 {
+                        let patch = SettingsPatch { speed_limit: Some(1000 * t + i), ..Default::default() };
+                        m.update_settings(patch).expect("saved");
+                    }
+                });
+            }
+        });
+        let saved: Settings = serde_json::from_slice(&std::fs::read(dir.join("data/settings.json")).unwrap()).expect("whole");
+        assert_eq!(saved.speed_limit, m.settings().speed_limit, "the last change is the one saved");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
