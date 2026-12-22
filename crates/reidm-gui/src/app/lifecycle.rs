@@ -202,6 +202,12 @@ impl App {
         self.noted_rev = self.snap.rev;
         let snap = self.snap.clone();
         let mut events = self.watch.update(snap.items.iter().map(|a| a.as_ref()), now_secs());
+        let finished = events.iter().filter_map(|e| if let notify::Event::Finished(id) = e { snap.item(*id) } else { None });
+        for id in crate::opens::now(finished, &self.prefs.open_types, |id| self.open_when_done.contains(&id)) {
+            self.open_when_done.remove(&id);
+            self.action(id, "open");
+        }
+        self.open_when_done.retain(|id| snap.index.contains_key(id));
         // A sound: one for the batch, a failure's when any failed.
         if events.iter().any(|e| matches!(e, notify::Event::Failed(_))) {
             crate::sound::play(&self.prefs.sound_failed, true);

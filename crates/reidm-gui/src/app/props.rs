@@ -35,6 +35,7 @@ impl App {
         let mut apply_files: Option<Vec<usize>> = None;
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
+        let mut open_after = self.open_when_done.contains(&id);
         egui::Window::new(it.file_name())
             .id(egui::Id::unique("props"))
             .open(&mut open)
@@ -278,6 +279,9 @@ impl App {
                         apply_limit = Some(limit_on.then(|| limit_kb as u64 * 1024));
                     }
                 });
+                if it.status != Status::Done && crate::opens::can(&it) {
+                    ui.checkbox(&mut open_after, "Open when it finishes").on_hover_text("While reIDM's window or icon is there");
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if it.status.is_active() && ui.button(tr("Pause")).clicked() {
@@ -300,6 +304,11 @@ impl App {
                     }
                 });
             });
+        if open_after {
+            self.open_when_done.insert(id);
+        } else {
+            self.open_when_done.remove(&id);
+        }
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
             st.conn = Some(conn);

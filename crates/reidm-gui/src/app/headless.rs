@@ -362,6 +362,23 @@ fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
 }
 
 #[test]
+fn a_download_ticked_to_open_opens_once_it_has_finished() {
+    let mut w = Window::new(vec![row(1, "a.pdf", "Running", 500), row(2, "b.exe", "Running", 500)]);
+    w.app.open_props(2);
+    w.settle();
+    assert!(!w.shows("Open when it finishes"), "never offered for a program");
+    w.app.open_props(1);
+    w.settle();
+    w.click(w.at("Open when it finishes"));
+    assert!(w.app.open_when_done.contains(&1));
+    w.key(Key::Escape);
+    w.show(vec![row(1, "a.pdf", "Done", 1000), row(2, "b.exe", "Done", 1000)]);
+    assert!(w.app.open_when_done.is_empty(), "it was opened");
+    // The service is asked to; nobody answers here.
+    w.wait_for("Could not open");
+}
+
+#[test]
 fn copy_takes_finished_files_and_else_the_addresses() {
     let mut w = Window::new(four());
     w.frame(vec![Event::Copy]);

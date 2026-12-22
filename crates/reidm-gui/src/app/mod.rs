@@ -124,6 +124,8 @@ pub struct App {
     // "Download complete" windows, oldest first, and what each download was last seen doing.
     completed: Vec<u64>,
     watch: crate::notify::Watch,
+    /// Ticked in their Properties to open when they finish.
+    open_when_done: HashSet<u64>,
     /// Notifications on their way, with what to show instead if they can't be.
     notifying: Vec<(crate::notify::Message, Receiver<Result<(), String>>)>,
     /// The snapshot `note_completions` last looked at.
@@ -276,6 +278,7 @@ impl App {
             ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
+            open_when_done: HashSet::new(),
             notifying: Vec::new(),
             noted_rev: 0,
             tray: None,

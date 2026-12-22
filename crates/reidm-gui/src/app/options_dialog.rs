@@ -302,6 +302,17 @@ impl App {
             OnFinish::Dialog => "The small Download complete window, with buttons to open the file or its folder.",
             OnFinish::Nothing => "The list still shows it as complete.",
         });
+        ui.horizontal(|ui| {
+            ui.label("Open these types of file by themselves");
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.open_types).hint_text("none — for example pdf, epub, mp3").desired_width(280.0));
+        });
+        match crate::opens::refused(&self.prefs.open_types).as_slice() {
+            [] => caption(ui, p, "As soon as they have finished, while reIDM's window or icon is there. Only documents, pictures, music and videos: never a program, a script or an archive."),
+            never => {
+                ui.label(RichText::new(format!("Never opened by itself: {}. Only documents, pictures, music and videos are.", never.join(", "))).color(p.warn).size(12.0));
+                ui.add_space(6.0);
+            }
+        }
 
         section(ui, "Look");
         ui.horizontal(|ui| {

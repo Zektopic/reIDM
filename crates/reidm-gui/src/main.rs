@@ -16,6 +16,7 @@ mod i18n;
 mod icons;
 mod model;
 mod notify;
+mod opens;
 mod options;
 mod picker;
 mod playlist;

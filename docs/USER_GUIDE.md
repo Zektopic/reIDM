@@ -270,6 +270,13 @@ desktop may have no notification service), the *Download complete* window shows 
 download that fails is reported the same way (Advanced settings can turn that off). *Don't show
 again* in the *Download complete* window turns it off.
 
+**Opening files by themselves.** Options › General › *Open these types of file by themselves* takes
+a list such as `pdf, epub, mp3`; it is empty until you fill it in. One download can be told the same
+in its Properties: *Open when it finishes*. Only documents, pictures, music and videos open this
+way — never a program, a script, an archive or a web page, whatever is in the list, because a web page can
+start a download without asking you. At most three open at once, and only while reIDM's window
+or its icon is there.
+
 ## Expired links: refreshing the address
 
 Many download links stop working after a while — signed CDN links, session links. A stopped
@@ -691,6 +698,7 @@ or later.
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
 | When a download finishes | a notification, the *Download complete* window, or nothing |
+| Open these types of file by themselves | empty by default; for example `pdf, epub, mp3`. Never programs or scripts |
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |

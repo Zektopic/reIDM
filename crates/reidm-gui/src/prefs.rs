@@ -132,6 +132,9 @@ pub struct Prefs {
     /// there is a tray and the *Download complete* window where there isn't.
     #[serde(default)]
     pub on_finish: Option<OnFinish>,
+    /// Types of file that open by themselves when they finish, as typed: `pdf, epub`.
+    #[serde(default)]
+    pub open_types: String,
     /// Say so when a download fails, the same way.
     #[serde(default = "yes")]
     pub notify_failures: bool,
@@ -194,6 +197,7 @@ impl Default for Prefs {
             minimize_to_tray: false,
             tray_notified: false,
             on_finish: None,
+            open_types: String::new(),
             notify_failures: true,
             watch_clipboard: false,
             speed_in_bits: false,
@@ -262,6 +266,7 @@ impl Prefs {
         self.minimize_to_tray = before.minimize_to_tray;
         self.on_finish = before.on_finish;
         self.notify_failures = before.notify_failures;
+        self.open_types = before.open_types.clone();
         self.software_drawing = before.software_drawing;
         self.speed_in_bits = before.speed_in_bits;
         self.clipboard = before.clipboard;
