@@ -17,15 +17,16 @@
 
 use super::*;
 use crate::service::Service;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The protocol version this speaks.
 const PROTOCOL: u64 = 1;
 /// How long a captured download may be checked: under the extension's own 5 s, so an answer
 /// always arrives before it gives up and the browser carries on (two downloads of one file).
 const CHECK_WITHIN: Duration = Duration::from_millis(4500);
-/// The same when this request had to start reIDM, which the extension allows 12 s for.
-const CHECK_WITHIN_STARTED: Duration = Duration::from_secs(10);
+/// The same when this request had to start reIDM, which the extension allows 12 s for: the start
+/// and the check together.
+const CHECK_WITHIN_STARTED: Duration = Duration::from_millis(11_500);
 /// A video's qualities: the extension waits 60 s.
 const PROBE_WITHIN: Duration = Duration::from_secs(55);
 
@@ -103,6 +104,7 @@ fn status(svc: &dyn Service, m: &Value) -> Value {
 }
 
 fn download(svc: &dyn Service, m: &Value) -> Value {
+    let asked = Instant::now();
     let captured = m["source"].as_str() != Some("contextMenu");
     // The browser's own download stays with it: anything reIDM can't do, it says so plainly.
     let keep = |why: String| {
@@ -136,7 +138,12 @@ fn download(svc: &dyn Service, m: &Value) -> Value {
         // without adding the file twice.
         "request_id": request_id(m),
     });
-    let within = if started { CHECK_WITHIN_STARTED } else { CHECK_WITHIN };
+    let within = if started { CHECK_WITHIN_STARTED } else { CHECK_WITHIN }.saturating_sub(asked.elapsed());
+    if captured && within < Duration::from_secs(1) {
+        // The extension has stopped waiting, or will before the server answers.
+        return keep("reIDM took too long to start; the browser keeps this one".into());
+    }
+    let within = within.max(Duration::from_secs(1));
     let mut body = body;
     if captured {
         // The service gives up on its own check before this host stops waiting for it, so a
@@ -383,6 +390,15 @@ mod tests {
         assert_eq!(r["accepted"], true);
         assert_eq!(svc.calls("ensure").len(), 1);
         assert!(svc.calls("add")[0]["_timeout_ms"].as_u64().unwrap() > 5000, "the extension waits longer for an app it had to start");
+    }
+
+    #[test]
+    fn the_time_reidm_takes_to_start_is_not_spent_twice() {
+        let svc = Fake { can_start: true, start_takes: Duration::from_millis(2200), ..Default::default() };
+        answer(&svc, &json!({ "id": "1", "type": "download", "url": "https://host/a.zip" }));
+        let add = &svc.calls("add")[0];
+        let (check, wait) = (add["within_ms"].as_u64().unwrap(), add["_timeout_ms"].as_u64().unwrap());
+        assert!(check < wait && 2200 + wait < 12_000, "answered before the extension gives up after 12 s: {add}");
     }
 
     #[test]
