@@ -29,6 +29,7 @@ mod room;
 mod sound;
 mod taskbar;
 mod theme;
+mod ticks;
 mod tray;
 mod view;
 mod when_done;

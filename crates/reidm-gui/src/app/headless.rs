@@ -405,6 +405,25 @@ fn a_second_start_gives_its_links_to_the_open_window() {
 }
 
 #[test]
+fn a_long_list_is_ticked_by_the_range_and_filtered() {
+    let mut w = Window::new(four());
+    w.app.open_grabber();
+    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if i % 2 == 0 { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
+    (w.app.grab.found, w.app.grab.selected) = ((0..8).map(file).collect(), vec![true; 8]);
+    w.settle();
+    w.click(w.at("song 1.jpg"));
+    w.press(w.at("song 4.flac"), PointerButton::Primary, Modifiers::SHIFT);
+    assert_eq!(w.app.grab.selected, [true, false, false, false, false, true, true, true]);
+    // The filter: Invert is for the four it shows.
+    w.click(w.at("Filter"));
+    w.frame(vec![Event::Text("*.flac".into())]);
+    w.settle();
+    assert!(w.shows("song 2.flac") && !w.shows("song 1.jpg"));
+    w.click(w.at("Invert"));
+    assert_eq!(w.app.grab.selected, [false, false, true, false, true, true, false, true]);
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();

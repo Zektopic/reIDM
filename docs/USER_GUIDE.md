@@ -529,12 +529,23 @@ doesn't download them straight away — a page's links are mostly other pages. T
 from the browser**, which comes up by itself:
 
 - **Files** and **Video and audio** are ticked; **Pictures** and **Web pages** are listed to tick by
-  hand. The buttons along the top show one group at a time; **Tick all** and **Tick none** act on
-  the group shown.
+  hand. The buttons along the top show one group at a time.
+- **All**, **None** and **Invert** act on what is shown, and the **Filter** beside them narrows that:
+  see [Long lists](#long-lists).
 - **Download** adds the ticked links, each with the cookies it came with; **Download later** puts
   them in the scheduled queue; **Dismiss** drops the list.
 - Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
   an hour.
+
+## Long lists
+
+A torrent's files, a page's links, a playlist, a gallery and a model's files are ticked the same way:
+
+- **Shift+click** gives every row between the last one clicked and this one the same tick.
+- **Filter** shows only the rows that fit: words of the name (`cd1 live`), a type (`*.flac`), a size where it is
+  known (`>100MB`, `<5MB`), or several together. What is hidden keeps its tick.
+- **All**, **None** and **Invert** act on the rows shown: to take only the FLAC files, press *None*, filter by
+  `*.flac`, and press *All*.
 
 ## AI models
 

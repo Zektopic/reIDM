@@ -27,6 +27,7 @@ pub(super) struct ModelsWindow {
     lm_studio: bool,
     list: Option<ModelList>,
     ticks: Vec<bool>,
+    pick: crate::ticks::Ticks,
     error: Option<String>,
     loading: Option<Receiver<Result<ModelList, String>>>,
     sending: Option<Receiver<Result<serde_json::Value, String>>>,
@@ -48,6 +49,7 @@ impl App {
                 self.models.loading = None;
                 match r {
                     Ok(l) => {
+                        self.models.pick = Default::default();
                         self.models.ticks = l.files.iter().map(|f| f.picked).collect();
                         self.models.list = Some(l);
                         self.models.error = None;
@@ -112,12 +114,18 @@ impl App {
                 if let Some(l) = &m.list {
                     ui.separator();
                     label(ui, p, &format!("{} ({}) — ticked: what reIDM picks; tick others to add them.", l.model, l.revision));
+                    let shown = m.pick.shown(l.files.len(), |i| (&l.files[i].path, Some(l.files[i].size)));
+                    ui.horizontal(|ui| {
+                        if let Some(change) = m.pick.bar(ui) {
+                            shown.iter().for_each(|&i| m.ticks[i] = change(m.ticks[i]));
+                        }
+                    });
                     egui::ScrollArea::vertical().max_height(list_height(ui, 34.0)).auto_shrink([false, false]).show(ui, |ui| {
-                        for (i, f) in l.files.iter().enumerate() {
+                        for &i in shown.iter() {
+                            let f = &l.files[i];
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut m.ticks[i], "");
+                                m.pick.tick(ui, &shown, i, m.ticks[i], RichText::new(&f.path).size(12.0).color(p.text), &f.path, |j, on| m.ticks[j] = on);
                                 ui.label(RichText::new(size_human(f.size)).size(12.0).color(p.text_dim));
-                                ui.label(RichText::new(&f.path).size(12.0).color(p.text));
                             });
                         }
                     });

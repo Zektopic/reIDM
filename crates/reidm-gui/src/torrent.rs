@@ -20,6 +20,7 @@ pub struct TorrentWindow {
     inspecting: Option<Receiver<Result<TorrentInfo, String>>>,
     info: Option<TorrentInfo>,
     picked: Vec<bool>,
+    ticks: crate::ticks::Ticks,
     /// How many files the settings' patterns left unticked.
     left_out: usize,
     /// Peers to try first, `address:port`, separated by spaces or commas.
@@ -69,6 +70,7 @@ impl TorrentWindow {
                     Ok(i) => {
                         // The service unticks the files Options › Torrents leaves out.
                         self.picked = i.files.iter().map(|f| f.selected).collect();
+                        self.ticks = Default::default();
                         self.left_out = self.picked.iter().filter(|p| !**p).count();
                         self.info = Some(i);
                     }
@@ -172,12 +174,10 @@ impl TorrentWindow {
                 ui.label(RichText::new(&info.name).strong().size(15.0));
                 ui.label(RichText::new(format!("{} file{} · {} of {} selected", info.files.len(), if info.files.len() == 1 { "" } else { "s" }, size_human(chosen), size_human(info.size))).color(p.text_dim));
             });
+            let shown = self.ticks.shown(info.files.len(), |i| (&info.files[i].path, Some(info.files[i].size)));
             ui.horizontal(|ui| {
-                if ui.button("Select all").clicked() {
-                    self.picked.iter_mut().for_each(|b| *b = true);
-                }
-                if ui.button("Select none").clicked() {
-                    self.picked.iter_mut().for_each(|b| *b = false);
+                if let Some(change) = self.ticks.bar(ui) {
+                    shown.iter().for_each(|&i| self.picked[i] = change(self.picked[i]));
                 }
                 if self.left_out > 0 {
                     ui.label(RichText::new(format!("{} unticked by the names Options › Torrents leaves out", self.left_out)).color(p.text_dim).size(12.0));
@@ -185,10 +185,11 @@ impl TorrentWindow {
             });
             ui.separator();
             // Only the files in view are laid out: a torrent can hold tens of thousands.
-            egui::ScrollArea::vertical().max_height((ui.available_height() - 50.0).max(120.0)).auto_shrink([false, false]).show_rows(ui, 22.0, info.files.len(), |ui, range| {
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 50.0).max(120.0)).auto_shrink([false, false]).show_rows(ui, 22.0, shown.len(), |ui, range| {
                 egui::Grid::new("torrent-pick").num_columns(2).striped(true).spacing(Vec2::new(10.0, 4.0)).min_row_height(18.0).show(ui, |ui| {
-                    for (f, on) in info.files[range.clone()].iter().zip(self.picked[range].iter_mut()) {
-                        ui.checkbox(on, &f.path);
+                    for &i in &shown[range] {
+                        let f = &info.files[i];
+                        self.ticks.tick(ui, &shown, i, self.picked[i], &f.path, &f.path, |j, on| self.picked[j] = on);
                         ui.label(RichText::new(size_human(f.size)).color(p.text_dim).size(12.0));
                         ui.end_row();
                     }

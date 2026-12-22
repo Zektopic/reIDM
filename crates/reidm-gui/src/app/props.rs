@@ -32,6 +32,7 @@ impl App {
         let (mut algo, mut expected, verifying, verified) = (st.algo, st.expected.clone(), st.verifying.is_some(), st.verified.clone());
         let mut verify = false;
         let mut ticks = st.ticks.clone();
+        let mut pick = st.pick.clone();
         let mut apply_files: Option<Vec<usize>> = None;
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
@@ -243,11 +244,21 @@ impl App {
                         label(ui, p, &format!("{} of {} chosen · {}", shown.iter().filter(|on| **on).count(), t.files.len(), size_human(chosen)));
                     });
                     let mut changed = false;
+                    let rows = pick.shown(t.files.len(), |i| (&t.files[i].path, Some(t.files[i].size)));
+                    if t.files.len() > 1 {
+                        ui.horizontal(|ui| {
+                            if let Some(change) = pick.bar(ui) {
+                                rows.iter().for_each(|&i| shown[i] = change(shown[i]));
+                                changed = true;
+                            }
+                        });
+                    }
                     // Only the files in view are laid out: a torrent can hold tens of thousands.
-                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(160.0)).show_rows(ui, 18.0, t.files.len(), |ui, range| {
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(160.0)).show_rows(ui, 18.0, rows.len(), |ui, range| {
                         egui::Grid::new("torrent-files").num_columns(3).spacing(Vec2::new(10.0, 3.0)).min_row_height(15.0).show(ui, |ui| {
-                            for (f, on) in t.files[range.clone()].iter().zip(shown[range].iter_mut()) {
-                                changed |= ui.checkbox(on, RichText::new(&f.path).size(12.0).color(if *on { p.text } else { p.text_dim })).changed();
+                            for &i in &rows[range] {
+                                let (f, on) = (&t.files[i], shown[i]);
+                                changed |= pick.tick(ui, &rows, i, on, RichText::new(&f.path).size(12.0).color(if on { p.text } else { p.text_dim }), &f.path, |j, on| shown[j] = on).changed();
                                 ui.label(RichText::new(size_human(f.size)).size(12.0).color(p.text_dim));
                                 let txt = if !f.selected { "skipped".to_string() } else if f.size == 0 { "100%".into() } else { format!("{:.0}%", f.done as f64 * 100.0 / f.size as f64) };
                                 ui.label(RichText::new(txt).size(12.0));
@@ -311,6 +322,7 @@ impl App {
         }
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
+            st.pick = pick;
             st.conn = Some(conn);
             st.limit_on = limit_on;
             st.limit_kb = limit_kb;

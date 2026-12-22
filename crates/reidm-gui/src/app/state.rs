@@ -261,6 +261,7 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    pub(super) pick: crate::ticks::Ticks,
     /// The number of connections being chosen for it; `None` until the window first shows it.
     pub(super) conn: Option<usize>,
 }
@@ -282,6 +283,7 @@ pub(super) struct GrabState {
     pub(super) found: Vec<Found>,
     /// Parallel to `found`.
     pub(super) selected: Vec<bool>,
+    pub(super) pick: crate::ticks::Ticks,
     /// A scan runs on its own thread because it is network-bound and can take a while.
     pub(super) rx: Option<Receiver<Result<Vec<Found>, String>>>,
 }

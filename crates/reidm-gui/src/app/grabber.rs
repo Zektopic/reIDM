@@ -74,12 +74,12 @@ impl App {
                         ui.label(RichText::new("Scan a page to list the files it links to.\nNothing is downloaded until you say so.").color(p.text_dim));
                     });
                 } else {
-                    let all_on = selected.iter().all(|s| *s);
+                    let pick = &mut self.grab.pick;
+                    let shown = pick.shown(found.len(), |i| (&found[i].filename, found[i].size));
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut all_on.clone(), format!("{} files found", found.len())).clicked() {
-                            for s in selected.iter_mut() {
-                                *s = !all_on;
-                            }
+                        ui.label(format!("{} files found", found.len()));
+                        if let Some(change) = pick.bar(ui) {
+                            shown.iter().for_each(|&i| selected[i] = change(selected[i]));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Export list…").clicked() {
@@ -92,24 +92,21 @@ impl App {
                     });
                     ui.add_space(4.0);
                     // Only the rows in view are laid out: a deep scan can find thousands.
-                    egui::ScrollArea::vertical().max_height(list_height(ui, 84.0)).auto_shrink([false, false]).show_rows(ui, 22.0, found.len(), |ui, range| {
-                        for (i, f) in found.iter().enumerate().skip(range.start).take(range.len()) {
+                    egui::ScrollArea::vertical().max_height(list_height(ui, 84.0)).auto_shrink([false, false]).show_rows(ui, 22.0, shown.len(), |ui, range| {
+                        for &i in &shown[range] {
+                            let f = &found[i];
                             ui.horizontal(|ui| {
-                                if i < selected.len() {
-                                    ui.checkbox(&mut selected[i], "");
-                                }
                                 let icon_rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0));
                                 let cat = Category::of(&f.ext.to_ascii_uppercase());
                                 icons::file_card(ui.painter(), icon_rect, cat, self.prefs.dark);
                                 ui.add_space(20.0);
-                                match f.size {
-                                    Some(sz) => ui.label(RichText::new(size_human(sz)).size(12.0).color(p.text_dim)),
-                                    None => ui.label(RichText::new("          ").size(12.0)),
-                                };
-                                ui.label(RichText::new(&f.filename).size(12.0).color(p.text))
+                                pick.tick(ui, &shown, i, selected[i], RichText::new(&f.filename).size(12.0).color(p.text), &f.filename, |j, on| selected[j] = on)
                                     .on_hover_text(if f.found_on.is_empty() { f.url.clone() } else { format!("{}\nfound on {}", f.url, f.found_on) });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(&f.ext).size(12.0).color(p.text_dim));
+                                    if let Some(sz) = f.size {
+                                        ui.label(RichText::new(size_human(sz)).size(12.0).color(p.text_dim));
+                                    }
                                 });
                             });
                         }

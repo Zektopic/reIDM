@@ -119,6 +119,7 @@ pub(super) struct BrowserLinks {
     lists: Vec<LinkList>,
     /// The ticks of the list on screen (the first).
     ticks: Vec<bool>,
+    pick: crate::ticks::Ticks,
     filter: Group,
     /// The lists being fetched.
     loading: Option<Receiver<Result<Vec<LinkList>, String>>>,
@@ -165,6 +166,7 @@ impl App {
                     if first_changed {
                         self.links.ticks = self.links.lists.first().map(BrowserLinks::ticks_for).unwrap_or_default();
                         self.links.filter = Group::All;
+                        self.links.pick = Default::default();
                         if !self.links.lists.is_empty() {
                             self.show_window(ctx);
                         }
@@ -236,6 +238,7 @@ impl App {
         self.links.lists.remove(0);
         self.links.ticks = self.links.lists.first().map(BrowserLinks::ticks_for).unwrap_or_default();
         self.links.filter = Group::All;
+        self.links.pick = Default::default();
     }
 
     pub(super) fn browser_links_window(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -245,6 +248,7 @@ impl App {
         let from = format!("Links from {}", list.source);
         let mut ticks = std::mem::take(&mut self.links.ticks);
         let mut filter = self.links.filter;
+        let mut pick = std::mem::take(&mut self.links.pick);
         egui::Window::new("Links from the browser")
             .collapsible(false)
             .resizable(true)
@@ -268,17 +272,10 @@ impl App {
                         }
                     }
                 });
-                let shown: Vec<usize> = (0..list.items.len()).filter(|i| filter == Group::All || list.items[*i].group() == filter).collect();
+                let shown: Vec<usize> = pick.shown(list.items.len(), |i| (list.items[i].name(), None)).iter().copied().filter(|i| filter == Group::All || list.items[*i].group() == filter).collect();
                 ui.horizontal(|ui| {
-                    if ui.button("Tick all").clicked() {
-                        for i in &shown {
-                            ticks[*i] = true;
-                        }
-                    }
-                    if ui.button("Tick none").clicked() {
-                        for i in &shown {
-                            ticks[*i] = false;
-                        }
+                    if let Some(change) = pick.bar(ui) {
+                        shown.iter().for_each(|&i| ticks[i] = change(ticks[i]));
                     }
                     let n = ticks.iter().filter(|t| **t).count();
                     label(ui, p, &format!("{n} of {} ticked", list.items.len()));
@@ -288,7 +285,6 @@ impl App {
                     for &i in &shown[range] {
                         let it = &list.items[i];
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut ticks[i], "");
                             let icon_rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(16.0));
                             icons::file_card(ui.painter(), icon_rect, Category::of(&it.ext().unwrap_or_default()), self.prefs.dark);
                             ui.add_space(20.0);
@@ -296,7 +292,8 @@ impl App {
                                 Some(t) => format!("{}\n{t}", it.url),
                                 None => it.url.clone(),
                             };
-                            ui.label(RichText::new(it.name()).size(12.0).color(p.text)).on_hover_text(hover);
+                            let name = it.name();
+                            pick.tick(ui, &shown, i, ticks[i], RichText::new(&name).size(12.0).color(p.text), &name, |j, on| ticks[j] = on).on_hover_text(hover);
                         });
                     }
                 });
@@ -319,6 +316,7 @@ impl App {
             });
         self.links.ticks = ticks;
         self.links.filter = filter;
+        self.links.pick = pick;
         if let Some(choice) = act {
             self.send_links(choice);
         }

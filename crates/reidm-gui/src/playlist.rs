@@ -203,6 +203,7 @@ pub struct PlaylistWindow {
     error: Option<String>,
     title: String,
     rows: Vec<Row>,
+    ticks: crate::ticks::Ticks,
     all: Option<Choice>,
     own_folder: bool,
     /// The Video and Music folders, for "a folder named after the playlist".
@@ -279,6 +280,7 @@ impl PlaylistWindow {
                 });
                 ui.add_space(4.0);
 
+                let shown = self.ticks.shown(self.rows.len(), |i| (&self.rows[i].entry.title, None));
                 // One choice for every video: presets, or resolution and codec by hand.
                 ui.horizontal_wrapped(|ui| {
                     ui.label("For every selected video:");
@@ -297,11 +299,8 @@ impl PlaylistWindow {
                         self.set_all(c);
                     }
                     ui.separator();
-                    if ui.button("Select all").clicked() {
-                        self.rows.iter_mut().for_each(|r| r.on = true);
-                    }
-                    if ui.button("Select none").clicked() {
-                        self.rows.iter_mut().for_each(|r| r.on = false);
+                    if let Some(change) = self.ticks.bar(ui) {
+                        shown.iter().for_each(|&i| self.rows[i].on = change(self.rows[i].on));
                     }
                 });
                 // What every video gets, whatever its choice above.
@@ -321,8 +320,7 @@ impl PlaylistWindow {
                 let footer = 74.0;
                 // Only the rows in view are laid out: a channel can list thousands of videos,
                 // each with two drop-downs.
-                let n = self.rows.len();
-                egui::ScrollArea::vertical().max_height((ui.available_height() - footer).max(160.0)).auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, n, |ui, range| {
+                egui::ScrollArea::vertical().max_height((ui.available_height() - footer).max(160.0)).auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
                     egui::Grid::new("playlist").num_columns(7).striped(true).spacing(Vec2::new(10.0, 6.0)).min_row_height(ROW_HEIGHT - 6.0).show(ui, |ui| {
                         if range.start == 0 {
                             for h in ["", "#", "Title", "Length", "Available", "Download as", "You get"] {
@@ -330,9 +328,10 @@ impl PlaylistWindow {
                             }
                             ui.end_row();
                         }
-                        let start = range.start;
-                        for (i, r) in self.rows[range].iter_mut().enumerate().map(|(k, r)| (k + start, r)) {
-                            ui.checkbox(&mut r.on, "");
+                        for &i in &shown[range] {
+                            let (on, title) = (self.rows[i].on, self.rows[i].entry.title.clone());
+                            self.ticks.tick(ui, &shown, i, on, "", &title, |j, on| self.rows[j].on = on);
+                            let r = &mut self.rows[i];
                             ui.label(RichText::new(format!("{}", i + 1)).color(p.text_dim));
                             ui.horizontal(|ui| {
                                 ui.set_width(280.0);
@@ -420,6 +419,7 @@ impl PlaylistWindow {
                     Ok(pl) => {
                         self.title = pl.title;
                         let c = self.all.unwrap_or(Choice::PRESETS[1].2);
+                        self.ticks = Default::default();
                         self.rows = pl.entries.into_iter().map(|entry| Row { entry, on: true, choice: c, info: None, lookup: None }).collect();
                     }
                     Err(e) => self.error = Some(e),
