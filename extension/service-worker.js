@@ -282,7 +282,7 @@ function refreshFields(choice, armed) {
 
 async function sendBatch(items, referer, later, storeId) {
   const withCookies = await Promise.all(
-    items.map(async (it) => ({ ...it, referer: it.referer || referer, cookie: await cookieHeader(it.url, storeId) })),
+    items.map(async (it) => ({ ...it, referer: it.referer || referer, cookie: await cookieHeader(it.url, storeId, it.referer || referer) })),
   );
   const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
@@ -317,12 +317,48 @@ async function cookieStoreFor(tabId, incognito) {
   return incognito ? null : undefined;
 }
 
+/**
+ * Whether two addresses are one site to a browser: the same scheme and registrable domain. That
+ * domain is guessed without a public-suffix list: the last two labels, or three under a
+ * two-letter country code with a short second level (`example.co.uk`). So people who share a
+ * domain such as `github.io` count as one site here, though not to the browser.
+ */
+function sameSite(a, b) {
+  const site = (url) => {
+    const { protocol, hostname } = new URL(url);
+    const labels = hostname.split('.');
+    // An IP address's numbers are not labels.
+    if (/^[\d.]+$|^\[/.test(hostname)) return protocol + hostname;
+    const cc = labels.length > 2 && labels[labels.length - 1].length === 2 && labels[labels.length - 2].length <= 3;
+    return protocol + labels.slice(cc ? -3 : -2).join('.');
+  };
+  try {
+    return site(a) === site(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a request of this worker's own may carry cookies. The browser counts such a request as
+ * coming from the site itself, so it would carry the `SameSite=Strict` cookies that sites rely on
+ * other sites' pages not being able to use; and it carries the normal profile's, in Firefox the
+ * default container's. So: only for the page's own site (`from`; `undefined` when the user gave the
+ * address, not a page), and only when the page (`store`) uses those cookies.
+ */
+function credentialsFor(url, from, store) {
+  if (FIREFOX && store && store !== 'firefox-default') return 'omit';
+  return from === undefined || sameSite(url, from) ? 'include' : 'omit';
+}
+
 /** The `Cookie` header the browser itself would send for `url`, so reIDM can fetch what the
- *  signed-in user can. Read only at the moment of a hand-off, for that one URL. */
-async function cookieHeader(url, storeId) {
+ *  signed-in user can. Read only at the moment of a hand-off, for that one URL. `from` is the page
+ *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. */
+async function cookieHeader(url, storeId, from) {
   if (!chrome.cookies || !isHttp(url) || storeId === null) return undefined;
   try {
-    const list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    let list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    if (from && !sameSite(url, from)) list = list.filter((c) => c.sameSite !== 'strict');
     if (!list.length) return undefined;
     // Longer paths first, as browsers send them.
     list.sort((a, b) => b.path.length - a.path.length);
@@ -521,7 +557,7 @@ async function takeOver(item, suggest) {
       url,
       filename: baseName(item.filename) || nameFromUrl(url),
       referer: item.referrer || undefined,
-      cookie: await cookieHeader(url, store),
+      cookie: await cookieHeader(url, store, item.referrer),
       user_agent: navigator.userAgent,
       verify: true,
       // reIDM asks for the address a second time, and the answer may be another one: a used
@@ -563,7 +599,7 @@ async function takeOver(item, suggest) {
     // A redirect's target can be bound to the request that produced it; the original address
     // is worth one more try before giving up.
     if (!r.ok && !r.unreachable && item.url !== url && isHttp(item.url)) {
-      r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store) });
+      r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store, item.referrer) });
     }
     noteOffer(r, armed, choice);
     if (r.ok) {
@@ -774,13 +810,15 @@ function dispositionName(cd) {
 }
 
 /** The size and the server's file name for a link nobody has requested yet. A HEAD request,
- *  which a one-time link does not count as its one download, with the browser's cookies as the
- *  download would carry. Never for incognito: that would use the normal profile's cookies. */
-async function probeSize(url) {
+ *  which a one-time link does not count as its one download, with the browser's cookies where
+ *  `credentialsFor` allows them. Never for incognito: that would use the normal profile. */
+async function probeSize(url, credentials) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 8000);
   try {
-    const r = await fetch(url, { method: 'HEAD', credentials: 'include', cache: 'no-store', signal: ctl.signal });
+    const r = await fetch(url, { method: 'HEAD', credentials, cache: 'no-store', signal: ctl.signal });
+    // A web page is the sign-in in the file's place, and its size says nothing about the file's.
+    if (isHtml(r.headers.get('content-type'))) return { size: null, filename: null };
     const size = r.ok ? Number(r.headers.get('content-length')) || null : null;
     return { size, filename: r.ok ? dispositionName(r.headers.get('content-disposition')) : null };
   } catch {
@@ -841,7 +879,7 @@ function advance() {
     ask: !!settings.askBeforeDownload || !!r.program,
   });
   if (probing) {
-    probeSize(r.url).then((p) => {
+    probeSize(r.url, credentialsFor(r.url, r.from, r.store)).then((p) => {
       if (dialog.current !== next) return;
       dialogPost({ type: 'size', id: next.id, size: p.size, note: 'checked when it starts', filename: r.nameFromServer ? p.filename : null });
     });
@@ -990,7 +1028,7 @@ function askUser(req) {
  * Ask when the user wants to be asked — and always for a program a page started by itself, and
  * while reIDM waits for a new address (`refresh`): the user armed that a moment ago in reIDM,
  * and whether this link is the one they meant is theirs to say, not a guess.
- * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, nameFromServer?,
+ * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, store?, nameFromServer?,
  *          fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
  * Resolves to `{action, filename, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
@@ -1032,8 +1070,9 @@ async function captureLink(msg, sender) {
   // The frame the click came from, not the top-level page: a Referer-checking host wants
   // the page hosting the link, and in an iframe that is `sender.url`.
   const referer = sender.url || (sender.tab && sender.tab.url) || undefined;
+  const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: referer, filename, incognito, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
+  const choice = await maybeAsk({ url, from: referer, filename, incognito, store, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
   // Cancelled: the click is used up and nothing downloads. `ok` so the page doesn't hand the
   // click back to the browser.
   if (choice.action === 'cancel') {
@@ -1042,12 +1081,11 @@ async function captureLink(msg, sender) {
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   filename = choice.filename || filename;
-  const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
   const r = await deliver(choice, async () => send({
     url,
     filename,
     referer,
-    cookie: await cookieHeader(url, store),
+    cookie: await cookieHeader(url, store, referer),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
@@ -1099,14 +1137,14 @@ async function captureMagnet(msg, sender) {
 }
 
 /** A link the user handed over explicitly — a menu, the popup — so there is no browser copy:
- *  a refusal means nothing was downloaded, and says so. */
-async function addLink(url, ctx, { referer, filename } = {}) {
+ *  a refusal means nothing was downloaded, and says so. `from` is the page it was on, if any. */
+async function addLink(url, ctx, { from, filename } = {}) {
   await settingsReady;
   if (!isHttp(url)) return { ok: false, error: 'that is not an http or https link' };
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = filename || nameFromUrl(url) || undefined;
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: referer, filename: proposed, incognito: ctx.incognito, nameFromServer: !filename, fallback: 'none', refresh: armed });
+  const choice = await maybeAsk({ url, from, filename: proposed, incognito: ctx.incognito, store: ctx.storeId, nameFromServer: !filename, fallback: 'none', refresh: armed });
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: false, cancelled: true, error: 'cancelled' };
     recordResult(url, proposed, r);
@@ -1115,9 +1153,9 @@ async function addLink(url, ctx, { referer, filename } = {}) {
   const name = choice.filename || proposed;
   const r = await deliver(choice, async () => send({
     url,
-    referer,
+    referer: from,
     filename: name,
-    cookie: await cookieHeader(url, ctx.storeId),
+    cookie: await cookieHeader(url, ctx.storeId, from),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
@@ -1253,7 +1291,7 @@ const mediaReady = restoreMedia();
 // ── manifest parsing, in the worker ─────────────────────────────────────
 //
 // The MAIN-world hook also parses manifests, but it can miss one — a player in a worker, a
-// frame the hook can't see. `webRequest` sees the request regardless, so the worker re-fetches
+// frame the hook can't see. `webRequest` sees the answer regardless, so the worker re-fetches
 // a manifest itself (it has host permissions) — once per address and tab, and never one it
 // fetched itself: its own requests are seen by its own listeners too (tab −1), and re-fetching
 // those fed a loop of thousands of requests a second on a live stream.
@@ -1269,47 +1307,61 @@ function codecNames(codecs) {
   };
 }
 
+// Both read a page's own text, so both go through it once, forwards, whatever is in it: while the
+// worker is busy no held download is answered, in any tab.
+
 function parseHLS(body, baseUrl) {
   const out = [];
-  const lines = body.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-    const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
-    const bw = /BANDWIDTH=(\d+)/i.exec(line);
-    const codecs = /CODECS="([^"]+)"/i.exec(line);
-    const name = /NAME="([^"]+)"/i.exec(line);
-    let uri = null;
-    for (let k = i + 1; k < lines.length; k++) {
-      const t = lines[k].trim();
-      if (t && !t.startsWith('#')) { uri = t; break; }
+  let variant = null; // described, and waiting for the line with its address
+  for (const raw of body.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
+      const bw = /BANDWIDTH=(\d+)/i.exec(line);
+      const codecs = /CODECS="([^"]+)"/i.exec(line);
+      const name = /NAME="([^"]+)"/i.exec(line);
+      const n = codecNames(codecs && codecs[1]);
+      variant = {
+        quality: name ? name[1] : res ? `${res[2]}p` : null,
+        width: res ? Number(res[1]) : null,
+        height: res ? Number(res[2]) : null,
+        bitrate: bw ? Number(bw[1]) : null,
+        videoCodec: n.video,
+        audioCodec: n.audio,
+        codecs: codecs ? codecs[1] : null,
+        kind: 'hls-variant',
+      };
+    } else if (variant && line && !line.startsWith('#')) {
+      out.push({ ...variant, url: new URL(line, baseUrl).href });
+      variant = null;
+      if (out.length >= MAX_FORMATS) break;
     }
-    const n = codecNames(codecs && codecs[1]);
-    out.push({
-      quality: name ? name[1] : res ? `${res[2]}p` : null,
-      width: res ? Number(res[1]) : null,
-      height: res ? Number(res[2]) : null,
-      bitrate: bw ? Number(bw[1]) : null,
-      videoCodec: n.video,
-      audioCodec: n.audio,
-      codecs: codecs ? codecs[1] : null,
-      url: uri ? new URL(uri, baseUrl).href : null,
-      kind: 'hls-variant',
-    });
   }
   return out;
 }
 
 function parseDASH(body, baseUrl) {
+  const OPEN = '<Representation';
+  const CLOSE = '</Representation>';
   const out = [];
-  const re = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
-  let m;
-  while ((m = re.exec(body))) {
+  for (let at = body.indexOf(OPEN); at >= 0 && out.length < MAX_FORMATS; at = body.indexOf(OPEN, at)) {
+    const end = body.indexOf('>', at);
+    if (end < 0) break;
+    const tag = body.slice(at + OPEN.length, end);
+    at = end + 1;
+    if (!/^\s/.test(tag)) continue; // another element, such as <RepresentationIndex>
+    let inside = '';
+    if (!tag.endsWith('/')) {
+      const close = body.indexOf(CLOSE, at);
+      if (close < 0) break;
+      inside = body.slice(at, close);
+      at = close + CLOSE.length;
+    }
     const attr = (n) => {
-      const r = new RegExp(`${n}="([^"]*)"`, 'i').exec(m[1]);
+      const r = new RegExp(`\\b${n}="([^"]*)"`, 'i').exec(tag);
       return r ? r[1] : null;
     };
-    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(m[2]);
+    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(inside);
     const n = codecNames(attr('codecs'));
     out.push({
       quality: attr('height') ? `${attr('height')}p` : attr('id'),
@@ -1327,19 +1379,56 @@ function parseDASH(body, baseUrl) {
   return out;
 }
 
+/** How much of a manifest is read, and for how long: one may be endless. */
+const MANIFEST_BYTES = 2 * 1024 * 1024;
+const MANIFEST_TIME_MS = 10_000;
+
+async function readStart(r, limit) {
+  if (!r.body) return '';
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let n = 0; n < limit;) {
+    const { done, value } = await reader.read();
+    if (done) return text;
+    n += value.length;
+    text += decoder.decode(value, { stream: true });
+  }
+  reader.cancel().catch(() => {});
+  return text;
+}
+
 /** Re-fetch a manifest and return its variants. Resolves to [] on anything unexpected. */
-async function formatsForManifest(url) {
+async function formatsForManifest(url, credentials) {
   stats.manifestFetches++;
-  // A rejected promise means the fetch failed (a network error, a 403 from an expired token),
-  // which `noteManifest` retries later. An OK answer with nothing to parse — a media playlist,
-  // say — is a real answer and must not be retried.
-  const r = await fetch(url, { credentials: 'include', cache: 'no-store' });
-  if (!r.ok) throw new Error(`manifest answered HTTP ${r.status}`);
-  if (Number(r.headers.get('content-length')) > 2 * 1024 * 1024) return [];
-  const body = (await r.text()).slice(0, 2 * 1024 * 1024);
-  if (body.includes('#EXTM3U')) return parseHLS(body, url);
-  if (body.includes('<MPD') || body.includes('<Representation')) return parseDASH(body, url);
-  return [];
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), MANIFEST_TIME_MS);
+  try {
+    // A rejected promise means the fetch failed (a network error, a 403 from an expired token),
+    // which `noteManifest` retries later. An OK answer with nothing to parse — a media playlist,
+    // say — is a real answer and must not be retried.
+    const r = await fetch(url, { credentials, cache: 'no-store', signal: ctl.signal });
+    if (!r.ok) throw new Error(`manifest answered HTTP ${r.status}`);
+    const body = await readStart(r, MANIFEST_BYTES);
+    if (body.includes('#EXTM3U')) return parseHLS(body, url);
+    if (body.includes('<MPD') || body.includes('<Representation')) return parseDASH(body, url);
+    return [];
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Manifests waiting to be read, two at a time, however many a page asks for at once. */
+const manifestQueue = [];
+let manifestsReading = 0;
+function readNextManifest() {
+  while (manifestsReading < 2 && manifestQueue.length) {
+    manifestsReading++;
+    manifestQueue.shift()().finally(() => {
+      manifestsReading--;
+      readNextManifest();
+    });
+  }
 }
 
 function record(tabId, url, kind, extra = {}) {
@@ -1382,7 +1471,9 @@ function manifestKey(url) {
   }
 }
 
-function noteManifest(tabId, url, extra) {
+/** A manifest the page has been answered with. `from` is what asked for it (empty when the browser
+ *  doesn't say) and `store` its cookie store. */
+function noteManifest(tabId, url, extra, { from = '', store } = {}) {
   if (tabId === undefined || tabId < 0) return;
   record(tabId, url, 'stream', extra);
   const key = manifestKey(url);
@@ -1391,33 +1482,40 @@ function noteManifest(tabId, url, extra) {
   const entry = (mediaByTab.get(tabId) || new Map()).get(url);
   if (entry && entry.formats && entry.formats.length) return;
   const retryAt = done.get(key);
-  if (retryAt !== undefined && Date.now() < retryAt) return;
+  if (retryAt === undefined ? done.size >= MAX_PER_TAB : Date.now() < retryAt) return;
   // Infinity: one successful fetch is enough, even when it held no variants (a media playlist).
   done.set(key, Infinity);
   // Fetch and parse it out-of-band; the picker can then offer real variants even if the page
   // fetched the manifest where the hook could not see it.
-  formatsForManifest(url)
-    .then(async (formats) => {
+  manifestQueue.push(async () => {
+    if (manifestsFetched.get(tabId) !== done) return; // the page has gone meanwhile
+    try {
+      const formats = await formatsForManifest(url, credentialsFor(url, from, store));
       if (!formats.length) return;
       await mediaReady;
       record(tabId, url, 'stream', { formats: cleanFormats(formats) });
-    })
-    .catch(() => done.set(key, Date.now() + MANIFEST_RETRY_MS));
+    } catch {
+      done.set(key, Date.now() + MANIFEST_RETRY_MS);
+    }
+  });
+  readNextManifest();
 }
 
 function onMediaRequest(d) {
   sniffed(d);
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
-  if (MANIFEST_EXT.test(d.url)) noteManifest(d.tabId, d.url);
+  // Only listed for now. Any page can ask for any address, and an answer worth reading again has
+  // to come first: see `onMediaResponse`.
+  if (MANIFEST_EXT.test(d.url)) record(d.tabId, d.url, 'stream');
   else if (MEDIA_EXT.test(d.url) && !SEGMENT.test(d.url)) record(d.tabId, d.url, 'media');
 }
 
 // Many players fetch media from addresses with no recognisable extension. The response's own
 // Content-Type says what it is, and Content-Length/Content-Range how big.
-function onMediaHeaders(d) {
+function onMediaResponse(d) {
   sniffed(d);
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
-  if (d.statusCode >= 400 || SEGMENT.test(d.url)) return;
+  if (d.statusCode >= 300 || SEGMENT.test(d.url)) return;
   let mime = '';
   let size = null;
   for (const h of d.responseHeaders || []) {
@@ -1428,7 +1526,8 @@ function onMediaHeaders(d) {
       if (m) size = Number(m[1]);
     } else if (n === 'content-length' && size == null && d.statusCode === 200) size = Number(h.value) || null;
   }
-  if (MANIFEST_MIME.test(mime)) noteManifest(d.tabId, d.url, { mime });
+  // The extension counts in the path only: in the query (`/logout?x=.m3u8`) a page can put anything.
+  if (MANIFEST_MIME.test(mime) || MANIFEST_EXT.test(manifestKey(d.url))) noteManifest(d.tabId, d.url, { mime: mime || null }, { from: d.initiator || d.originUrl, store: d.cookieStoreId });
   else if (MEDIA_MIME.test(mime) && mime !== 'video/mp2t') {
     // Tiny responses are a player's probes and preview sprites, not something to download.
     if (size == null || size > 64 * 1024) record(d.tabId, d.url, mime.startsWith('audio/') ? 'audio' : 'video', { mime, size });
@@ -1450,10 +1549,10 @@ function applySniffing() {
   const has = chrome.webRequest.onBeforeRequest.hasListener(onMediaRequest);
   if (on && !has) {
     chrome.webRequest.onBeforeRequest.addListener(onMediaRequest, MEDIA_REQUESTS);
-    chrome.webRequest.onHeadersReceived.addListener(onMediaHeaders, MEDIA_RESPONSES, ['responseHeaders']);
+    chrome.webRequest.onResponseStarted.addListener(onMediaResponse, MEDIA_RESPONSES, ['responseHeaders']);
   } else if (!on && has) {
     chrome.webRequest.onBeforeRequest.removeListener(onMediaRequest);
-    chrome.webRequest.onHeadersReceived.removeListener(onMediaHeaders);
+    chrome.webRequest.onResponseStarted.removeListener(onMediaResponse);
   }
   syncPageHook();
 }
@@ -1488,7 +1587,7 @@ function syncPageHook() {
 
 // Registered synchronously, as every listener must be; removed again below if the setting is off.
 chrome.webRequest.onBeforeRequest.addListener(onMediaRequest, MEDIA_REQUESTS);
-chrome.webRequest.onHeadersReceived.addListener(onMediaHeaders, MEDIA_RESPONSES, ['responseHeaders']);
+chrome.webRequest.onResponseStarted.addListener(onMediaResponse, MEDIA_RESPONSES, ['responseHeaders']);
 settingsReady.then(applySniffing);
 
 function forgetTab(tabId) {
@@ -1587,7 +1686,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     later: choice.action === 'later',
     referer: ctx.url || page,
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
-    cookie: await cookieHeader(page, ctx.storeId),
+    cookie: await cookieHeader(page, ctx.storeId, ctx.url),
     user_agent: navigator.userAgent,
     media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f) },
   }));
@@ -1627,7 +1726,7 @@ async function downloadFormat(msg, sender) {
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = formatFilename(title, f, url);
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: frameUrl, filename: proposed, size: f.size > 0 ? f.size : null, incognito: ctx.incognito, fallback: 'none', refresh: armed });
+  const choice = await maybeAsk({ url, from: frameUrl, filename: proposed, size: f.size > 0 ? f.size : null, incognito: ctx.incognito, store: ctx.storeId, fallback: 'none', refresh: armed });
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: true, cancelled: true };
     recordResult(url, proposed, r);
@@ -1638,7 +1737,7 @@ async function downloadFormat(msg, sender) {
     url,
     filename: name,
     referer: frameUrl || undefined,
-    cookie: await cookieHeader(url, ctx.storeId),
+    cookie: await cookieHeader(url, ctx.storeId, frameUrl),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
@@ -1659,7 +1758,8 @@ async function queueMedia(items, tabId, incognito = false) {
   const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS_PER_MESSAGE).filter((it) => it && okUrl(it.url));
   const results = await Promise.all(list.map((it) => (it.video
     ? downloadVideoPage(it.url, short(it.title), null, ctx)
-    : addLink(it.url, ctx, { referer: ctx.url, filename: short(it.filename) || undefined }))));
+    // An address typed into the popup has nothing to do with the page behind it.
+    : addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined }))));
   const done = results.filter((r) => r.ok && !r.cancelled).length;
   const failed = results.filter((r) => !r.ok && !r.cancelled);
   if (done) flashBadge('✓', '#2ea053', 2500);
@@ -1816,12 +1916,10 @@ async function openGrabber(tabId, select, incognito = false) {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const ctx = await tabContext(tab);
-  const referer = ctx.url;
-
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
     const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
     if (!url) return;
-    const r = await addLink(url, ctx, { referer });
+    const r = await addLink(url, ctx, { from: ctx.url });
     if (r.cancelled) return;
     if (r.ok) {
       flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);

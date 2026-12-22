@@ -89,7 +89,8 @@ them from there — before anything is saved:
    and offers **Start all**. If nobody answers for 10 minutes, or the window closes before it
    could show anything, the browser gets the download, as if reIDM weren't there.
 3. It asks reIDM to take the download, sending the final address, the referring page, your
-   cookies for that site, and the browser's user agent.
+   cookies for that site, and the browser's user agent. When a page of another site led to the
+   file, the cookies its site marked `SameSite=Strict` stay behind, as they do in the browser.
 4. reIDM fetches the first byte to prove it can download it. A web page, when the browser was
    getting a file, is refused: a link that works only once, or a site that wants you to sign in,
    answers the second request with one.
@@ -194,8 +195,9 @@ kept one.
 
 The extension watches what the page loads — by address (`.m3u8`, `.mpd`, `.mp4`, `.webm`, …) and
 by the type the server reports (`video/*`, `audio/*`, HLS and DASH manifests) — and ignores the
-small pieces a stream is made of. Manifests are fetched and parsed so that each **quality** is
-listed separately.
+small pieces a stream is made of. Once a page has loaded a manifest, the extension fetches it too
+and parses it, so that each **quality** is listed separately; your cookies go with that only when
+the manifest is on the page's own site.
 
 When a video plays, a **Download with reIDM** button appears over it. It opens a list of what the
 player actually offers — resolution, codec, frame rate, bitrate and size, best first, audio-only

@@ -47,6 +47,8 @@
 //      a tab left open while the extension was updated still downloads;
 //      a web page is not taken in place of the file;
 //      a download that can't be resumed is started again;
+//      a page can't use the extension to make requests with the user's SameSite=Strict cookies, nor
+//      hang it with a made-up manifest;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -151,6 +153,7 @@ const FILES = {
   // Check 16.
   '/files/after.zip': body(50 << 10, 31),
   '/dl/once': body(52 << 10, 32),
+  '/files/cross.zip': body(56 << 10, 34),
 };
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
@@ -189,7 +192,15 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="after" href="/files/after.zip">after.zip (the extension was updated since)</a>
 <a id="once" href="/dl/once">once (a one-time link)</a>
 <a id="lost" href="/slow/lost">lost (cannot be resumed)</a>
+<a id="cross" href="${OTHER}/files/cross.zip" download="cross.zip">cross.zip (on another site)</a>
 </body></html>`;
+/** Two manifests made to take forever to read: openings that are never closed. */
+const EVIL = {
+  '/evil.mpd': '<Representation>'.repeat(130000),
+  '/evil.m3u8': `#EXTM3U\n${'#EXT-X-STREAM-INF:BANDWIDTH=1\n'.repeat(70000)}`,
+};
+/** What the extension's own request for a manifest that never ends came to. */
+const endless = { opened: 0, closed: 0, bytes: 0 };
 
 // A live HLS stream whose player polls its playlists every second (H4).
 const LIVE = `<!doctype html><title>live</title><script>
@@ -261,6 +272,7 @@ const site = http.createServer((req, res) => {
     return res.end(data);
   }
   log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
+  if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
   const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>' }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -301,6 +313,28 @@ const site = http.createServer((req, res) => {
     // The browser used the link; whoever asks next gets a page about it.
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end('<!doctype html><title>This link has been used</title>');
+  }
+  if (u.pathname === '/act' || u.pathname === '/act/list.m3u8') {
+    res.writeHead(200, { 'Content-Type': u.pathname === '/act' ? 'text/html' : 'application/vnd.apple.mpegurl' });
+    return res.end(u.pathname === '/act' ? 'done' : MASTER);
+  }
+  if (EVIL[u.pathname]) {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': EVIL[u.pathname].length });
+    return res.end(EVIL[u.pathname]);
+  }
+  if (u.pathname === '/endless.m3u8') {
+    const own = req.headers['sec-fetch-site'] === 'none';
+    if (own) endless.opened++;
+    res.on('close', () => own && endless.closed++);
+    res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+    const chunk = `#EXTM3U\n${'# nothing here\n'.repeat(4000)}`;
+    const more = () => {
+      if (res.destroyed) return;
+      if (own) endless.bytes += chunk.length;
+      if (res.write(chunk)) setTimeout(more, 5);
+      else res.once('drain', more);
+    };
+    return more();
   }
   if (u.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'session=ok; Path=/; HttpOnly' });
@@ -1233,6 +1267,8 @@ async function safetyChecks() {
   await leftOverTabChecks();
   await wrongFileChecks();
   await giveBackChecks();
+  await crossSiteChecks();
+  await hostileManifestChecks();
 }
 
 /** The browser itself downloaded `name`, whole. */
@@ -1275,6 +1311,36 @@ async function giveBackChecks() {
   await openPage(`${onRoot()}/safety`);
 }
 
+/** M1: requests of the extension's own carry SameSite=Strict cookies, which another site's page
+ *  must not be able to use. */
+async function crossSiteChecks() {
+  await openPage(`${OTHER}/safety?strict`);
+  await openPage(`${onRoot()}/safety`);
+  let from = log.length;
+  await evalPage(`Promise.all(['/act?x=.m3u8', '/act/list.m3u8'].map(p => fetch('${OTHER}' + p, { mode: 'no-cors' }))).then(() => 1)`);
+  await waitFor('the manifest to be read', async () => notThePage(from, '/act/list.m3u8').length || null, 5000);
+  await sleep(500);
+  check('an address that only ends like a manifest is not asked for again', !notThePage(from, '/act').length, JSON.stringify(notThePage(from, '/act')));
+  const read = notThePage(from, '/act/list.m3u8');
+  check('another site’s manifest is read without its cookies', read.length === 1 && !/strict/.test(read[0].cookie), JSON.stringify(read));
+
+  // The same for the size in the dialog, asked before the user has said yes, and for reIDM.
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  from = log.length;
+  await click('#cross');
+  const d = await dialog();
+  if (d) {
+    await dialogShowing(d, /cross\.zip/);
+    await press(d, 'start');
+  }
+  const got = await waitFor('cross.zip in reIDM', async () => itemFor(await reidmItems(), '/files/cross.zip'));
+  const asked = notThePage(from, '/files/cross.zip');
+  check('another site’s file: neither the size check nor reIDM sends its strict cookies', !!got && asked.some((l) => l.method === 'HEAD') && !asked.some((l) => /strict/.test(l.cookie)), JSON.stringify(asked.map((l) => [l.method, l.cookie])));
+  await deleteItem(got);
+  await noDialog();
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+}
+
 /** What an update does to the extension. */
 async function reloadExtension() {
   const old = workerTarget;
@@ -1308,6 +1374,24 @@ async function leftOverTabChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => true)');
   await reloadExtension();
   check('the extension reloaded while the dialog asks: the click still downloads', !!d && (await somebodyHas()));
+}
+
+/** M3: a page's own manifests, made to keep the worker busy. While it is, no download anywhere is
+ *  answered. The page asks another site without CORS, so that its own hook can't read them. */
+async function hostileManifestChecks() {
+  await openPage(`${onRoot()}/safety`);
+  for (const p of Object.keys(EVIL)) {
+    const from = log.length;
+    await evalPage(`fetch('${OTHER}${p}', { mode: 'no-cors' }).then(() => 1)`);
+    await waitFor('the worker to fetch it', async () => notThePage(from, p).length || null, 5000);
+    await sleep(300);
+    const at = Date.now();
+    const answered = await Promise.race([inWorker('1').catch(() => 0), sleep(4000).then(() => 0)]);
+    check(`${p}: a manifest made to hang the worker doesn’t`, answered === 1 && Date.now() - at < 2000, `${Date.now() - at} ms`);
+  }
+  await evalPage(`(() => { const c = new AbortController(); return fetch('${OTHER}/endless.m3u8', { mode: 'no-cors', signal: c.signal }).then(() => (setTimeout(() => c.abort(), 500), 1)); })()`);
+  await waitFor('the worker to give up on it', async () => endless.closed || null, 20000);
+  check('a manifest that never ends is given up', endless.opened === 1 && endless.closed === 1 && endless.bytes < 16 << 20, JSON.stringify(endless));
 }
 
 async function main() {

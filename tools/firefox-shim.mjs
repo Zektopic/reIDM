@@ -197,7 +197,7 @@ async function runBackground(extension, { item, partial = false, refuse = null, 
         did.notified.push(`${options.title}: ${options.message}`);
       },
     },
-    webRequest: Object.fromEntries(['onBeforeRequest', 'onHeadersReceived', 'onCompleted', 'onErrorOccurred'].map((k) => [k, event()])),
+    webRequest: Object.fromEntries(['onBeforeRequest', 'onResponseStarted', 'onCompleted', 'onErrorOccurred'].map((k) => [k, event()])),
     tabs: { query: async () => [], onRemoved: event(), onUpdated: event(), onCreated: event() },
     windows: { onRemoved: event() },
     action: { setBadgeText: nothing, setBadgeBackgroundColor: nothing },
