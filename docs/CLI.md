@@ -602,7 +602,13 @@ reidm ui
 ```
 
 Opens the web view, `http://127.0.0.1:61002/`, in your default browser, starting the service
-first if it isn't running.
+first if it isn't running. It also prints the address, for a machine without a desktop: over SSH,
+forward the port (`ssh -L 61002:127.0.0.1:61002 host`), run `reidm ui` there, and open the
+printed address here.
+
+The address ends in a code that lets one browser tab in, once, within two minutes. That tab stays
+in until it is closed or the service restarts; the bare address shows a page that asks you to run
+`reidm ui`. Without the code, every user of the computer could use your list.
 
 ### `update-check`
 

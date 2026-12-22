@@ -294,6 +294,8 @@ pub fn ensure_daemon() -> Result<(), String> {
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        // Straight to this computer: a proxy set for the whole system would be handed the token.
+        .proxy(None)
         // Error statuses come back as responses, so the daemon's explanation can be shown.
         .http_status_as_error(false)
         .build()
