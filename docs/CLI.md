@@ -225,7 +225,8 @@ Writes every download's address to `FILE` (default `-`, standard output), one pe
 `--full`, the whole list as JSON instead: each download's address, where it was saved, whether it
 finished, its size, queue, own speed limit and connections — to keep, or to take to another
 computer and `reidm import` there (an unfinished download starts again from the beginning
-there). `--full` needs the service running. Exports never include cookies or passwords.
+there). `--full` needs the service running. Exports never include cookies or the
+passwords in reIDM's settings; a password that is part of an address (`ftp://me:password@…`) stays in it.
 
 ```sh
 reidm export backup.txt

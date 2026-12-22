@@ -667,7 +667,8 @@ whole list saved by reIDM.
 **Tasks › Export the whole list (.json)…** also writes where each download is, whether it finished, and
 its queue and limits. Imported here or on another computer, a finished download whose file is there
 comes back as finished; the others come back paused, and start again from the beginning. Neither file
-holds cookies, nor the passwords in reIDM's settings.
+holds cookies, nor the passwords in reIDM's settings; a password that is part of an address
+(`ftp://me:password@…`) stays in it.
 
 ## Options
 

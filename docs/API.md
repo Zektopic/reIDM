@@ -634,7 +634,7 @@ The whole list as JSON, to import on this computer or another:
 ```
 
 Also `referer`, `media`, `torrent_files`, `checksum` and `queue` (a named queue, by name). No
-cookies, passwords or user agent.
+cookies or user agent; a password that is part of an address stays in it.
 
 #### `POST /api/import`
 
