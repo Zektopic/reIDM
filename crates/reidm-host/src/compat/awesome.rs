@@ -4,6 +4,11 @@
 //! its menu over a video — as `{"action": "download", "url", …}`, and expects `{"ok": true, "id"}`
 //! or `{"ok": false, "error"}`, whose text it shows.
 //!
+//! From its 0.2 (December 2026) it also asks a website's own downloads where they go — the app,
+//! the browser, or ask each time — and keeps that choice in the app: `getPreferences` and
+//! `setPreferences`, answered `{"ok": true, "browserDownloads"}`. reIDM keeps it for it, beside
+//! the other extensions' state; neither message starts reIDM, as neither starts Awesome's app.
+//!
 //! Its YouTube qualities arrive as the player's own stream addresses (`googlevideo.com`, or a
 //! SABR session) chosen by format number (itag). Those addresses expire and SABR is the player's
 //! private protocol, so reIDM downloads the same format numbers of the same video through
@@ -20,9 +25,50 @@ fn failed(error: impl Into<String>) -> Value {
 pub fn answer(svc: &dyn Service, m: &Value) -> Value {
     match m["action"].as_str() {
         Some("download") => download(svc, m),
+        Some("getPreferences") => json!({ "ok": true, "browserDownloads": browser_downloads(&prefs_file()) }),
+        Some("setPreferences") => match m["browserDownloads"].as_str().filter(|v| BROWSER_DOWNLOADS.contains(v)) {
+            Some(mode) => match set_browser_downloads(&prefs_file(), mode) {
+                Ok(()) => json!({ "ok": true, "browserDownloads": mode }),
+                Err(e) => failed(format!("reIDM could not keep the choice: {e}")),
+            },
+            None => failed("Invalid browser download preference."),
+        },
         Some("formats") => failed("reIDM lists a video's qualities in its own window: use Add URL there, or the menu over the video"),
         _ => failed("Unsupported native action."),
     }
+}
+
+/// Where a website's own downloads go, as its extension says it: ask each time, the browser, or
+/// the app (here, reIDM).
+const BROWSER_DOWNLOADS: [&str; 3] = ["ask", "browser", "app"];
+
+fn prefs_file() -> std::path::PathBuf {
+    crate::service::data_dir().join("other-extensions.json")
+}
+
+/// The choice kept; "ask", as Awesome's app starts, when there is none.
+fn browser_downloads(file: &std::path::Path) -> String {
+    let v: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v["awesome"]["browserDownloads"].as_str().filter(|m| BROWSER_DOWNLOADS.contains(m)).unwrap_or("ask").to_string()
+}
+
+/// Keep the choice, beside what the other extensions keep in the same file.
+fn set_browser_downloads(file: &std::path::Path, mode: &str) -> Result<(), String> {
+    let mut v: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+    if !v.is_object() {
+        v = json!({});
+    }
+    if !v["awesome"].is_object() {
+        v["awesome"] = json!({});
+    }
+    v["awesome"]["browserDownloads"] = mode.into();
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    // Whole or not at all, so the other extensions' sites are never lost to a half-written file.
+    let tmp = file.with_extension("json.awesome.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
 }
 
 /// A YouTube format number (itag) in `url`'s query.
@@ -144,6 +190,31 @@ fn download(svc: &dyn Service, m: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::compat::tests::Fake;
+
+    #[test]
+    fn its_choice_for_website_downloads_is_kept_beside_the_other_extensions_state() {
+        let dir = std::env::temp_dir().join(format!("reidm-awesome-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("other-extensions.json");
+        assert_eq!(browser_downloads(&file), "ask", "none kept: ask, as Awesome's app starts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, r#"{"mister":{"excluded":["example.com"]}}"#).unwrap();
+        set_browser_downloads(&file, "app").unwrap();
+        assert_eq!(browser_downloads(&file), "app");
+        let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["mister"]["excluded"][0], "example.com", "Mister's sites are untouched");
+        std::fs::write(&file, r#"{"awesome":{"browserDownloads":"everything"}}"#).unwrap();
+        assert_eq!(browser_downloads(&file), "ask", "anything else reads as ask");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Through the messages (reading only: an unknown mode is refused before anything is
+        // written), neither starts reIDM.
+        let svc = Fake { up: std::sync::Mutex::new(false), can_start: true, ..Default::default() };
+        assert_eq!(answer(&svc, &json!({ "action": "setPreferences", "browserDownloads": "sometimes" }))["ok"], false);
+        let got = answer(&svc, &json!({ "action": "getPreferences" }));
+        assert!(got["ok"] == true && BROWSER_DOWNLOADS.contains(&got["browserDownloads"].as_str().unwrap()), "{got}");
+        assert!(svc.calls("ensure").is_empty(), "a preference never starts reIDM");
+    }
 
     #[test]
     fn a_link_is_downloaded_with_the_browsers_cookies() {

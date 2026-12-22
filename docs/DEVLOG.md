@@ -9,6 +9,34 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-21 — The other managers checked again; Awesome Downloader 0.2's preferences (0.30.0)
+
+**Context.** A week after the 14 December comparison, all three projects had released again:
+Prism 1.3.5–1.4.2, Mister 0.6.1, and Awesome Downloader 0.2.0–0.2.2. Since reIDM stands in for
+their apps, the first question was whether their extensions still work with it.
+
+**Decision.**
+- Their extension code and native hosts were diffed against the versions reIDM was written for.
+- Prism's new fields are optional, and Mister's subtitle picks are offered only to an app that
+  says it supports them, so both work as they are.
+- Awesome Downloader's native host gained `getPreferences` and `setPreferences`: where a
+  website's own downloads go, kept by the app. reIDM refused them ("Unsupported native action").
+  The extension survives that, falling back to its own copy, but every browser download started
+  with a failed native call, and the choice never reached the app.
+- reIDM now keeps the choice in `other-extensions.json`, beside Mister's sites (written whole,
+  so neither loses the other's), and answers as Awesome's app does. Neither message starts
+  reIDM, as neither starts Awesome's app.
+- The new features are listed in the comparison, with what reIDM has.
+
+**Evidence.** The host test keeps the choice beside Mister's sites, reads anything unknown as
+"ask", refuses an invalid mode before writing, and starts nothing. The advisories in Prism 1.4.1
+were read for reIDM:
+- one is about Prism Send, which reIDM doesn't have;
+- the other is the zip and cookie updates, which reIDM made in #32.
+
+**Follow-ups.** Windows registration without `reg.exe`, which managed PCs block; `subs_only` for
+Mister's extension; open-when-finished; sizes in a list of links (see the comparison).
+
 ## 2026-12-21 — Statistics kept or not, software drawing, ⌘W, AppStream metadata (0.29.0)
 
 **Context.** The "Window and platform" rows of the 2026-12-14 comparison:

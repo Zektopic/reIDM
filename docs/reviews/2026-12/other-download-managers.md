@@ -195,6 +195,64 @@ torrent's files again, a watched `.torrent` folder, deleting to the Trash, *Vide
 *Subtitles only*, playlist name templates, a cookie file for video sites, changing a running
 download's connections, and time taken with average speed.
 
+## Checked again on 2026-12-21: Prism 1.4.2, Mister 0.6.1, Awesome Downloader 0.2.2
+
+Since 14 December all three released again:
+- Prism 1.3.5, 1.4.0, 1.4.1 and 1.4.2 (`FortoGraphy/prism-download-manager` at `79916ec`);
+- Mister 0.6.1 and 12 commits after it (`anefzaoui/misterdownloadmanager` at `e9d7081`);
+- Awesome Downloader 0.2.0–0.2.2, its first releases since 0.1.2 (`Ahmadkhattak1/awesome-downloader` at `4b0b9d9`).
+
+These are compared against reIDM with this round's branches (0.25–0.29) in.
+
+**The extensions still work with reIDM.**
+
+| Extension | What changed in what it sends | reIDM |
+|---|---|---|
+| Awesome Downloader 0.2 | `getPreferences` / `setPreferences`: where a website's own downloads go (app, browser, ask), kept by the app | ✔ 0.30 answers both, keeping the choice in `other-extensions.json`. Before, each browser download began with a failed call and the extension fell back to its own copy |
+| Prism 1.4 | `holdToCapture` (optional, default off) in the hello settings and on captures; `language` in the hello reply; magnet links through `download` | ✔ compatible as it is: the new fields are optional, and magnet links were already taken |
+| Mister 0.6.1 | a video pick may carry `subsOnly` and a subtitle language, sent only when the app's look-up says `subs_only` | ◐ compatible (reIDM doesn't say `subs_only`, so the extension doesn't offer it); reIDM 0.27 can now save subtitles alone, so it could |
+
+**Their two security advisories don't apply.** Prism's GHSA-65fm-7m56-7r96 is about Prism Send's device identity, and reIDM has no such feature. GHSA-83f9-cv3p-5rmj is the ZIP and cookie library updates, which reIDM made in #32.
+
+**New features.** ✔ reIDM has it · ◐ partly · — not yet · ✗ not portable as things stand
+
+| Feature | From | reIDM |
+|---|---|---|
+| Send files and text to phones and computers on the network (LocalSend's protocol) | Prism *Send* | — a feature of its own; the phone page controls downloads, but doesn't transfer files |
+| Open a file when it finishes, by type (never programs) | Prism | — |
+| Hide sites from the statistics | Prism | ◐ 0.29 keeps none at all; no list of hidden sites |
+| Capture only while a key is held | Prism ext. | — (Alt+click leaves one link to the browser) |
+| Move the video button, per site | Prism ext. | — |
+| Subtitles only in one click from the video button | MDM ext. | ◐ 0.27 in the window; not from the button |
+| A pasted link to a video in a playlist asks: this video or the whole playlist | MDM | — |
+| *Move to queue › New queue*; drag rows to reorder a queue; Alt+↑/↓ | Prism | ◐ 0.26 drags onto a queue; Ctrl+↑/↓ reorders; no new queue from the menu |
+| Sizes of a list of links shown before downloading | Prism | — |
+| Progress in the download window's title (on the taskbar) | Prism | — |
+| A sound when a download is added | Prism | — (sounds when finished or failed) |
+| *Refresh download address* shows the page the download came from | Prism, MDM | — |
+| Columns shown or hidden from the list header's right-click | Prism | — (in *View*) |
+| A link only the browser can get (404 to reIDM while the browser receives it) stays in the browser | Prism | ✔ reIDM's own check declines it and the browser keeps it |
+| Bigger pieces for servers slow to start (debrid) | Prism | ◐ the write buffer; pieces don't grow by themselves |
+| A free connection takes the part that would finish last, in proportion to speed | MDM | ◐ it takes half of the largest part left |
+| Downloads started together count the space the others still need | MDM | — each checks the free space alone |
+| Browser integration on Windows without `reg.exe` (blocked by the "registry tools" policy on managed PCs) | MDM | — reIDM runs `reg.exe`: a follow-up for the registry API |
+| Its own yt-dlp before one found on the PATH | MDM | ✔ the PATH only when its own can't be fetched |
+| Download time | Prism | ✔ 0.26 |
+| `.torrent` files from the command line | Prism | ✔ `reidm add file.torrent` |
+| Archives unpacked when they finish; split and password-protected RAR | Prism | ◐ ZIP and tar, and 7z/RAR with 7-Zip; no password list |
+| Kick, Facebook and Instagram videos, TikTok and Facebook share links | Prism, MDM, Awesome | ◐ through yt-dlp; untested |
+| Torrent settings in tabs | MDM | ✔ Options › Torrents |
+| Persian (with the Solar Hijri calendar) and Armenian | Prism | ✗ the window's toolkit can't yet shape Persian script; Armenian could be added as a 14th language |
+| Setup guide; announcements; Discord | Prism | ◐ the Welcome dialog; the rest isn't for reIDM |
+| Android browser, signed APKs | MDM | ✗ outside this repository |
+
+The ones worth doing next:
+1. Windows registration through the registry API, since managed PCs block `reg.exe`.
+2. Advertising `subs_only` to Mister's extension.
+3. Open-when-finished by type.
+4. Sizes in a list of links.
+5. The playlist-or-video question.
+
 ## Licences
 
 - **Prism** and **Awesome Downloader** are MIT: code may be adapted with their notice. None was
