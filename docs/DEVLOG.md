@@ -9,6 +9,35 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-22 — What an audit of 0.25–0.30 found (0.30.1)
+
+**Context.** Six versions went in within a day, each with its tests green. They were then read
+again as a whole, with the parts most exposed to other people's input: archives, FTP, remote
+control, imported lists, and what reIDM hands to Windows.
+
+**Decision.**
+- *Connections lowered.* The one leaving was counted out where it decided to leave, before its last
+  write. If the others finished during that write they left as well, and its range had nobody. It
+  is now `leaving` but still counted until it has written, and stays if it turns out to be the
+  last. A failed write no longer counts it out twice.
+- *Extraction.* The mark is put on every file that came out. 7-Zip's technical listing gives the
+  size first; since that is the archive's own word, the drive is also watched while it extracts.
+- *Remote control.* The slow password check made room for a burst, so a try is counted first and
+  taken back when right. Two checks at a time, whatever the number of addresses.
+- *Windows registry.* Through its API rather than `reg.exe`, whose output is in the console's code
+  page: `José` came back altered, the manifest there could not be found, and a registration whose
+  manifest can't be found counts as free. That broke the rule never to replace a working one.
+- *Lists.* Only a torrent's download may be a folder, both when importing and when deleting.
+
+**Alternatives.** Throttling remote sign-ins by IPv6 /64: on a link-local network everybody shares
+one, so a single device could lock out all the others.
+
+**Evidence.** Failing before, passing after: the lowered connections (by holding up one write: 80
+rounds of random timing had not shown it), the extraction cut off, and a burst of 24 guesses, all
+24 of which were checked before. Also tested: a stand-in 7-Zip that says 10 bytes and writes 60 MB is
+stopped. The Windows and macOS tests (the mark on extracted files, the registry with accented
+paths) run only in CI.
+
 ## 2026-12-22 — CI: one run per change, superseded runs cancelled
 
 **Context.** `ci.yml` ran on every `push` and every `pull_request`, so each push to a PR branch

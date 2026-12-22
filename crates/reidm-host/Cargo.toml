@@ -3,6 +3,7 @@ name = "reidm-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Native-messaging host that starts reIDM for its browser extension and serves other download managers' extensions"
 
 [[bin]]
