@@ -35,6 +35,9 @@ fn serve() -> (String, Pages) {
                             break;
                         }
                     }
+                    if path.starts_with("/slow") {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
                     let body = p.lock().unwrap().get(&path).cloned();
                     let head = match &body {
                         Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b.len()),
@@ -156,4 +159,94 @@ async fn feeds_that_name_a_missing_queue_or_check_too_often_are_refused() {
     f.every_mins = 5;
     m.update_settings(SettingsPatch { feeds: Some(vec![f]), ..Default::default() }).unwrap();
     assert_eq!(m.feeds_due(), vec![1], "a feed never checked is due");
+}
+
+/// A manager watching one feed at `path` that takes everything, for later.
+fn watching(name: &str, url: String, dir: Option<PathBuf>) -> (Manager, Dir) {
+    let d = Dir(std::env::temp_dir().join(format!("reidm-feeds-{name}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    let m = open(&d.0);
+    let f = FeedDef { include: String::new(), exclude: String::new(), queue: Some(1), dir, ..feed(1, &url) };
+    m.update_settings(SettingsPatch { feeds: Some(vec![f]), ..Default::default() }).unwrap();
+    (m, d)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_entry_of_a_feed_that_was_empty_is_taken() {
+    let (base, pages) = serve();
+    pages.lock().unwrap().insert("/search.xml".into(), rss(&[]));
+    let (m, d) = watching("empty", format!("{base}/search.xml"), None);
+    let c = m.check_feed(1).await.unwrap();
+    assert_eq!((c.entries, c.first), (0, true));
+    pages.lock().unwrap().insert("/search.xml".into(), rss(&[("X", &format!("{base}/x.zip"))]));
+    let c = m.check_feed(1).await.unwrap();
+    assert_eq!((c.first, c.new, c.added), (false, 1, 1), "what the feed was watched for");
+    // A feed that couldn't be read at first has not been checked yet: what it lists is remembered.
+    drop((m, d));
+    let (m, _d) = watching("late", format!("{base}/late.xml"), None);
+    assert!(m.check_feed(1).await.is_err());
+    pages.lock().unwrap().insert("/late.xml".into(), rss(&[("Old", &format!("{base}/old.zip"))]));
+    let c = m.check_feed(1).await.unwrap();
+    assert_eq!((c.first, c.added), (true, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_window_was_closed_still_ends_and_takes_everything() {
+    let (base, pages) = serve();
+    let u = |p: &str| format!("{base}{p}");
+    pages.lock().unwrap().insert("/slow.xml".into(), rss(&[("A", &u("/a.zip"))]));
+    let (m, _d) = watching("left", u("/slow.xml"), None);
+    m.check_feed(1).await.unwrap();
+    pages.lock().unwrap().insert("/slow.xml".into(), rss(&[("B", &u("/b.zip")), ("A", &u("/a.zip"))]));
+    let me = m.clone();
+    let asked = tokio::spawn(async move { me.check_feed(1).await });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    asked.abort();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Until it can be checked again.
+    while let Err(e) = m.check_feed(1).await {
+        assert!(std::time::Instant::now() < end, "{e:#}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(m.list().len(), 1, "B was taken");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_could_not_be_added_for_now_is_tried_again() {
+    let (base, pages) = serve();
+    let u = |p: &str| format!("{base}{p}");
+    pages.lock().unwrap().insert("/f.xml".into(), rss(&[]));
+    let away = std::env::temp_dir().join(format!("reidm-feeds-drive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&away);
+    let (m, _d) = watching("again", u("/f.xml"), Some(away.join("podcasts")));
+    m.check_feed(1).await.unwrap();
+    pages.lock().unwrap().insert("/f.xml".into(), rss(&[("Bad", "gopher://x/y"), ("A", &u("/a.zip"))]));
+    // Its folder can't be made: the drive isn't there.
+    let _ = std::fs::remove_dir_all(&away);
+    std::fs::write(&away, b"").unwrap();
+    for _ in 0..2 {
+        assert_eq!(m.check_feed(1).await.unwrap().added, 0);
+        let taken = m.feed_states()[&1].taken.clone();
+        assert_eq!(taken.iter().filter(|t| t.url == u("/a.zip")).count(), 1, "said once, however often it is tried: {taken:?}");
+    }
+    std::fs::remove_file(&away).unwrap();
+    let c = m.check_feed(1).await.unwrap();
+    assert_eq!((c.new, c.added), (1, 1), "the one refused for good is not tried again");
+    assert_eq!(m.check_feed(1).await.unwrap().new, 0);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_of_thousands_is_new_only_once() {
+    let (base, pages) = serve();
+    let items: Vec<(String, String)> = (0..2500).map(|i| (format!("E{i}"), format!("{base}/{i}.zip"))).collect();
+    let page = |items: &[(String, String)]| rss(&items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+    pages.lock().unwrap().insert("/big.xml".into(), page(&items[1..]));
+    let (m, _d) = watching("big", format!("{base}/big.xml"), None);
+    assert_eq!(m.check_feed(1).await.unwrap().added, 0);
+    assert_eq!(m.check_feed(1).await.unwrap().added, 0, "none of them is new the second time");
+    pages.lock().unwrap().insert("/big.xml".into(), page(&items));
+    for added in [1, 0] {
+        assert_eq!(m.check_feed(1).await.unwrap().added, added);
+    }
 }

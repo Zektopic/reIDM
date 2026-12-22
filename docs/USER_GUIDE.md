@@ -566,7 +566,8 @@ the filter can be tried. **Save**, then **Check now** to check at once.
 
 The **first check** only remembers what the feed lists, so adding a podcast doesn't download every
 past episode — tick *On the first check, also take what is already there* to take those too. From
-then on each entry is taken once, even across restarts. The window shows when each feed was last
+then on each entry is taken once, even across restarts. One that can't be added for now, because
+its folder's drive isn't there, is tried again at the next check. The window shows when each feed was last
 checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
 podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
 `.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
