@@ -773,6 +773,11 @@ download back to the browser when reIDM can't fetch it; `refuse_html` also refus
 that answers with a web page (unless its name ends in `.html`). The extension sends both when it
 is holding a browser download.
 
+An address that is in the list already is checked too, unless reIDM is fetching it at that moment.
+If it can't be fetched, the answer is a refusal, also for a download that had failed before. If it
+now serves another file than the one downloaded (its size, `ETag` or date differ, or nothing says that
+they are the same), it is a `new` download beside the old one, not `already_complete`.
+
 ```json
 { "ok": true, "id": 9, "outcome": "new" }
 ```
@@ -789,6 +794,7 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `request_id` | a string of 1–64 characters that makes the request safe to send again. A repeat with the same id within ten minutes gets the first request's answer — refusals included — and one that arrives while the first is still being checked waits for its answer instead of checking again. At most 4,096 answers are kept |
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
+| `expect_size` | with `verify`: the file's size in bytes, when the browser knows it. An address that answers with another size is refused: a used one-time link or a sign-in page often answers with something (from 0.31) |
 | `within_ms` | with `verify`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
 #### `POST /ext/add-batch`

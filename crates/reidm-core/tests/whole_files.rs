@@ -6,11 +6,11 @@
 mod http_server;
 
 use http_server::{http, ranged, reply};
-use reidm_core::{AddOptions, Checksum, CookieMode, CookiePolicy, Delete, Item, Manager, Request, SettingsPatch, Status};
+use reidm_core::{AddOptions, Checksum, CookieMode, CookiePolicy, Delete, Item, Manager, Outcome, Request, SettingsPatch, Status};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 struct Dir(PathBuf);
@@ -46,7 +46,7 @@ async fn ended(m: &Manager, id: u64) -> Item {
     }
 }
 
-const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None };
+const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None, expect_size: None, within_ms: None };
 
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_an_unfinished_download_leaves_another_file_at_its_path() {
@@ -263,4 +263,95 @@ async fn a_new_address_elsewhere_is_not_sent_the_old_ones_cookies() {
     srv.asked.lock().unwrap().clear();
     m.refresh_address(id, Request { url: srv.url("/f.bin"), cookie: Some("session=2".into()), ..Default::default() }).await.unwrap();
     assert!(srv.asked.lock().unwrap().iter().all(|a| a.header("cookie").is_none()));
+}
+
+/// One file at any address, with an `ETag`, which the test can change or put behind a sign-in.
+struct Shelf(Arc<Mutex<(Vec<u8>, String, bool)>>);
+
+impl Shelf {
+    fn open(data: Vec<u8>, etag: &str) -> (Shelf, http_server::Http) {
+        let now = Arc::new(Mutex::new((data, etag.to_string(), true)));
+        let seen = now.clone();
+        let srv = http(move |a, _, s| {
+            let (data, etag, open) = seen.lock().unwrap().clone();
+            if !open {
+                return reply(s, "403 Forbidden", "", b"sign in");
+            }
+            let etag = format!("ETag: \"{etag}\"\r\n");
+            match a.range() {
+                Some((from, to)) => {
+                    let to = to.unwrap_or(usize::MAX).min(data.len() - 1);
+                    reply(s, "206 Partial Content", &format!("{etag}Content-Range: bytes {from}-{to}/{}\r\n", data.len()), &data[from..=to]);
+                }
+                None => reply(s, "200 OK", &etag, &data),
+            }
+        });
+        (Shelf(now), srv)
+    }
+
+    fn put(&self, data: Vec<u8>, etag: &str) {
+        *self.0.lock().unwrap() = (data, etag.to_string(), true);
+    }
+
+    fn sign_in_needed(&self, needed: bool) {
+        self.0.lock().unwrap().2 = !needed;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_version_at_a_known_address_is_not_already_downloaded() {
+    let (old, new) = (body(5000, 1), body(5000, 2));
+    let (shelf, srv) = Shelf::open(old.clone(), "v1");
+    let (m, _d, dl) = manager("version");
+    let ask = || Request { url: srv.url("/export.csv"), dir: Some(dl.clone()), cookie: Some("s=1".into()), ..Default::default() };
+    let first = m.add_checked(ask(), AddOptions::default()).await.unwrap();
+    assert_eq!(first.outcome, Outcome::New);
+    let first = ended(&m, first.id).await;
+    // Unchanged: it is here already.
+    assert_eq!(m.add_checked(ask(), AddOptions::default()).await.unwrap().outcome, Outcome::AlreadyComplete);
+    // Changed, though of the same length: another download, and the old file stays.
+    shelf.put(new.clone(), "v2");
+    let second = m.add_checked(ask(), AddOptions::default()).await.unwrap();
+    assert_eq!(second.outcome, Outcome::New, "the browser would throw the new version away");
+    let second = ended(&m, second.id).await;
+    assert_eq!(second.status, Status::Done);
+    assert!(std::fs::read(&second.path).unwrap() == new && std::fs::read(&first.path).unwrap() == old);
+    // And that one is the one that is here from now on.
+    let again = m.add_checked(ask(), AddOptions::default()).await.unwrap();
+    assert_eq!((again.id, again.outcome), (second.id, Outcome::AlreadyComplete));
+    // One whose file is gone is fetched again in its own row, as ever.
+    std::fs::remove_file(&second.path).unwrap();
+    let again = m.add_checked(ask(), AddOptions::default()).await.unwrap();
+    assert_eq!((again.id, again.outcome), (second.id, Outcome::Existing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_failed_is_only_taken_again_when_it_can_be_fetched() {
+    let data = body(5000, 1);
+    let (shelf, srv) = Shelf::open(data.clone(), "v1");
+    shelf.sign_in_needed(true);
+    let (m, _d, dl) = manager("failing");
+    m.update_settings(SettingsPatch { retries: Some(1), ..Default::default() }).unwrap();
+    let ask = || Request { url: srv.url("/f.bin"), dir: Some(dl.clone()), ..Default::default() };
+    let id = m.add(ask()).unwrap();
+    assert!(matches!(ended(&m, id).await.status, Status::Failed(_)));
+    let e = m.add_checked(ask(), AddOptions::default()).await.expect_err("the browser, which may be able to fetch it, keeps it");
+    assert!(format!("{e:#}").contains("403"), "{e:#}");
+    assert!(matches!(m.get(id).unwrap().status, Status::Failed(_)));
+    shelf.sign_in_needed(false);
+    let r = m.add_checked(ask(), AddOptions::default()).await.unwrap();
+    assert_eq!((r.id, r.outcome), (id, Outcome::Existing));
+    assert_eq!(ended(&m, id).await.status, Status::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_another_size_than_the_browsers_is_refused() {
+    let (_shelf, srv) = Shelf::open(body(5000, 1), "v1");
+    let (m, _d, dl) = manager("size");
+    let ask = || Request { url: srv.url("/report.pdf"), dir: Some(dl.clone()), ..Default::default() };
+    let e = m.add_checked(ask(), AddOptions { expect_size: Some(812_345), ..Default::default() }).await.expect_err("an error page, most likely");
+    assert!(e.to_string().contains("5000") && e.to_string().contains("812345"), "{e:#}");
+    assert!(m.list().is_empty());
+    let r = m.add_checked(ask(), AddOptions { expect_size: Some(5000), ..Default::default() }).await.unwrap();
+    assert_eq!(ended(&m, r.id).await.status, Status::Done);
 }

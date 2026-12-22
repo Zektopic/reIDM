@@ -131,6 +131,16 @@ pub struct AddOptions {
     /// Into this named queue (implies `later`); `None` or 1 is *Download Later*.
     #[serde(default)]
     pub queue: Option<u32>,
+    /// For [`Manager::add_checked`]: how many bytes the file has, as whoever holds the download
+    /// now knows it. An address that answers with another number is refused: it is a different
+    /// file, or a page saying that the link was used already.
+    #[serde(default)]
+    pub expect_size: Option<u64>,
+    /// For [`Manager::add_checked`]: refuse when the check takes longer than this, in milliseconds.
+    /// Only the check: once it is over, the download is taken, and refusing it then would leave
+    /// two copies being fetched.
+    #[serde(default)]
+    pub within_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1027,6 +1037,36 @@ struct Probe {
     content_type: Option<String>,
 }
 
+impl Probe {
+    /// Whether what the address serves now is the file `it` holds, or began with: `None` when
+    /// nothing says so either way.
+    fn same_as(&self, it: &Item) -> Option<bool> {
+        let both = |a: &Option<String>, b: &Option<String>| a.as_ref().zip(b.as_ref()).map(|(a, b)| a == b);
+        let size = self.size.zip(it.size).map(|(a, b)| a == b);
+        if size == Some(false) {
+            return size;
+        }
+        both(&self.etag, &it.etag).or(both(&self.last_modified, &it.last_modified)).or(size)
+    }
+}
+
+/// What a check found out about an address that may be in the list already.
+#[derive(Clone, Copy)]
+enum Listed {
+    /// Nothing: go by the address.
+    Unknown,
+    /// It is this download.
+    Is(u64),
+    /// Every download with this address is of another file.
+    Not,
+}
+
+/// What [`Manager::check`] leaves to be added.
+enum Checked {
+    Torrent(Vec<u8>),
+    File(Option<Probe>, Listed),
+}
+
 /// A request checked and ready to go into the list; see [`Manager::prepare`].
 struct Prepared {
     req: Request,
@@ -1036,6 +1076,7 @@ struct Prepared {
     /// The file name it will most likely have.
     hint: String,
     probe: Option<Probe>,
+    listed: Listed,
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
@@ -1422,7 +1463,7 @@ impl Manager {
 
     /// [`Manager::add_detailed`], with control over whether the download starts now.
     pub fn add_with(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
-        self.add_inner(req, opts, None)
+        self.add_inner(req, opts, None, Listed::Unknown)
     }
 
     /// Add a download only once the address has been shown to work with the cookies, referer and
@@ -1436,9 +1477,9 @@ impl Manager {
     /// Add a download whose check is already done, off the async runtime: choosing its name and
     /// deleting a re-download's old files read the download folder, which on a slow or synced
     /// one can take a while.
-    async fn add_off_runtime(&self, req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    async fn add_off_runtime(&self, req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe, listed)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
     }
 
     async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
@@ -1456,37 +1497,61 @@ impl Manager {
 
     async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
+        let check = self.check(&req, opts);
+        let checked = match opts.within_ms.map(Duration::from_millis) {
+            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))??,
+            None => check.await?,
+        };
+        match checked {
+            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, opts.later).await,
+            Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
+        }
+    }
+
+    /// Whether `req` can be fetched, and what the list has of it already: all that asks a server
+    /// anything when adding a checked download.
+    async fn check(&self, req: &Request, opts: AddOptions) -> Result<Checked> {
         // A torrent is checked by the torrent engine when it starts, not with a ranged GET —
         // except a .torrent file on the web, which is fetched here with the browser's cookies
         // (a private tracker wants them) and added from what arrives.
         let named_torrent = req.filename.as_deref().is_some_and(|f| f.to_ascii_lowercase().ends_with(".torrent"));
         if req.torrent.is_none() && req.media.is_none() && req.url.starts_with("http") && (named_torrent || torrent::is_torrent_url(&req.url)) {
-            let bytes = self.fetch_torrent_file(&req).await?;
-            return self.add_torrent_off_runtime(bytes, opts.later).await;
+            return Ok(Checked::Torrent(self.fetch_torrent_file(req).await?));
         }
         if req.torrent.is_some() || torrent::is_torrent_url(&req.url) {
-            return self.add_off_runtime(req, opts, None).await;
+            return Ok(Checked::File(None, Listed::Unknown));
         }
+        let as_expected = |size: Option<u64>| match (opts.expect_size, size) {
+            (Some(want), Some(got)) if want != got => Err(anyhow!("the link answers with {got} bytes, not the file of {want} bytes the browser is getting")),
+            _ => Ok(()),
+        };
         // An FTP address: signing in and asking its size is the check.
         if ftp::is_ftp(&req.url) && req.media.is_none() {
-            match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+            let size = match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
                 Ok(r) => r?,
                 Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
             };
-            return self.add_off_runtime(req, opts, None).await;
+            as_expected(size)?;
+            return Ok(Checked::File(None, Listed::Unknown));
         }
         let u = url::Url::parse(&req.url).context("invalid URL")?;
         if !matches!(u.scheme(), "http" | "https") {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         let key = url_key(&u);
-        let known = self.0.db.lock().unwrap().with_key(&key).any(|i| same_media(i, req.media.as_ref()));
         // A video page is not a file to check: yt-dlp resolves it when the download runs.
-        if known || req.media.is_some() {
-            // Already in the list: re-adding resumes it, which needs no new check.
-            return self.add_off_runtime(req, opts, None).await;
+        if req.media.is_some() {
+            return Ok(Checked::File(None, Listed::Unknown));
         }
-        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(&req))).await {
+        // The downloads that have this address already, the latest first.
+        let mut known: Vec<Item> = self.0.db.lock().unwrap().with_key(&key).filter(|i| same_media(i, None)).cloned().collect();
+        known.sort_unstable_by_key(|i| std::cmp::Reverse(i.id));
+        // One that is being fetched right now shows that it can be, and needs no check.
+        let fetching = known.iter().find(|i| self.0.live.lock().unwrap().get(&i.id).is_some_and(|l| !l.cancel.load(Ordering::SeqCst)));
+        if let Some(it) = fetching.filter(|i| as_expected(i.size).is_ok()) {
+            return Ok(Checked::File(None, Listed::Is(it.id)));
+        }
+        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(req))).await {
             Ok(r) => r?,
             Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
         };
@@ -1499,7 +1564,21 @@ impl Manager {
                 bail!("the link answers with a web page, not a file");
             }
         }
-        self.add_off_runtime(req, opts, Some(p)).await
+        as_expected(p.size)?;
+        // Of the downloads with this address, the one that is this file. The browser gives up its
+        // copy for it, so a finished one must be known to be the same: the address of a daily
+        // export or a nightly build stays while the file changes. One that has to be fetched
+        // anyway only must not be known to be another.
+        let mut listed = if known.is_empty() { Listed::Unknown } else { Listed::Not };
+        for it in &known {
+            let here = it.status == Status::Done && tokio::fs::try_exists(&it.path).await.unwrap_or(false);
+            let same = p.same_as(it);
+            if same == Some(true) || !here && (same.is_none() || it.status == Status::Done) {
+                listed = Listed::Is(it.id);
+                break;
+            }
+        }
+        Ok(Checked::File(Some(p), listed))
     }
 
     /// Check a request and work out where it goes, before the list is locked.
@@ -1556,7 +1635,7 @@ impl Manager {
         });
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, candidates })
+        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
@@ -1565,8 +1644,13 @@ impl Manager {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, hint, probe, candidates } = p;
-        let existing = db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id);
+        let Prepared { mut req, key, dir, hint, probe, listed, candidates } = p;
+        let existing = match listed {
+            Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
+            // Unless it was removed since.
+            Listed::Is(id) => db.items.get(&id).map(|i| i.id),
+            Listed::Not => None,
+        };
         if let Some(id) = existing {
             let running = live.get(&id);
             let it = db.items.get_mut(&id).expect("indexed items are listed");
@@ -1668,9 +1752,9 @@ impl Manager {
         AddOutcome { id, outcome: Outcome::New }
     }
 
-    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
-        let p = self.prepare(req, probe)?;
+        let p = Prepared { listed, ..self.prepare(req, probe)? };
         std::fs::create_dir_all(&p.dir).with_context(|| format!("cannot use {} as the download folder", p.dir.display()))?;
         let mut fx = Effects::default();
         let out = {
@@ -3834,6 +3918,31 @@ mod tests {
         assert!(matches!(m.get(ids[0]).unwrap().status, Status::Failed(_)), "{:?}", m.get(ids[0]).unwrap().status);
         m.resume(ids[0]).unwrap();
         wait_for("the first one, tried again", || m.get(ids[0]).unwrap().status == Status::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_found_good_in_time_is_taken_however_long_adding_it_takes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let srv = http_server::http(move |_, _, s| {
+            // The list is busy from now on, for longer than the caller waits for the check.
+            let _ = tx.lock().unwrap().send(());
+            std::thread::sleep(Duration::from_millis(100));
+            http_server::reply(s, "200 OK", "", b"a file");
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+        let me = m.clone();
+        std::thread::spawn(move || {
+            rx.recv().unwrap();
+            let _busy = me.0.db.lock().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let opts = AddOptions { later: true, within_ms: Some(600), ..Default::default() };
+        let r = m.add_checked(Request { url: srv.url("/f.bin"), ..Default::default() }, opts).await;
+        assert_eq!((r.is_ok(), m.list().len()), (true, 1), "refused and taken: the browser would fetch it too: {r:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
