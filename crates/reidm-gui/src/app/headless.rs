@@ -190,7 +190,8 @@ fn what_the_search_hides_is_no_longer_selected() {
 #[test]
 fn every_window_opens_in_both_themes_and_escape_closes_it() {
     type Open = fn(&mut App);
-    let windows: &[(&str, Open, fn(&App) -> bool)] = &[
+    type IsOpen = fn(&App) -> bool;
+    let windows: &[(&str, Open, IsOpen)] = &[
         ("Add URL", |a| a.open_add(), |a| a.add.open),
         ("batch", |a| a.batch.open = true, |a| a.batch.open),
         ("Options", |a| a.open_options(), |a| a.options.open),
