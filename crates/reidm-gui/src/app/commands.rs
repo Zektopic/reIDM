@@ -550,6 +550,47 @@ impl App {
         self.action(id, if reveal { "folder" } else { "open" });
     }
 
+    /// Copy: the finished files of the selection, to paste into a folder, a chat or a mail; with
+    /// none finished, the addresses.
+    pub(super) fn copy_selected(&mut self, ctx: &egui::Context) {
+        let items = self.selected_items();
+        let mut files: Vec<std::path::PathBuf> = items.iter().filter(|i| i.status == Status::Done).map(|i| i.on_disk().to_path_buf()).collect();
+        if files.is_empty() {
+            let urls: Vec<&str> = items.iter().map(|i| i.request.url.as_str()).collect();
+            let (n, text) = (urls.len(), urls.join("\n"));
+            if n > 0 {
+                self.copy_text(ctx, text);
+                self.toast(if n == 1 { "Address copied".to_string() } else { format!("{n} addresses copied") });
+            }
+            return;
+        }
+        // Looking for the files can wait on a network drive: not on the window's thread.
+        self.cmd.run(move |_| {
+            let wanted = files.len();
+            files.retain(|f| f.exists());
+            reply(move |app: &mut App| app.copy_files(files, wanted))
+        });
+    }
+
+    fn copy_files(&mut self, files: Vec<std::path::PathBuf>, wanted: usize) {
+        let gone = match wanted - files.len() {
+            0 => String::new(),
+            1 if wanted == 1 => return self.toast("That file is no longer where it was saved"),
+            n if n == wanted => return self.toast("Those files are no longer where they were saved"),
+            n => format!("; {n} are no longer where they were saved"),
+        };
+        // Kept while the window is open: on X11 the program that copied serves every paste.
+        if self.copied_files.is_none() {
+            self.copied_files = arboard::Clipboard::new().ok();
+        }
+        let r = self.copied_files.as_mut().ok_or("no clipboard".to_string()).and_then(|c| c.set().file_list(&files).map_err(|e| e.to_string()));
+        self.toast(match (r, files.len()) {
+            (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
+            (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
+            (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+        });
+    }
+
     pub(super) fn open_props(&mut self, id: u64) {
         let limit = self.item(id).and_then(|i| i.speed_limit);
         self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, conn: None });

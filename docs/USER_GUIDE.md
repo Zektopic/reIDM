@@ -60,7 +60,10 @@ Select with a click anywhere on a row, Ctrl+click and Shift+click, or the checkb
 finished download, or shows the progress of an unfinished one. **Right-click** for: Open, Open
 containing folder, Pause/Resume, **Restart from the beginning**, **Refresh download address…**,
 add to or remove from the scheduled queue, move up or down the [queue](#the-queue-and-the-scheduler),
-Copy address, **Properties…**, Remove, and Remove and delete the file. Deleted files go to the
+**Copy file** (or Ctrl+C), Copy address, **Properties…**, Remove, and Remove and delete the file. A copied file can
+be pasted into a folder, a chat or a mail, as if it had been copied in the file manager; with
+several selected, all the finished ones are copied. Ctrl+C on downloads that haven't finished copies their
+addresses. Deleted files go to the
 **Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
 drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.

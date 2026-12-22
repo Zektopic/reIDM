@@ -281,6 +281,14 @@ impl Item {
         &self.folder
     }
 
+    /// What there is of it on the disk: the file, or the folder of a torrent with several.
+    pub fn on_disk(&self) -> &std::path::Path {
+        match &self.torrent {
+            Some(TorrentRow { folder: Some(f), files, .. }) if *files > 1 => f,
+            _ => &self.path,
+        }
+    }
+
     /// The status column's words and its tooltip: what a download is doing, said plainly where
     /// the status alone would mislead (paused for space isn't paused by the user; a checksum
     /// mismatch isn't a network error).
@@ -807,6 +815,13 @@ mod tests {
         assert_eq!(row(serde_json::json!({})).time_taken(), None, "an older service doesn't count the time");
         assert_eq!(row(serde_json::json!({ "active_secs": 5, "status": { "state": "Running" } })).time_taken(), None, "only once finished");
         assert_eq!((duration_human(45), duration_human(3_900), duration_human(183_600)), ("45 s".into(), "1 h 05 min".into(), "2 d 3 h".into()));
+    }
+
+    #[test]
+    fn a_torrent_of_several_files_is_its_folder() {
+        let row = |files: usize| -> Item { serde_json::from_value(serde_json::json!({ "id": 1, "url": "magnet:?x", "path": "/dl/show/1.mkv", "status": { "state": "Done" }, "torrent": { "folder": "/dl/show", "files": files } })).unwrap() };
+        assert_eq!(row(2).on_disk(), std::path::Path::new("/dl/show"));
+        assert_eq!(row(1).on_disk(), std::path::Path::new("/dl/show/1.mkv"), "one file: its folder may hold others");
     }
 
     #[test]

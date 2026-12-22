@@ -21,6 +21,8 @@ struct Window {
     /// What the last frame drew, and what it asked of the window.
     texts: Vec<(String, egui::Rect)>,
     commands: Vec<egui::ViewportCommand>,
+    /// The text last put on the clipboard.
+    copied: Option<String>,
 }
 
 fn four() -> Vec<Item> {
@@ -29,13 +31,17 @@ fn four() -> Vec<Item> {
 
 impl Window {
     fn new(items: Vec<Item>) -> Window {
+        Self::sized(items, Vec2::new(1280.0, 800.0))
+    }
+
+    fn sized(items: Vec<Item>, size: Vec2) -> Window {
         let ctx = egui::Context::default();
         let (list, rx) = std::sync::mpsc::channel();
         let mut prefs = Prefs::default();
         (prefs.welcomed, prefs.close_explained, prefs.clipboard) = (true, true, false);
         let mut app = App::with(&ctx, prefs, Poller::of(rx));
         app.checked_on_start = true; // or it asks GitHub for a new version
-        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size: Vec2::new(1280.0, 800.0), texts: Vec::new(), commands: Vec::new() };
+        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size, texts: Vec::new(), commands: Vec::new(), copied: None };
         w.show(items);
         w
     }
@@ -68,6 +74,9 @@ impl Window {
         });
         out.textures_delta.clear(); // there is no screen to put them on
         self.commands = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+        if let Some(t) = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }) {
+            self.copied = Some(t);
+        }
         self.texts.clear();
         fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match s {
@@ -83,6 +92,16 @@ impl Window {
     fn settle(&mut self) {
         for _ in 0..4 {
             self.frame(Vec::new());
+        }
+    }
+
+    /// Frames until the command thread's answer has put `text` on screen.
+    fn wait_for(&mut self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.shows(text) {
+            assert!(Instant::now() < end, "{text:?} never came: {:?}", self.texts);
+            std::thread::sleep(Duration::from_millis(20));
+            self.settle();
         }
     }
 
@@ -317,6 +336,12 @@ fn columns_that_do_not_fit_are_reached_sideways() {
     w.app.prefs.columns = Col::ALL.to_vec();
     w.settle();
     assert!(w.at("Average speed").x > 720.0);
+    // The usual ones fit a window of the usual size.
+    let mut big = row(1, "a.zip", "Paused", 234_500_000);
+    big.size = Some(567_800_000);
+    let small = Window::sized(vec![big], Vec2::new(1080.0, 640.0));
+    let address = small.texts.iter().find(|(t, r)| t == "Address" && r.top() > 80.0).unwrap().1;
+    assert!(address.left() + 110.0 <= 1080.0, "{address:?}");
     let over = w.at("a.zip");
     for _ in 0..40 {
         w.frame(vec![Event::PointerMoved(over), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-100.0, 0.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
@@ -334,4 +359,26 @@ fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
     assert!(w.shows("4 total"), "one is no selection to add up");
     w.press(w.at("b.zip"), PointerButton::Primary, Modifiers::COMMAND);
     assert!(w.shows("2 selected  ·  2.0 KB  ·  600 B left") && !w.shows("4 total"), "{:?}", w.texts);
+}
+
+#[test]
+fn copy_takes_finished_files_and_else_the_addresses() {
+    let mut w = Window::new(four());
+    w.frame(vec![Event::Copy]);
+    assert_eq!(w.copied, None, "nothing selected");
+    w.click(w.at("b.zip"));
+    w.press(w.at("d.mp4"), PointerButton::Primary, Modifiers::COMMAND);
+    w.frame(vec![Event::Copy]);
+    assert_eq!(w.copied.take().as_deref(), Some("https://example.com/b.zip\nhttps://example.com/d.mp4"), "neither has finished");
+    // A finished one among them: files are meant. This one is no longer there.
+    w.press(w.at("a.zip"), PointerButton::Primary, Modifiers::COMMAND);
+    w.frame(vec![Event::Copy]);
+    w.wait_for("That file is no longer where it was saved");
+    assert_eq!(w.copied, None);
+    w.right_click(w.at("a.zip"));
+    assert!(w.shows("Copy file") && !w.shows("Copy files"));
+    w.key(Key::Escape);
+    w.press(w.at("c.iso"), PointerButton::Primary, Modifiers::COMMAND);
+    w.right_click(w.at("a.zip"));
+    assert!(w.shows("Copy files"), "two finished ones");
 }

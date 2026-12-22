@@ -446,6 +446,7 @@ impl App {
                         Vec::new()
                     };
                     let named = self.named_queues();
+                    let several = self.selected.iter().filter(|id| self.item(**id).is_some_and(|i| i.status == Status::Done)).nth(1).is_some();
                     match self.item(id).cloned() {
                         Some(it) => {
                             let area = egui::Area::new(egui::Id::unique("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -512,6 +513,9 @@ impl App {
                                             ctx_cmd = Some(cmd);
                                         }
                                     };
+                                    if it.status == Status::Done {
+                                        pick(ui, if several { tr("Copy files") } else { tr("Copy file") }, CtxCmd::CopyFiles);
+                                    }
                                     pick(ui, tr("Copy address"), CtxCmd::CopyUrl(it.request.url.clone()));
                                     pick(ui, tr("Properties…"), CtxCmd::Props);
                                     ui.separator();
@@ -552,6 +556,7 @@ impl App {
                             self.open_props(id);
                         }
                     }
+                    Some(CtxCmd::CopyFiles) => self.copy_selected(ctx),
                     Some(CtxCmd::CopyUrl(u)) => {
                         self.copy_text(ctx, u);
                         self.toast("Address copied");
@@ -589,6 +594,8 @@ pub(super) enum CtxCmd {
     /// Into a queue, by number and name.
     ToQueue(u32, String),
     Props,
+    /// The selection's finished files, onto the clipboard.
+    CopyFiles,
     CopyUrl(String),
     Remove,
     RemoveFile,
@@ -611,11 +618,11 @@ fn col_specs(cols: &[Col], titles: &[f32], room: f32) -> Vec<Column> {
         .map(|(c, title)| {
             let (initial, least, clip) = match c {
                 Col::Name => (300.0, 160.0, true),
-                Col::Size => (96.0, 72.0, false),
+                Col::Size => (124.0, 72.0, false),
                 Col::Status => (118.0, 84.0, false),
-                Col::TimeLeft => (82.0, 64.0, false),
-                Col::Rate => (100.0, 80.0, false),
-                Col::LastTry => (88.0, 70.0, false),
+                Col::TimeLeft => (72.0, 64.0, false),
+                Col::Rate => (92.0, 80.0, false),
+                Col::LastTry => (74.0, 70.0, false),
                 Col::Address => (260.0, 110.0, true),
                 Col::Folder => (200.0, 110.0, true),
                 Col::Added | Col::Finished => (112.0, 80.0, false),

@@ -160,6 +160,9 @@ pub struct App {
     /// The file or folder picker open, if any.
     picker: Picker<PickFor>,
 
+    /// Files copied from the list, for as long as they may be pasted.
+    copied_files: Option<arboard::Clipboard>,
+
     // watching the clipboard
     clip_watcher: Option<intake::ClipboardWatcher>,
     clip_on: bool,
@@ -291,6 +294,7 @@ impl App {
             countdown_cancelled: None,
             countdown_seen: None,
             picker: Picker::default(),
+            copied_files: None,
             clip_watcher: None,
             clip_on: false,
             clip_priming: false,
@@ -476,10 +480,14 @@ impl App {
         if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
             return;
         }
-        let (keys, paste) = ctx.input(|i| {
+        let (keys, copy, paste) = ctx.input(|i| {
             let keys: Vec<(Key, egui::Modifiers)> = i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect();
-            (keys, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+            (keys, i.events.contains(&egui::Event::Copy), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
         });
+        // Text marked in a dialog is what a copy means there; egui does that one itself.
+        if copy && !ctx.with_plugin(|marked: &mut egui::text_selection::LabelSelectionState| marked.has_selection()).unwrap_or(false) {
+            self.copy_selected(ctx);
+        }
         for (key, m) in keys {
             let plain = !m.command && !m.alt;
             let nav = match key {
