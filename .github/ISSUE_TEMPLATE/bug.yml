@@ -1,0 +1,96 @@
+name: Something doesn't work
+description: A download fails or stays in the browser, the window misbehaves, a setting has no effect.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Before you paste anything, take out cookies, passwords and addresses you
+        don't want to share. **Never attach** `downloads.json`, `settings.json` or `api-token`.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Copy error messages word for word.
+      placeholder: |
+        1. I added …
+        2. I pressed …
+        I expected …, but …
+    validations:
+      required: true
+  - type: input
+    id: address
+    attributes:
+      label: An address it happens with
+      description: One that anybody can download from, if there is one.
+      placeholder: https://example.com/file.zip
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - An ordinary file
+        - A video or a playlist
+        - A torrent or a magnet link
+        - A file over FTP
+        - A gallery, a feed, a debrid link or an AI model
+        - It isn't about a download
+        - The browser and reIDM don't work together
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: reIDM's version
+      description: Help › About reIDM, or `reidm --version`.
+      placeholder: 0.30.1
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Linux, installed from the .deb
+        - Linux, built from source
+        - Docker
+    validations:
+      required: true
+  - type: input
+    id: system-version
+    attributes:
+      label: Its version
+      placeholder: Ubuntu 24.04 with GNOME, macOS 15.2, Windows 11 24H2
+  - type: input
+    id: browser
+    attributes:
+      label: Browser, its version, and the extension's
+      description: If it began in the browser. Say so if the browser is a Snap or Flatpak package.
+      placeholder: Chrome 153, extension 1.10.0
+  - type: input
+    id: reason
+    attributes:
+      label: What the extension says about it
+      description: If a download stayed in the browser, click reIDM's icon there. *Just now* gives the reason.
+      placeholder: "browser kept it: a form submission (POST) cannot be repeated by reIDM"
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: |
+        The last lines of `reidm.log`, from around the time it happened. The file is in reIDM's data folder:
+        `%APPDATA%\Zektopic\reIDM\data` on Windows, `~/Library/Application Support/com.Zektopic.reIDM` on
+        macOS, `~/.local/share/reidm` on Linux. It can hold addresses; take out the ones you want private.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I took out cookies, passwords and private addresses.
+          required: true
+        - label: I looked in [Troubleshooting](https://github.com/Zektopic/reIDM/blob/main/docs/TROUBLESHOOTING.md).
