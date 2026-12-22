@@ -2712,7 +2712,8 @@ impl Manager {
                 h.insert(k, hv);
             }
         };
-        put(header::REFERER, &req.referer);
+        // Never the part after `#`: a browser doesn't send it, and some sites keep keys there.
+        put(header::REFERER, &req.referer.as_deref().and_then(|r| r.split('#').next()).map(str::to_string));
         put(header::COOKIE, &req.cookie);
         put(header::USER_AGENT, &req.user_agent);
         put(header::AUTHORIZATION, &req.authorization);
@@ -3988,6 +3989,13 @@ mod tests {
         let saved: Settings = serde_json::from_slice(&std::fs::read(dir.join("data/settings.json")).unwrap()).expect("whole");
         assert_eq!(saved.speed_limit, m.settings().speed_limit, "the last change is the one saved");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_referer_ends_before_the_fragment() {
+        let sent = |r: &str| Manager::headers(&Request { referer: Some(r.into()), ..Default::default() }).get(header::REFERER).map(|v| v.to_str().unwrap().to_string());
+        assert_eq!(sent("https://site.example/p?x=1#access_token=secret").as_deref(), Some("https://site.example/p?x=1"));
+        assert_eq!(sent("https://site.example/").as_deref(), Some("https://site.example/"));
     }
 
     #[test]
