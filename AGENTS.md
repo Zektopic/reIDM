@@ -13,7 +13,7 @@ they are** — add an entry there for every change that involves a decision.
 | `crates/reidm-core` | the engine: segmented HTTP downloads (`lib.rs`), videos through yt-dlp (`media.rs`), torrents through librqbit (`torrent.rs`), categories (`category.rs`), the limiter, scheduler, lists, site grabber, update check |
 | `crates/reidm` | the `reidm` binary: CLI, daemon, HTTP API (`web.rs`), native-host registration (`install.rs`) |
 | `crates/reidm-host` | the native-messaging host the browser starts; `compat/` answers Prism's, Mister Download Manager's and Awesome Downloader's extensions in their apps' place |
-| `crates/reidm-gui` | the desktop window (`app.rs`), its API client (`api.rs`), playlist and torrent windows |
+| `crates/reidm-gui` | the desktop window (`src/app/`), its API client (`api.rs`), playlist and torrent windows |
 | `extension/` | reIDM's own MV3 extension |
 | `docs/` | user and developer documentation — keep it true when behaviour changes |
 | `packaging/`, `.github/workflows/` | installers and CI. Linux CI and the `.deb` build run on the self-hosted runner `manupa-hnx`; Windows and macOS on GitHub's |
@@ -22,18 +22,18 @@ they are** — add an entry there for every change that involves a decision.
 ## Before you call something done
 
 ```sh
-cargo test --workspace --locked                                   # ~105 tests, all offline
+cargo test --workspace --locked                                   # all offline
 cargo clippy --workspace --all-targets --locked -- -D warnings    # also with --target x86_64-pc-windows-gnu
-xvfb-run -a node tools/capture-test.mjs                           # the real-browser suite (50 checks)
+xvfb-run -a node tools/capture-test.mjs                           # the real-browser suite
 REIDM_PROMPT=1 xvfb-run -a node tools/capture-test.mjs            # with "Ask where to save" on
 REIDM_ONLY_GRABBER=1 xvfb-run -a node tools/capture-test.mjs      # the resource grabber
-xvfb-run -a node tools/other-extensions-test.mjs --prism <dir> --mister <dir> --awesome <dir>  # 29 checks
-xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <dir>]       # aria2 RPC and Click'n'Load, 21 checks
-node tools/mcp-test.mjs [--sdk <dir>]                             # reidm mcp, 14 checks
-xvfb-run -a node tools/remote-test.mjs                            # remote control's page, 8 checks
+xvfb-run -a node tools/other-extensions-test.mjs --prism <dir> --mister <dir> --awesome <dir>
+xvfb-run -a node tools/aria2-cnl-test.mjs [--ariang <dir>]       # aria2 RPC and Click'n'Load
+node tools/mcp-test.mjs [--sdk <dir>]                             # reidm mcp
+xvfb-run -a node tools/remote-test.mjs                            # remote control's page
 ```
 
-The last one loads the other download managers' real extensions (see docs/BUILDING.md for where
+`other-extensions-test.mjs` loads the other download managers' real extensions (see docs/BUILDING.md for where
 to get each). Don't build Prism's extension: use the `prism-chromium.zip` its release publishes,
 since its build runs that project's npm scripts. Mister Download Manager is GPL-3.0: talk to its
 extension, never copy its code into reIDM (MIT); see `docs/reviews/2026-12/other-download-managers.md`.
@@ -73,12 +73,13 @@ node tools/api-test.mjs
 ```
 
 CI installs the **newest stable** Rust, which may be newer than yours, and a new deprecation then
-fails `-D warnings` there first. Before pushing, lint with CI's version as well (it is printed in
-the *Install Rust* step), in its own target folder so your normal build isn't redone:
+fails `-D warnings` there first. Before pushing, lint with CI's version as well (its
+`dtolnay/rust-toolchain` step prints it), in its own target folder so your normal build isn't redone:
 
 ```sh
-rustup toolchain install 1.99.1 -c clippy -t x86_64-pc-windows-gnu
-CARGO_TARGET_DIR=target/ci cargo +1.99.1 clippy --workspace --all-targets --locked -- -D warnings
+V="<version from the CI log>"
+rustup toolchain install "$V" -c clippy -t x86_64-pc-windows-gnu
+CARGO_TARGET_DIR=target/ci cargo "+$V" clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 The browser suite needs a Chromium (`npx playwright install chromium`; it finds the newest) and
@@ -120,7 +121,7 @@ YouTube and the Debian swarm are done by hand and recorded in the devlog.
   buttons go through `tr("…")` (or `trf` with `{placeholders}`); a new or changed one needs its
   translation in every `crates/reidm-gui/i18n/*.json` — `cargo test -p reidm-gui i18n` lists what
   is missing or stale.
-- Commits end with the `Co-Authored-By` trailer the repository uses; stage paths explicitly
+- Commits carry no AI attribution or `Co-Authored-By` trailer; stage paths explicitly
   (an untracked `archive-IQ0Adc/` in some checkouts is not ours).
 
 ## Traps already met (see the devlog for each)
