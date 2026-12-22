@@ -29,7 +29,8 @@ cargo build --release
 To try it from the build tree: start `target/release/reidm-gui` (it starts the service), then
 load `extension/` in the browser as described in
 [BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md). The service registers the native-messaging
-helper from wherever `reidm-host` is, so the extension can start the build you're running.
+helper from wherever `reidm-host` is, so the extension can start the build you're running. (The
+window's *Browser integration* shows no folder for a release build that isn't installed.)
 
 ## Tests
 
@@ -38,13 +39,21 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-CI runs both on Linux, Windows and macOS for every push and pull request.
+CI runs both on Linux, Windows and macOS for every pull request and every push to `main`.
 
 | Suite | Where | What |
 |---|---|---|
 | unit tests | `src/` of each crate | segment claiming and splitting, the limiter, schedules, batch patterns, URL keys, file names, host manifests, rate parsing |
 | `resume` | `crates/reidm-core/tests/resume.rs` | against a local HTTP server: resuming with and without range support, after the part file is lost, zero-byte files, duplicate names and addresses, removal and purge, the concurrency limit, batch adds, the site grabber |
 | `engine` | `crates/reidm-core/tests/engine.rs` | a slow connection's range taken over, servers that refuse extra connections, the global and per-download limits, a file that changes on the server (with and without an `ETag`), refreshing an address, the scheduled queue, checked adds and web pages posing as files |
+| `media`, `torrent`, `ftp`, `feeds`, `gallery`, `debrid`, `hf` | the same folder | each feature against a stand-in on this computer: a yt-dlp or gallery-dl made of a few lines, a seeder, an FTP server, web answers |
+| `listfile`, `compat`, `scale` | the same folder | exporting and importing the whole list; a list saved by an earlier reIDM, carried on; adding thousands of links at once |
+
+Four more need Node and nothing else, or a built service: `tools/check-scripts.mjs` (does every script
+parse?) and `tools/check-docs.mjs` (do the guides' links lead somewhere, and do they name every command
+and API route?), which CI runs too; `tools/api-test.mjs` (the API and the command line, live) and
+`tools/stress-test.mjs` (a large download, long lists, a silent server). `tools/profile-test.mjs`
+measures reIDM on imitated slow machines (Linux).
 
 ### The real-browser tests
 
@@ -88,8 +97,7 @@ whose path is stable. It checks, among other things, that:
 | `REIDM_SHOT_CMD`, `REIDM_SHOT_DIR` | a command that takes a screenshot, run at key moments, and where to keep them |
 | `KEEP=1` | keep the temporary folder (profile, logs, downloads) for inspection |
 
-It exits non-zero if any check fails. The service it starts uses the usual ports, so stop any
-running reIDM first.
+It exits non-zero if any check fails.
 
 `tools/browser-extension-test.py` is an earlier Playwright smoke test of reIDM's extension.
 
@@ -141,7 +149,7 @@ The image: `docker build -f packaging/docker/Dockerfile --build-arg CARGO_BUILD_
 
 ### AI agents (MCP)
 
-`tools/mcp-test.mjs` runs `reidm mcp` as an agent does (14 checks): the handshake and the ten
+`tools/mcp-test.mjs` runs `reidm mcp` as an agent does (14 checks): the handshake and the twelve
 tools, the service started by the first call, files added and waited for (byte for byte), lists,
 pause and resume of a slow download, the speed limit, the status, remove keeping the file, and
 nothing but protocol on stdout. `--sdk <dir>` also connects with the official MCP client from a
@@ -208,11 +216,12 @@ It uses only the Python standard library.
 ## Releases
 
 Pushing a tag `v<version>` runs `.github/workflows/release.yml`: it tests and builds on all three
-systems, makes the four artifacts above, and publishes a GitHub release with them. Before
-tagging:
+systems, makes the files listed in [PACKAGING.md](PACKAGING.md#what-a-release-contains), and publishes
+a GitHub release with them. Before tagging:
 
 1. set the version in the workspace `Cargo.toml` and run `cargo update --workspace` so
    `Cargo.lock` follows;
 2. bump `version` in `extension/manifest.json` if the extension changed;
-3. add the release to `CHANGELOG.md`.
+3. add the release to `CHANGELOG.md`, and a `<release>` to
+   `packaging/linux/in.zektopic.reidm.metainfo.xml`.
 

@@ -37,7 +37,7 @@ the browser picks up the new extension the next time it starts — no reloading 
 
 **Without the installer** (a source build, or just the zip from the Releases page): unzip
 `reidm-extension-<version>.zip` anywhere and load that folder instead; or load `extension/` from a
-checkout of this repository.
+checkout of this repository. reIDM doesn't update a copy loaded from elsewhere.
 
 **Firefox 115 and later** uses a Firefox build of the same extension:
 `reidm-extension-firefox-<version>.zip` from the Releases page, or build it from a checkout with
@@ -253,11 +253,9 @@ taken like any download, and reIDM adds the torrent in it rather than saving the
 
 ### Limits
 
-Limits that come from the platforms, not from the extension:
-
-- Elsewhere, an HLS quality goes to reIDM's yt-dlp, which fetches the pieces and joins them into
-  one video. A DASH representation is downloaded as the file it is — often picture without
-  sound.
+- On sites other than YouTube, a quality of an HLS stream goes to reIDM's yt-dlp, which fetches the
+  pieces and joins them into one video. A DASH quality is downloaded as the file it is: often picture
+  without sound.
 - DRM-protected streams (Widevine, PlayReady, FairPlay) can't be captured by any tool.
 
 ## The resource grabber
@@ -296,6 +294,7 @@ most people need are at the top; the rest are under **Advanced**.
 | Never take downloads from these sites | — | One host per line; subdomains are included. |
 | Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's. |
 | Ask before each download | on | The *Download file info* dialog — name, folder, size; Start download, Download later, Cancel — for downloads the extension takes, clicked file links, the right-click menu, the popup and a video's qualities. Off: they start at once, except programs a page starts by itself, and links offered to [refresh a waiting download](#refreshing-an-expired-address). |
+| Take magnet links | on | A click on a magnet link becomes a torrent in reIDM. Off: it opens in whatever program your system has for them. |
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
 | Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |
 | reIDM port | 61002 | Only change it if you run reIDM on another port. |

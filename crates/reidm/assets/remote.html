@@ -40,7 +40,7 @@ const hum=n=>{if(n==null)return"?";const u=["B","KiB","MiB","GiB","TiB"];let i=0
 const dur=s=>!isFinite(s)||s<0?"–":s<60?Math.round(s)+"s":s<3600?Math.floor(s/60)+"m":Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m";
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(m,p,b){const r=await fetch("/api/downloads"+p,{method:m,headers:H,body:b?JSON.stringify(b):undefined});if(r.status===401){location.reload();throw new Error("signed out")}if(!r.ok)throw new Error(await r.text()||r.status);return r.status===204?null:r.json()}
-const act=(id,w)=>{if(w==="remove"&&!confirm("Take it off the list? The file stays."))return;api("POST","/"+id+"/"+w).then(tick).catch(e=>alert(e.message))};
+const act=(id,w)=>{if(w==="remove"&&!confirm("Take it off the list? A finished file stays; what an unfinished one has so far is deleted."))return;api("POST","/"+id+"/"+w).then(tick).catch(e=>alert(e.message))};
 window.act=act;
 function render(){
   const st=i=>i.status.state;

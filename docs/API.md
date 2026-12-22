@@ -1,22 +1,30 @@
 # HTTP API
 
-The reIDM service exposes everything the window can do as a small JSON API on
+The reIDM service offers its downloads, queues and settings as a small JSON API on
 `http://127.0.0.1:61002`. The desktop window, the web view and the `reidm` command all use it;
 so can your scripts.
 
-- [Authentication](#authentication)
+- [Authentication](#authentication) · [Errors](#errors)
 - [Downloads](#downloads) · [Adding](#adding) · [Controlling](#controlling) ·
-  [Refreshing an address](#refreshing-an-address) · [Per-download speed limit](#per-download-speed-limit)
-- [Queue](#queue) · [Settings](#settings) · [Status](#status) · [Export](#export) · [Site grabber](#site-grabber)
-- [Browser-extension endpoints](#browser-extension-endpoints)
-- [Errors](#errors)
+  [Queue order](#queue-order) · [Checksums](#checksums) · [Not enough space](#not-enough-space) ·
+  [Refreshing an address](#refreshing-an-address) · [Connections](#per-download-connections) ·
+  [Speed limit](#per-download-speed-limit)
+- [Queues](#queue) · [Settings](#settings) · [Status](#status) ·
+  [When everything is done](#when-everything-is-done) · [Export and import](#export) ·
+  [Statistics](#statistics) · [Servers' connection limits](#servers-connection-limits)
+- [Videos](#videos) · [Video look-ups](#video-look-ups) · [Torrents](#torrents) ·
+  [Site grabber](#site-grabber) · [Image galleries](#image-galleries) · [RSS feeds](#rss-feeds) ·
+  [Debrid accounts](#debrid-accounts) · [AI models](#ai-models)
+- [Browser-extension endpoints](#browser-extension-endpoints) ·
+  [Links to pick from](#links-to-pick-from) · [aria2 RPC](#aria2-rpc) ·
+  [Click'n'Load](#clicknload) · [The window](#the-window)
 
 The service listens on the loopback interface only. Nothing here is reachable from another
 machine, and nothing here is versioned yet: the API follows reIDM's releases.
 
 ## Authentication
 
-Every `/api/` request needs the header
+Every `/api/` request (but [one](#the-web-views-way-in)) needs the header
 
 ```text
 X-Reidm-Token: <token>
@@ -52,14 +60,14 @@ Invoke-RestMethod -Headers $h http://127.0.0.1:61002/api/downloads
 
 Request bodies are JSON (`Content-Type: application/json`). Fields not listed are ignored;
 optional fields may be left out. Bodies are limited in size: 14.3 MiB where a `.torrent` file
-(up to 10 MiB, base64) can ride along (`POST /api/downloads`, `/api/torrent/inspect`), 8 MB for lists (`/api/downloads/batch`,
-`/api/downloads/bulk`, `/ext/add-batch`) and 64 KB everywhere else; a bigger one is refused with
-`413` and a sentence saying so. A batch or bulk request names at most 10,000 downloads.
+(up to 10 MiB, base64) can ride along (`POST /api/downloads`, `/api/torrent/inspect`), 64 MiB for a
+whole list (`/api/import`), 8 MiB for lists of links (`/api/downloads/batch`, `/api/downloads/bulk`,
+`/api/offers`, `/ext/add-batch`) and 64 KiB everywhere else; a bigger one is refused with `413` and a
+sentence saying so. A batch or bulk request names at most 10,000 downloads.
 
 For a second, throw-away service beside the real one (a test, a measurement), set
-`REIDM_UI_PORT` (and `REIDM_LOCAL_PORT` for the extension socket) together with
-`REIDM_DATA_DIR`, for both `reidm daemon` and the clients. The browser extension always uses the
-standard ports.
+`REIDM_UI_PORT` and `REIDM_DATA_DIR`, for both `reidm daemon` and the clients. The browser extension
+has the port in its own Options.
 
 ### The web view's way in
 
@@ -127,6 +135,13 @@ Every download, in the order they were added. Cookies are never included.
 | `checksum_ok` | `true`/`false` once the finished file has been checked against `request.checksum`; left out when there was none |
 | `waiting_for_space` | stopped because a drive is too full; it carries on by itself when there is room (see [Not enough space](#not-enough-space)). Left out when not |
 | `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space |
+| `queue` | with `scheduled`: the number of its [named queue](#get-apiqueues); left out for *Download Later* |
+| `max_connections` | its own number of [connections](#per-download-connections), when one was chosen |
+| `active_secs` | the seconds it has spent downloading, over every run |
+| `torrent` | a torrent's name, files, peers and what it has shared: see [Torrents](#torrents) |
+| `extracted` | how a finished archive's extraction went: see [Controlling](#controlling) |
+
+`request` also has `media`, `torrent` and `checksum`, when the download was added with them.
 
 The transfer rate isn't a field: take two readings of `downloaded` a few seconds apart.
 
@@ -195,7 +210,8 @@ files. `404` if there is no such download.
 
 Only `url` is required. `filename` overrides the server's name; `dir` the download folder;
 `later: true` puts it in the scheduled queue without starting it, and `"queue": 2` in
-[queue 2](#get-apiqueues) (`400` when there is no such queue).
+[queue 2](#get-apiqueues) (`400` when there is no such queue). A `.torrent` file sent whole takes
+`later` only: `queue` and `dir` are ignored for it.
 
 `"checksum": { "algo": "sha256", "value": "9f86d0…" }` (`md5`, `sha1`, `sha256` or `sha512`; hex,
 any case) is checked once the file is in place. A file that differs is **kept** and the download
@@ -259,7 +275,7 @@ address.
 | `POST /api/downloads/{id}/open` | open the file, on the machine running reIDM |
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
 | `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13) |
-| `DELETE /api/downloads/{id}` | remove it from the list |
+| `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
 | `DELETE /api/downloads/{id}?purge=true&for_good=true` | remove it and delete its file outright |
 
@@ -459,6 +475,7 @@ finished download or a queue that isn't there; `204` when done.
 }
 ```
 
+Shortened: the answer has every field of the table below, and `seven_zip` and `remote_password_set`.
 `folders.dirs` is each category's folder in effect; `custom` the ones the user chose; `types` the
 extensions that make each category. `profiles` are the numbers each `performance` preset sets.
 The proxy's password is never sent back: `password_set` says whether there is one.
@@ -543,7 +560,7 @@ What the service is able to do right now.
 
 ```json
 {
-  "version": "0.4.0",
+  "version": "0.30.1",
   "platform": "windows",
   "ui_port": 61002,
   "extension": { "seconds_ago": 12, "version": "1.1.0", "browser": "Chrome 153" },
@@ -566,6 +583,7 @@ What the service is able to do right now.
 | `warnings` | problems to tell the user about — the list was damaged and restored from its backup, saving is failing, or a when-done action failed. The window shows them as a banner |
 | `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and the temporary folder's, for the status bar |
 | `when_done` | as [`GET /api/when-done`](#get-apiwhen-done) |
+| `hold` | why downloads are waiting (a metered connection, a used-up data quota), or `null` (from 0.21) |
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
 | `show` | goes up by one each time something asks for the window ([`POST /api/window/show`](#post-apiwindowshow)); a window that sees it go up comes forward (from 0.9) |
 | `offers` | how many lists of links wait in *Links from the browser* ([Links to pick from](#links-to-pick-from)) (from 0.9) |
@@ -750,7 +768,7 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.6.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" } }
 ```
 
@@ -963,7 +981,7 @@ the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host
 |---|---|
 | `addUri` | the first http(s) or magnet address of the list; options `dir`, `out` (a name, never a path), `referer`, `user-agent`, `header` (`Cookie`, `User-Agent`, `Referer`), `pause`, `max-download-limit`, `checksum` (`sha-256=…`) |
 | `addTorrent` | the file, base64; `select-file`, `pause` |
-| `remove`, `forceRemove` | off the list; the file stays |
+| `remove`, `forceRemove` | off the list; a finished file stays, partial data is deleted |
 | `pause`, `forcePause`, `pauseAll`, `forcePauseAll`, `unpause`, `unpauseAll` | |
 | `tellStatus`, `tellActive`, `tellWaiting`, `tellStopped`, `getFiles`, `getUris` | with `keys`; a negative offset counts from the end. Speeds are worked out from progress between calls |
 | `getPeers`, `getServers` | empty lists |
@@ -1002,3 +1020,5 @@ caller's to do (`reidm-host` starts `reidm-gui`). The window says it is one by s
 | `413` | the body is bigger than this endpoint accepts (see [Authentication](#authentication)) |
 | `415` | a JSON body without `Content-Type: application/json` |
 | `422` | valid JSON of the wrong shape, such as a missing `url` |
+| `500` | new settings are in effect but couldn't be saved |
+| `502` | another service or site refused, or didn't answer (debrid, galleries, feeds), with its reason |

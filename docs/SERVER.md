@@ -33,7 +33,7 @@ downloads. Add it to the phone's home screen to keep it at hand.
   five wrong passwords from one address in a minute, that address waits.
 - A signed-in device gets a cookie that other sites can't use (`SameSite=Strict`, and every change
   needs a header another site can't send).
-- From a phone you can add, pause, resume and remove downloads (their files are kept). You can't
+- From a phone you can add, pause, resume and remove downloads (finished files are kept). You can't
   open or delete files on the computer, change reIDM's settings or stop it.
 - Setting a new password signs every device out.
 
