@@ -230,7 +230,7 @@ async function runBackground(extension, { item, partial = false, refuse = null, 
 }
 
 async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension')) {
-  const file = () => ({ id: 7, url: 'https://files.example/report.zip', referrer: 'https://site.example/', filename: '/home/u/Downloads/report.zip', state: 'in_progress', paused: false, mime: 'application/zip', totalBytes: 5000, incognito: false, cookieStoreId: 'firefox-container-2' });
+  const file = () => ({ id: 7, url: 'https://files.example/report.zip', referrer: 'https://site.example/page?id=7#key=SECRET', filename: '/home/u/Downloads/report.zip', state: 'in_progress', paused: false, mime: 'application/zip', totalBytes: 5000, incognito: false, cookieStoreId: 'firefox-container-2' });
   const out = [];
   const wrong = [];
   const check = (what, ok, did) => (ok ? out.push(what) : wrong.push(`${what}: ${JSON.stringify(did)}`));
@@ -253,6 +253,7 @@ async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath
   check('taken: Firefox’s copy is removed', did.recent.outcome === 'new' && !did.item && !did.downloads.length && !did.resumed, did);
   check('taken: reIDM is told what Firefox knows of the file', did.added.length === 1 && did.added[0].refuse_html === true && did.added[0].expect_size === 5000, did);
   check('taken: reIDM gives up on its check before the extension gives up on reIDM', did.added.length === 1 && did.added[0].within_ms === 24000, did);
+  check('taken: Firefox names the whole page, and another site gets only its site', did.added.length === 1 && did.added[0].referer === 'https://site.example/', did);
   check('taken: with the cookies of the container it was started in', did.added.length === 1 && did.added[0].cookie === 'account=firefox-container-2', did);
 
   did = await runBackground(extension, { item: { ...file(), state: 'complete' }, until: () => false });

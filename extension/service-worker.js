@@ -541,7 +541,8 @@ async function giveBack(item) {
   const again = { url: item.url };
   if (FIREFOX) {
     Object.assign(again, { incognito: !!item.incognito, cookieStoreId: item.cookieStoreId || undefined });
-    if (item.referrer) again.headers = [{ name: 'Referer', value: item.referrer }];
+    const referer = refererFor(item.referrer, item.url);
+    if (referer) again.headers = [{ name: 'Referer', value: referer }];
   } else if (item.incognito) return false; // Chrome would fetch it with the normal profile
   // Once more without the name, should the browser object to that.
   for (const filename of new Set([baseName(item.filename) || undefined, undefined])) {
@@ -614,7 +615,8 @@ async function takeOver(item, suggest) {
     const details = {
       url,
       filename: baseName(item.filename) || nameFromUrl(url),
-      referer: item.referrer || undefined,
+      // Chrome gives what it sent itself; Firefox the page's whole address, whatever it sent.
+      referer: (FIREFOX ? refererFor(item.referrer, url) : item.referrer) || undefined,
       cookie: await cookieHeader(url, store, item.referrer),
       user_agent: navigator.userAgent,
       verify: true,
