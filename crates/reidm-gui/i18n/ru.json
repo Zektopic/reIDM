@@ -125,6 +125,8 @@
  "{n} downloading": "Загружается: {n}",
  "{n} failed": "Ошибок: {n}",
  "{n} in queue": "В очереди: {n}",
+ "{n} selected": "Выбрано: {n}",
  "{n} total": "Всего: {n}",
- "{size} free": "Свободно: {size}"
+ "{size} free": "Свободно: {size}",
+ "{size} left": "Осталось {size}"
 }

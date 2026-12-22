@@ -125,6 +125,8 @@
  "{n} downloading": "{n} baixando",
  "{n} failed": "{n} com erro",
  "{n} in queue": "{n} na fila",
+ "{n} selected": "{n} selecionados",
  "{n} total": "{n} no total",
- "{size} free": "{size} livres"
+ "{size} free": "{size} livres",
+ "{size} left": "Faltam {size}"
 }

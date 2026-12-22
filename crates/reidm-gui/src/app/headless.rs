@@ -324,3 +324,14 @@ fn columns_that_do_not_fit_are_reached_sideways() {
     w.settle();
     assert!(w.at("Average speed").x < 720.0, "{:?}", w.at("Average speed"));
 }
+
+#[test]
+fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
+    // 1000 bytes each: b has 400 of them, d none.
+    let mut w = Window::new(four());
+    assert!(w.shows("4 total") && w.shows("1.6 KB left"), "{:?}", w.texts);
+    w.click(w.at("a.zip"));
+    assert!(w.shows("4 total"), "one is no selection to add up");
+    w.press(w.at("b.zip"), PointerButton::Primary, Modifiers::COMMAND);
+    assert!(w.shows("2 selected  ·  2.0 KB  ·  600 B left") && !w.shows("4 total"), "{:?}", w.texts);
+}

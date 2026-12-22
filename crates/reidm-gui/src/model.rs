@@ -243,6 +243,14 @@ impl Item {
         Some(self.size.unwrap_or(self.downloaded) as f64 / self.taken_secs()? as f64)
     }
 
+    /// Bytes still to download: none once finished, and `None` while the size isn't known.
+    pub fn left(&self) -> Option<u64> {
+        if self.status == Status::Done {
+            return Some(0);
+        }
+        self.size.map(|s| s.saturating_sub(self.downloaded))
+    }
+
     /// Uploaded divided by size: how much of its own size a torrent has shared.
     pub fn ratio(&self) -> Option<f64> {
         let t = self.torrent.as_ref()?;

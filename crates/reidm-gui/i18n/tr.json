@@ -125,6 +125,8 @@
  "{n} downloading": "{n} indiriliyor",
  "{n} failed": "{n} başarısız",
  "{n} in queue": "{n} kuyrukta",
+ "{n} selected": "{n} seçili",
  "{n} total": "{n} toplam",
- "{size} free": "{size} boş"
+ "{size} free": "{size} boş",
+ "{size} left": "{size} kaldı"
 }

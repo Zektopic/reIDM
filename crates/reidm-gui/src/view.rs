@@ -53,6 +53,10 @@ pub struct Counts {
     /// One per entry of `CATEGORIES` (All first).
     pub categories: [usize; 8],
     pub unfinished: usize,
+    /// Bytes the unfinished ones still have to download, where the size is known…
+    pub left: u64,
+    /// …and how many there are whose size isn't.
+    pub left_unknown: usize,
     /// Waiting for a free slot (`Queued`).
     pub waiting: usize,
     pub paused: usize,
@@ -107,6 +111,10 @@ impl ViewModel {
             }
             if it.status != Status::Done {
                 counts.unfinished += 1;
+                match it.left() {
+                    Some(n) => counts.left += n,
+                    None => counts.left_unknown += 1,
+                }
                 match (it.scheduled, it.queue) {
                     (true, None) => counts.queued += 1,
                     (true, Some(q)) => *counts.named.entry(q).or_default() += 1,
@@ -283,6 +291,18 @@ pub(crate) mod tests {
         assert_eq!(c.of(View::Finished), 1);
         vm.update(&s, View::Queue, "", SortKey::Name, false);
         assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![4]);
+    }
+
+    #[test]
+    fn what_is_left_leaves_out_the_finished_and_counts_the_unknown() {
+        let (mut unknown, mut more) = (row(4, "u.bin", "Running", 700), row(5, "grew.bin", "Paused", 1200));
+        unknown.size = None;
+        more.size = Some(1000);
+        let s = snap(vec![row(1, "a.bin", "Done", 1000), row(2, "b.bin", "Paused", 400), row(3, "c.bin", "Failed", 0), unknown, more], 1);
+        let mut vm = ViewModel::default();
+        // Of the whole list, whatever the search shows.
+        vm.update(&s, View::Finished, "a.bin", SortKey::Name, false);
+        assert_eq!((vm.counts.left, vm.counts.left_unknown), (600 + 1000, 1));
     }
 
     #[test]

@@ -125,6 +125,8 @@
  "{n} downloading": "{n} se stahuje",
  "{n} failed": "{n} selhalo",
  "{n} in queue": "{n} ve frontě",
+ "{n} selected": "Vybráno: {n}",
  "{n} total": "{n} celkem",
- "{size} free": "{size} volných"
+ "{size} free": "{size} volných",
+ "{size} left": "Zbývá {size}"
 }

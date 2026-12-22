@@ -125,6 +125,8 @@
  "{n} downloading": "{n} 个正在下载",
  "{n} failed": "{n} 个失败",
  "{n} in queue": "{n} 个排队中",
+ "{n} selected": "已选 {n} 项",
  "{n} total": "共 {n} 个",
- "{size} free": "剩余 {size}"
+ "{size} free": "剩余 {size}",
+ "{size} left": "剩余 {size}"
 }

@@ -125,6 +125,8 @@
  "{n} downloading": "{n} in download",
  "{n} failed": "{n} non riusciti",
  "{n} in queue": "{n} in coda",
+ "{n} selected": "{n} selezionati",
  "{n} total": "{n} in tutto",
- "{size} free": "{size} liberi"
+ "{size} free": "{size} liberi",
+ "{size} left": "{size} rimanenti"
 }

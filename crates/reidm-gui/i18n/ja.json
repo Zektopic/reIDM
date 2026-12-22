@@ -125,6 +125,8 @@
  "{n} downloading": "ダウンロード中 {n}",
  "{n} failed": "失敗 {n}",
  "{n} in queue": "キュー待ち {n}",
+ "{n} selected": "{n} 件を選択",
  "{n} total": "合計 {n}",
- "{size} free": "空き {size}"
+ "{size} free": "空き {size}",
+ "{size} left": "残り {size}"
 }

@@ -125,6 +125,8 @@
  "{n} downloading": "{n} đang tải",
  "{n} failed": "{n} lỗi",
  "{n} in queue": "{n} trong hàng đợi",
+ "{n} selected": "Đã chọn {n}",
  "{n} total": "{n} tổng cộng",
- "{size} free": "Còn trống {size}"
+ "{size} free": "Còn trống {size}",
+ "{size} left": "Còn {size}"
 }

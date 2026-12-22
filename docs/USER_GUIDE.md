@@ -71,7 +71,8 @@ you can't see is removed along.
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
 
-**The status bar** counts downloads by state and shows whether the browser extension is connected
+**The status bar** counts downloads by state and says how much the unfinished ones still have to
+download; with several selected, how many and how big those are instead. It shows whether the browser extension is connected
 (*Browser: Chrome 153*; click it to set the extension up), the speed limit (click to change it),
 the total transfer rate, and the free space on the download folder's disk (hover for the
 temporary folder's too; it turns orange under 1 GB).

@@ -125,6 +125,8 @@
  "{n} downloading": "{n} mengunduh",
  "{n} failed": "{n} gagal",
  "{n} in queue": "{n} dalam antrean",
+ "{n} selected": "{n} dipilih",
  "{n} total": "{n} total",
- "{size} free": "{size} bebas"
+ "{size} free": "{size} bebas",
+ "{size} left": "Sisa {size}"
 }

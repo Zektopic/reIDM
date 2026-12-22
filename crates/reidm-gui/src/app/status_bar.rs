@@ -24,7 +24,21 @@ impl App {
                     if queued > 0 {
                         parts.push(crate::i18n::trf("{n} in queue", &[("n", &queued.to_string())]));
                     }
-                    ui.label(RichText::new(parts.join("  ·  ")).color(p.text_dim).size(12.0));
+                    let (mut left, mut unknown) = (c.left, c.left_unknown);
+                    // Several selected: how much they are, in place of the counts.
+                    if self.selected.len() > 1 {
+                        let picked = self.selected.iter().filter_map(|id| self.item(*id));
+                        let size: u64 = picked.clone().filter_map(|i| i.size).sum();
+                        (left, unknown) = picked.fold((0, 0), |(n, u), i| i.left().map_or((n, u + 1), |l| (n + l, u)));
+                        parts = vec![crate::i18n::trf("{n} selected", &[("n", &self.selected.len().to_string())]), size_human(size)];
+                    }
+                    if left > 0 {
+                        parts.push(crate::i18n::trf("{size} left", &[("size", &size_human(left))]));
+                    }
+                    let counts = ui.label(RichText::new(parts.join("  ·  ")).color(p.text_dim).size(12.0));
+                    if unknown > 0 {
+                        counts.on_hover_text(format!("and {unknown} whose size isn't known yet"));
+                    }
 
                     // Browser capture: the one thing users most need to know is working.
                     ui.separator();
