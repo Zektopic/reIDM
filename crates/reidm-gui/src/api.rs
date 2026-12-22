@@ -12,7 +12,7 @@
 
 use crate::model::{ExtensionSeen, Item, Settings, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -294,6 +294,8 @@ pub fn ensure_daemon() -> Result<(), String> {
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        // Straight to this computer: a proxy set for the whole system would be handed the token.
+        .proxy(None)
         // Error statuses come back as responses, so the daemon's explanation can be shown.
         .http_status_as_error(false)
         .build()
@@ -720,6 +722,8 @@ pub struct Poller {
     pub pace: Pace,
     /// Ask now rather than at the next tick (after a command, so its effect shows at once).
     pub poke: Sender<()>,
+    /// Set, then poke: start the service again before asking.
+    pub restart: Arc<AtomicBool>,
     pub client: Client,
 }
 
@@ -729,16 +733,24 @@ impl Poller {
         let (poke, poked) = std::sync::mpsc::channel::<()>();
         let pace = Pace(Arc::new(AtomicU64::new(Pace::IDLE.as_millis() as u64)));
         let client = Client::new(Duration::from_secs(10));
-        let (c, p) = (client.with_timeout(Duration::from_secs(30)), pace.clone());
+        let restart = Arc::new(AtomicBool::new(false));
+        let (c, p, again) = (client.with_timeout(Duration::from_secs(30)), pace.clone(), restart.clone());
         std::thread::Builder::new()
             .name("reidm-poller".into())
-            .spawn(move || poll_loop(c, tx, p, poked, ctx))
+            .spawn(move || poll_loop(c, tx, p, poked, again, ctx))
             .expect("cannot start the poller thread");
-        Poller { rx, pace, poke, client }
+        Poller { rx, pace, poke, restart, client }
+    }
+
+    /// For tests: shows the snapshots sent to it, and its client reaches nobody.
+    #[cfg(test)]
+    pub fn of(rx: Receiver<Snapshot>) -> Poller {
+        let client = Client { agent: agent(Duration::from_secs(1)), base: "http://127.0.0.1:9".into(), token: Default::default(), token_file: Arc::new("/nonexistent/api-token".into()) };
+        Poller { rx, pace: Pace(Arc::new(AtomicU64::new(1000))), poke: std::sync::mpsc::channel().0, restart: Default::default(), client }
     }
 }
 
-fn poll_loop(client: Client, tx: Sender<Snapshot>, pace: Pace, poked: Receiver<()>, ctx: Option<egui::Context>) {
+fn poll_loop(client: Client, tx: Sender<Snapshot>, pace: Pace, poked: Receiver<()>, restart: Arc<AtomicBool>, ctx: Option<egui::Context>) {
     let repaint = || {
         if let Some(c) = &ctx {
             c.request_repaint();
@@ -759,20 +771,23 @@ fn poll_loop(client: Client, tx: Sender<Snapshot>, pace: Pace, poked: Receiver<(
     }
     let mut list = ListState::default();
     let mut rates = Rates::default();
-    let mut last_service = Instant::now() - Duration::from_secs(60);
+    let mut last_service: Option<Instant> = None;
     loop {
         let mut changed = false;
         let mut list_changed = false;
+        if restart.swap(false, Ordering::SeqCst) {
+            start_problem = ensure_daemon().err();
+        }
         // Settings and integration status change rarely: every few seconds, or after a command.
         let poked_now = poked.try_iter().count() > 0;
-        if poked_now || last_service.elapsed() >= Duration::from_secs(3) {
+        if poked_now || last_service.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
             if let Some(s) = client.service() {
                 if *snap.service != s {
                     snap.service = Arc::new(s);
                     changed = true;
                 }
             }
-            last_service = Instant::now();
+            last_service = Some(Instant::now());
         }
 
         let since = list.cursor.clone();
@@ -854,6 +869,13 @@ fn poll_loop(client: Client, tx: Sender<Snapshot>, pace: Pace, poked: Receiver<(
         }
         let _ = poked.recv_timeout(pace.get());
     }
+}
+
+/// Bring the window that is open already to the front; it watches for this. The service may have
+/// stopped under it, so that is started first.
+pub fn show_open_window() -> Result<(), String> {
+    ensure_daemon()?;
+    Client::new(Duration::from_secs(10)).post("/api/window/show", serde_json::json!({})).map(|_| ())
 }
 
 fn set_problem(snap: &mut Snapshot, why: String) -> bool {

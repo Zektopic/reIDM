@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/Zektopic/reIDM/security/advisories/new
+    about: Please don't open a public issue for it.
+  - name: Troubleshooting
+    url: https://github.com/Zektopic/reIDM/blob/main/docs/TROUBLESHOOTING.md
+    about: The browser doesn't connect, a download fails, a video needs ffmpeg.
+  - name: Common questions
+    url: https://github.com/Zektopic/reIDM/blob/main/docs/FAQ.md
+    about: Installing, updating, removing, where files go.

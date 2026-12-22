@@ -7,9 +7,10 @@ impl App {
     /// speed limit. The window shows this as the download progress dialog.
     pub(super) fn props_window(&mut self, ctx: &egui::Context, p: &Palette) {
         if let Some(st) = &mut self.props {
-            if let Some(Ok(r)) = st.verifying.as_ref().map(|rx| rx.try_recv()) {
+            // Under the algorithm it was asked for, not the one chosen since.
+            if let Some((algo, Ok(r))) = st.verifying.as_ref().map(|(a, rx)| (*a, rx.try_recv())) {
                 st.verifying = None;
-                st.verified = Some((st.algo, r));
+                st.verified = Some((algo, r));
             }
         }
         let Some(st) = &self.props else { return };
@@ -35,7 +36,7 @@ impl App {
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
         egui::Window::new(it.file_name())
-            .id(egui::Id::new("props"))
+            .id(egui::Id::unique("props"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -242,7 +243,7 @@ impl App {
                     });
                     let mut changed = false;
                     // Only the files in view are laid out: a torrent can hold tens of thousands.
-                    egui::ScrollArea::vertical().max_height(160.0).show_rows(ui, 18.0, t.files.len(), |ui, range| {
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(160.0)).show_rows(ui, 18.0, t.files.len(), |ui, range| {
                         egui::Grid::new("torrent-files").num_columns(3).spacing(Vec2::new(10.0, 3.0)).min_row_height(15.0).show(ui, |ui| {
                             for (f, on) in t.files[range.clone()].iter().zip(shown[range].iter_mut()) {
                                 changed |= ui.checkbox(on, RichText::new(&f.path).size(12.0).color(if *on { p.text } else { p.text_dim })).changed();
@@ -308,7 +309,7 @@ impl App {
             st.expected = expected;
             if verify {
                 st.verified = None;
-                st.verifying = Some(self.client.verify_async(id, algo.wire()));
+                st.verifying = Some((algo, self.client.verify_async(id, algo.wire())));
             }
         }
         if copy {

@@ -114,7 +114,7 @@ fn tools() -> Value {
         {
             "name": "remove_downloads",
             "title": "Remove downloads",
-            "description": "Take downloads off reIDM's list. Their files are kept, finished or not.",
+            "description": "Take downloads off reIDM's list. Finished files are kept. What an unfinished download has so far is deleted: to keep that, pause it instead.",
             "inputSchema": { "type": "object", "properties": { "ids": ids }, "required": ["ids"] }
         },
         {
@@ -476,10 +476,10 @@ impl<A: Api> Server<A> {
                     return Err("ids must name at least one download".into());
                 }
                 for id in &ids {
-                    // Without `purge`: the file stays where it is.
+                    // Without `purge`: a finished file stays where it is.
                     self.api.delete(&format!("/api/downloads/{id}")).await.map_err(e)?;
                 }
-                Ok((format!("Took {} download(s) off the list; their files are kept.", ids.len()), json!({ "ids": ids })))
+                Ok((format!("Took {} download(s) off the list; finished files are kept.", ids.len()), json!({ "ids": ids })))
             }
             "set_speed_limit" => {
                 let l = args["limit"].as_str().ok_or("limit is a rate such as \"2M\", or \"off\"")?.trim();

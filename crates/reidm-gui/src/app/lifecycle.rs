@@ -20,7 +20,13 @@ impl App {
         }
         // Here rather than in `ui`: the tray's tooltip needs the counts while the window is
         // hidden. It costs a comparison when nothing changed.
-        self.vm.update(&self.snap, self.view, &self.search, self.sort, self.desc);
+        if self.vm.update(&self.snap, self.view, &self.search, self.sort, self.desc) && !self.selected.is_empty() {
+            // What the category or the search no longer shows is no longer selected: Remove would
+            // take downloads along that nobody sees.
+            let shown: HashSet<u64> = self.vm.ids(&self.snap).collect();
+            self.selected.retain(|id| shown.contains(id));
+        }
+        self.show_title(ctx);
         self.poll_update();
         self.poll_grab();
         self.poll_refresh();
@@ -106,6 +112,16 @@ impl App {
         }
     }
 
+    /// What is downloading, in the window's title: on the taskbar and in Alt+Tab.
+    fn show_title(&mut self, ctx: &egui::Context) {
+        let running: Vec<&Item> = self.snap.items.iter().filter(|i| i.status == Status::Running).map(|i| i.as_ref()).collect();
+        let title = window_title(&running);
+        if title != self.title {
+            self.title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
     /// Hide the window in the notification area.
     fn hide_window(&mut self, ctx: &egui::Context) {
         self.hidden = true;
@@ -125,7 +141,7 @@ impl App {
     fn handle_close(&mut self, ctx: &egui::Context) {
         let (close, minimized) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized.unwrap_or(false)));
         if close && !self.quitting {
-            if self.tray.is_some() && self.prefs.close_to_tray {
+            if self.tray.is_some() && self.prefs.close_to_tray && !self.stays_put {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if self.prefs.tray_notified {
                     self.hide_window(ctx);
@@ -137,14 +153,18 @@ impl App {
                 self.confirm = Some(Confirm::Close { tray: false });
             }
         }
-        if minimized && !self.hidden && self.tray.is_some() && self.prefs.minimize_to_tray {
+        // On being minimised, not while it is: the frame that brings the window back still finds
+        // it minimised, and hid it again.
+        let now_minimized = minimized && !self.was_minimized;
+        self.was_minimized = minimized;
+        if now_minimized && !self.hidden && self.tray.is_some() && self.prefs.minimize_to_tray && !self.stays_put {
             self.hide_window(ctx);
         }
     }
 
     /// *Quit*: everything, the service too. Asks first when that stops downloads.
     pub(super) fn ask_quit(&mut self, ctx: &egui::Context) {
-        let running = self.snap.items.iter().filter(|i| i.status.is_active()).count();
+        let running = self.vm.counts.running;
         if running == 0 {
             return self.quit_completely(ctx);
         }
@@ -181,7 +201,7 @@ impl App {
         }
         self.noted_rev = self.snap.rev;
         let snap = self.snap.clone();
-        let mut events = self.watch.update(snap.items.iter().map(|a| a.as_ref()));
+        let mut events = self.watch.update(snap.items.iter().map(|a| a.as_ref()), now_secs());
         // A sound: one for the batch, a failure's when any failed.
         if events.iter().any(|e| matches!(e, notify::Event::Failed(_))) {
             crate::sound::play(&self.prefs.sound_failed, true);
@@ -252,5 +272,36 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => i += 1,
             }
         }
+    }
+}
+
+/// `37% ubuntu.iso - reIDM`, `3 downloading, 41% - reIDM`, or the name alone.
+fn window_title(running: &[&Item]) -> String {
+    // Of those whose size is known; whole percents, so the title changes a hundred times at most.
+    let (done, size) = running.iter().filter_map(|i| i.size.map(|s| (i.downloaded.min(s), s))).fold((0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
+    let part = (size > 0).then(|| format!("{}%", (done as f64 * 100.0 / size as f64) as u64));
+    match (running, part) {
+        ([], _) => "reIDM".into(),
+        ([one], Some(p)) => format!("{p} {} - reIDM", one.file_name()),
+        ([one], None) => format!("{} - reIDM", one.file_name()),
+        (many, Some(p)) => format!("{} downloading, {p} - reIDM", many.len()),
+        (many, None) => format!("{} downloading - reIDM", many.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::tests::row;
+
+    #[test]
+    fn the_title_says_how_far_the_downloads_are() {
+        let (a, mut b) = (row(1, "ubuntu.iso", "Running", 379), row(2, "b.zip", "Running", 999));
+        assert_eq!(window_title(&[]), "reIDM");
+        assert_eq!(window_title(&[&a]), "37% ubuntu.iso - reIDM");
+        assert_eq!(window_title(&[&a, &b]), "2 downloading, 68% - reIDM", "never rounded up to a 100% that isn't true");
+        b.size = None;
+        assert_eq!(window_title(&[&b]), "b.zip - reIDM", "a size nobody knows");
+        assert_eq!(window_title(&[&a, &b]), "2 downloading, 37% - reIDM");
     }
 }

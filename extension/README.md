@@ -122,8 +122,8 @@ after any change to the capture path.
 - **Addresses built and used inside a Web Worker, WebSocket or WebAssembly player** are outside
   the page hook's reach; `chrome.webRequest` still sees the resulting requests, so most media is
   found anyway.
-- **Firefox and Safari** aren't supported: the hold-and-hand-over relies on Chromium's
-  `onDeterminingFilename`.
+- **Safari** isn't supported. In **Firefox** a download can't be held before it starts, only paused
+  once it has: Firefox lacks Chromium's `onDeterminingFilename` (see [Firefox](#firefox)).
 
 ## Permissions
 

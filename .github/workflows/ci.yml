@@ -15,6 +15,14 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  # The JavaScript has no compiler to catch a typo: does each file, and each page's script, parse?
+  # And the guides: do their links lead somewhere, and do they name every command and API route?
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: node tools/check-scripts.mjs
+      - run: node tools/check-docs.mjs
   test:
     strategy:
       matrix:

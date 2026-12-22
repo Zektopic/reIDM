@@ -470,8 +470,9 @@ impl Aria2 {
             }
             "aria2.purgeDownloadResult" => {
                 // aria2 forgets its finished and failed downloads; reIDM takes them off its
-                // list, their files kept.
-                for it in self.all().into_iter().filter(stopped) {
+                // list, their files kept. A failed one that has part of its file stays: taking
+                // it off the list deletes that part, and here it could still be resumed.
+                for it in self.all().into_iter().filter(|it| stopped(it) && (state(it) == "complete" || it.downloaded == 0)) {
                     self.mgr.remove(it.id, false);
                 }
                 ok()
@@ -782,6 +783,28 @@ mod tests {
 
     fn call(a: &Aria2, method: &str, params: Value) -> Value {
         a.answer(&json!({ "jsonrpc": "2.0", "id": "x", "method": method, "params": params }))
+    }
+
+    #[test]
+    fn clearing_finished_downloads_keeps_a_failed_ones_partial_data() {
+        let dir = std::env::temp_dir().join(format!("reidm-aria2-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dl")).unwrap();
+        let item = |id: u64, status: Value, done: u64| {
+            json!({
+                "id": id, "request": { "url": format!("http://127.0.0.1:9/{id}.bin") }, "path": dir.join("dl").join(format!("{id}.bin")),
+                "size": 1000, "downloaded": done, "status": status, "segments": [{ "start": 0, "end": 999, "done": done, "finished": done == 1000 }],
+                "resumable": true, "added": 1_790_000_000u64, "last_try": null, "finished_at": null, "etag": null, "last_modified": null,
+            })
+        };
+        let items = json!({ "1": item(1, json!({ "state": "Done" }), 1000), "2": item(2, json!({ "state": "Failed", "error": "no route" }), 900), "3": item(3, json!({ "state": "Failed", "error": "404" }), 0) });
+        std::fs::write(dir.join("downloads.json"), json!({ "next_id": 4, "items": items }).to_string()).unwrap();
+        let m = Manager::open(&dir, dir.join("dl"), 2).unwrap();
+        assert_eq!(m.list().len(), 3);
+        let a = Aria2::new(m.clone(), 6800, "s3cret-s3cret-s3cret".into(), false);
+        assert_eq!(call(&a, "aria2.purgeDownloadResult", json!(["token:s3cret-s3cret-s3cret"]))["result"], "OK");
+        assert_eq!(m.list().iter().map(|i| (i.id, i.downloaded)).collect::<Vec<_>>(), [(2, 900)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

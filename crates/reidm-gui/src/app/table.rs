@@ -38,7 +38,7 @@ impl App {
                             RichText::new(if self.snap.items.is_empty() {
                                 "No downloads yet — use Add URL, or start a download in your browser."
                             } else if self.view == View::Queue {
-                                "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to queue."
+                                "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to the scheduled queue."
                             } else if matches!(self.view, View::Named(_)) {
                                 "This queue is empty. Add downloads with Download later…, or right-click a download › Move to this queue."
                             } else {
@@ -64,7 +64,11 @@ impl App {
                 // The place in the queue, when asked for and the service keeps one.
                 let show_place = self.prefs.queue_column && self.vm.counts.ordered;
                 let cols = self.prefs.columns();
+                // A click on a text is a click on its row, not the start of marking its letters.
+                ui.style_mut().interaction.selectable_labels = false;
                 let mut table = TableBuilder::new(ui)
+                    // The whole row answers, not the file name alone.
+                    .sense(egui::Sense::click())
                     // Widths are kept per layout: another order or set of columns starts afresh.
                     .id_salt(("downloads", show_place, cols.clone()))
                     .striped(false)
@@ -88,7 +92,7 @@ impl App {
                         header.col(|ui| {
                             let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
                             icons::checkbox(ui.painter(), r, header_check, p.accent, p.border);
-                            accessible(ui, &resp, p, egui::WidgetType::Checkbox, "Select all shown", Some(header_check == Some(true)));
+                            accessible(ui, &resp, p, egui::Role::CheckBox, "Select all shown", Some(header_check == Some(true)));
                             if resp.clicked() {
                                 toggle_all = true;
                             }
@@ -106,7 +110,7 @@ impl App {
                                     (true, true) => format!("{name}, sorted descending"),
                                     _ => format!("Sort by {name}"),
                                 };
-                                accessible(ui, &resp, p, egui::WidgetType::Button, &spoken, None);
+                                accessible(ui, &resp, p, egui::Role::Button, &spoken, None);
                                 ui.painter().text(
                                     rect.left_center() + Vec2::new(2.0, 0.0),
                                     egui::Align2::LEFT_CENTER,
@@ -157,7 +161,7 @@ impl App {
                             row.col(|ui| {
                                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
                                 icons::checkbox(ui.painter(), r, Some(is_sel), p.accent, p.border);
-                                accessible(ui, &resp, p, egui::WidgetType::Checkbox, &format!("Select {}", it.file_name()), Some(is_sel));
+                                accessible(ui, &resp, p, egui::Role::CheckBox, &format!("Select {}", it.file_name()), Some(is_sel));
                                 if resp.clicked() {
                                     // A click selects; the arrow keys then move through the
                                     // list, not between the widgets in it.
@@ -172,6 +176,9 @@ impl App {
                                 });
                             }
 
+                            // The file name's own response: it is dragged and takes the focus,
+                            // so it lies over the row's and gets the clicks on it.
+                            let mut on_name: Option<egui::Response> = None;
                             // The columns as the user has them: their order, without the hidden ones.
                             for c in &cols {
                                 match c {
@@ -193,7 +200,7 @@ impl App {
                                                 Some(f) if it.status != Status::Done => format!("{}, {}, {:.0}%", it.file_name(), it.status.label(), f * 100.0),
                                                 _ => format!("{}, {}", it.file_name(), it.status.label()),
                                             };
-                                            accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &spoken, Some(is_sel));
+                                            accessible(ui, &resp, p, egui::Role::Button, &spoken, Some(is_sel));
                                             if is_sel {
                                                 ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.20));
                                             }
@@ -219,17 +226,7 @@ impl App {
                                                     p.text_dim,
                                                 );
                                             }
-                                            if resp.clicked() {
-                                                resp.surrender_focus();
-                                                let (c, s) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                                                click = Some((id, c, s));
-                                            }
-                                            if resp.double_clicked() {
-                                                open_req = Some(id);
-                                            }
-                                            if resp.secondary_clicked() {
-                                                ctx_menu = Some(id);
-                                            }
+                                            on_name = Some(resp);
                                         });
                                     }
                                     Col::Size => {
@@ -316,6 +313,19 @@ impl App {
                                     }
                                 }
                             }
+                            for resp in on_name.into_iter().chain(Some(row.response())) {
+                                if resp.clicked() {
+                                    resp.surrender_focus();
+                                    let m = ctx.input(|i| i.modifiers);
+                                    click = Some((id, m.ctrl || m.command, m.shift));
+                                }
+                                if resp.double_clicked() {
+                                    open_req = Some(id);
+                                }
+                                if resp.secondary_clicked() {
+                                    ctx_menu = Some(id);
+                                }
+                            }
                         });
                     });
 
@@ -345,7 +355,7 @@ impl App {
                 }
                 // What is being dragged, beside the pointer, until it is let go.
                 if let (Some(d), Some(pos)) = (egui::DragAndDrop::payload::<DraggedDownloads>(ctx), ctx.pointer_interact_pos()) {
-                    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged-downloads")));
+                    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged-downloads")));
                     let text = if d.0.len() == 1 { "1 download — drop it on a queue".to_string() } else { format!("{} downloads — drop them on a queue", d.0.len()) };
                     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), p.text);
                     let at = pos + Vec2::new(14.0, 10.0);
@@ -373,9 +383,14 @@ impl App {
                     if !self.selected.contains(&id) {
                         self.select_only(id);
                     }
-                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("ctxmenu-for"), (id, ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())));
+                    // Open, Properties and the like mean the row the menu was opened on.
+                    self.focus = Some(id);
+                    // Asked before, never inside `memory_mut`: both take egui's one lock, and until
+                    // 0.31 this froze the window for good at every right-click.
+                    let at = ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default();
+                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("ctxmenu-for"), (id, at)));
                 }
-                if let Some((id, pos)) = ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(egui::Id::new("ctxmenu-for"))) {
+                if let Some((id, pos)) = ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for"))) {
                     // Which moves would change anything, for the queue entries below.
                     let picked: HashSet<u64> = self.selected.iter().copied().filter(|i| self.vm.places.contains_key(i)).collect();
                     let moves: Vec<(To, bool)> = if self.vm.counts.ordered && !picked.is_empty() {
@@ -386,9 +401,10 @@ impl App {
                     let named = self.named_queues();
                     match self.item(id).cloned() {
                         Some(it) => {
-                            let area = egui::Area::new(egui::Id::new("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.set_min_width(220.0);
+                            let area = egui::Area::new(egui::Id::unique("ctxmenu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                                    egui::containers::menu::menu_style(ui.style_mut());
+                                    ui.set_width(230.0);
                                     let mut pick = |ui: &mut egui::Ui, label: &str, cmd: CtxCmd| {
                                         if ui.button(label).clicked() {
                                             ctx_cmd = Some(cmd);
@@ -454,15 +470,15 @@ impl App {
                                     ui.separator();
                                     pick(ui, tr("Remove from list"), CtxCmd::Remove);
                                     pick(ui, tr("Remove and delete the file…"), CtxCmd::RemoveFile);
-                                });
+                                }));
                             });
                             // Close on any click elsewhere, or once a command was picked.
                             let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && ctx_menu.is_none();
                             if ctx_cmd.is_some() || clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::new("ctxmenu-for")));
+                                ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for")));
                             }
                         }
-                        None => ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::new("ctxmenu-for"))),
+                        None => ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for"))),
                     }
                 }
                 match ctx_cmd {
@@ -493,10 +509,7 @@ impl App {
                         self.copy_text(ctx, u);
                         self.toast("Address copied");
                     }
-                    Some(CtxCmd::Remove) => {
-                        let ids = self.selected_ids();
-                        self.remove_ids(&ids, "remove");
-                    }
+                    Some(CtxCmd::Remove) => self.remove_or_ask(),
                     // Deleting files is asked about first, in the same dialog as Remove.
                     Some(CtxCmd::RemoveFile) => self.ask_remove(),
                     None => {}

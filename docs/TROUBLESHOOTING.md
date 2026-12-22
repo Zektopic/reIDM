@@ -6,6 +6,9 @@
 - [Installing](#installing)
 - [Getting more detail](#getting-more-detail)
 
+Where this page says *Options › Advanced*: tick **Advanced settings** at the bottom left of Options
+first, and the tab appears.
+
 ## Browser integration
 
 **The status bar says *Browser: extension not connected*.**
@@ -82,8 +85,8 @@ integration](BROWSER_INTEGRATION.md#other-download-managers-extensions)). Check,
 5. **Restart the browser** after any of these: an extension that found no host waits a while
    before asking again.
 
-The status bar then says *Browser: Prism 1.3.1 · Chrome 141* (or *MDM …*) once the extension has
-said hello.
+The status bar then says *Browser: Chrome 141* once the extension has said hello; rest the pointer on
+it to see which extension that was (*Prism 1.3.1*, *MDM 0.6.0*).
 
 ### An FTP download or an extraction fails
 
@@ -157,19 +160,20 @@ carries only the torrent's ID: another peer has to describe it (its files and si
 can download it, and a quiet swarm can take minutes to answer. If none does, nobody may be sharing
 that torrent any more — no client can download it then — or torrent traffic is being blocked (a
 firewall, a VPN, or a "public" Wi-Fi network). *Resume* starts looking again; check that DHT is on
-(Options › Torrents) and that reIDM is allowed through the firewall. A `.torrent` file, or an
+(Options › Advanced) and that reIDM is allowed through the firewall. A `.torrent` file, or an
 address that serves one, needs no peer for this step.
 
 **A torrent stays at *Looking for peers*.** No one is sharing it right now, or none can be
-reached: a magnet link needs the DHT (Options › Torrents), and a firewall may be blocking
+reached: a magnet link needs the DHT (Options › Advanced), and a firewall may be blocking
 reIDM — allow it when Windows asks. An old torrent may simply have no seeders left.
 
 **A torrent downloads, but uploads little.** Others can't connect to you: allow reIDM through the
-firewall, and check that the listening port (Options › Torrents) is forwarded by your router —
+firewall, and check that the listening port (Options › Advanced) is forwarded by your router —
 reIDM asks routers that support it (UPnP).
 
-**A download is *Paused* with "not enough space on …".** Carrying on would have left that drive
-with less free space than reIDM keeps (200 MiB, *Advanced settings › Free space to keep*). Nothing
+**A download says *Waiting for disk space* ("not enough space on …").** Carrying on would have left
+that drive with less free space than reIDM keeps (200 MiB; Options › Advanced › *Pause downloads when
+the disk has less free than*). Nothing
 it downloaded is lost. Free some space — or choose another download or temporary folder — and it
 carries on by itself within half a minute; *Resume* checks at once. Pausing it means it waits for
 you instead. When the download folder is on another drive than the temporary folder, that drive
@@ -183,19 +187,19 @@ downloads it again.
 
 **Downloads fail since a proxy was set.** Options › Network: check the server, port and kind
 (an HTTP proxy is not a SOCKS5 one), and the user name and password. Hosts in the bypass list are
-reached directly. Videos use the same proxy unless *Videos through the proxy* is off; torrents
-only through a SOCKS5 proxy, and only when asked (from the next start of the torrent engine).
-*Use the system's proxy* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables (and
+reached directly. Videos use the same proxy unless *Videos use the proxy* (Options › Advanced) is off;
+torrents only through a SOCKS5 proxy, and only when asked (from the next start of the torrent engine).
+*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables (and
 Windows' own setting).
 
-**The computer still goes to sleep during a download.** *Keep the computer awake* (Options ›
-General) is on by default. On Linux it needs `systemd-inhibit` (systemd's logind); without it the
+**The computer still goes to sleep during a download.** *Keep the computer awake while downloading*
+(Options › General) is on by default. On Linux it needs `systemd-inhibit` (systemd's logind); without it the
 service's log says *cannot keep the computer awake*. A laptop told to sleep (its lid closed, the
 power button) still sleeps: only automatic sleep is held off. While only seeding, reIDM lets the
-computer sleep unless *also while seeding* is on.
+computer sleep unless *Keep the computer awake while sharing too* (Options › Advanced) is on.
 
-**The computer slept or shut down after downloading.** Someone chose it under *When everything is
-done* (or `reidm when-done`). It waits a minute after the last download, cancellable from the
+**The computer slept or shut down after downloading.** Someone chose it under *When done*, in the
+Downloads menu or the icon's (or with `reidm when-done`). It waits a minute after the last download, cancellable from the
 window or with `reidm when-done none`, and is forgotten when reIDM stops. If it did *not* happen,
 the status banner says why the system refused (on Linux, logind's permission for the session).
 
@@ -214,12 +218,12 @@ and stopping it means starting again. Nothing in reIDM can change that.
 rest wait. Raise it, or stop something.
 
 **Files ending in `.reidm` in the download folder.** Downloads begun before reIDM 0.6, which
-carry on where they started; newer ones wait in the temporary folder (Options › Folders) and
-appear in the download folder only when complete. A leftover `.reidm` belongs to a download you
-removed without *delete the file*; it's safe to delete.
+carry on where they started; newer ones wait in the temporary folder (Options › Advanced) and
+appear in the download folder only when complete. One that belongs to no download in the list is safe
+to delete.
 
 **A finished file isn't where I expected.** reIDM files downloads by type — `Video`,
-`Compressed`, `Programs`… under the download folder. Right-click › *Open folder* shows where one
+`Compressed`, `Programs`… under the download folder. Right-click › *Open containing folder* shows where one
 went; Options › Folders sets each type's folder, or turns sorting off.
 
 **A finished download reports *already downloaded* when added again.** reIDM recognises the
@@ -231,9 +235,12 @@ or use **Restart**.
 **Commands say "cannot reach the daemon".** The service isn't running. Start the window, or
 `reidm daemon`.
 
-**"web UI unavailable … (is another reidm running?)" / the service exits at once.** Port 61002
-is taken — almost always by another reIDM. Find it (`ss -ltnp | grep 61002`,
-`lsof -i :61002`, or on Windows `netstat -ano | findstr 61002`) and stop it, or just use that one.
+**The service exits at once.** It says why:
+
+- *reIDM's service is already running for …*: use that one, or stop it first.
+- *cannot serve reIDM's API on 127.0.0.1:61002: another program is using that port*: find it
+  (`ss -ltnp | grep 61002`, `lsof -i :61002`, or on Windows `netstat -ano | findstr 61002`) and close
+  it.
 
 **After updating, the window says "the service answered 405", or that an older reIDM service is
 running.** A background service from the previous reIDM is still running (closing the window does
@@ -277,8 +284,10 @@ terminal or a remote session): end `reidm.exe` and `reidm-gui.exe` in Task Manag
 tab, or restart Windows, and run Setup again.
 
 **macOS: "reIDM is damaged and can't be opened" or "can't be opened because Apple cannot check
-it".** Builds are not notarized unless the project's Developer ID is configured. Right-click the
-app › **Open** › **Open**, once. If macOS still refuses:
+it".** Builds are not notarized unless the project's Developer ID is configured. Try to open reIDM
+once, then go to *System Settings › Privacy & Security*, scroll down to the line about reIDM and
+choose **Open Anyway**. On macOS 14 and earlier, right-click the app › **Open** › **Open** does too.
+If macOS still refuses:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/reIDM.app

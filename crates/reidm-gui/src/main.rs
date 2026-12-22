@@ -73,6 +73,18 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Held until this window closes: opening reIDM again, as people do to get a window back from
+    // the notification area, shows the one there is.
+    let _only = match one_window(&reidm_core::default_data_dir()) {
+        Ok(lock) => lock,
+        Err(AlreadyOpen) => {
+            if let Err(e) = api::show_open_window() {
+                eprintln!("reIDM: its window is open already, and could not be brought forward: {e}");
+            }
+            return Ok(());
+        }
+    };
+
     let dark = args.iter().any(|a| a == "--dark");
     // Drawn without the graphics card: chosen in Options, or once with `--software` for a window
     // that doesn't draw. Mesa's software renderer is used for OpenGL when this is set before the
@@ -92,6 +104,50 @@ fn main() -> eframe::Result<()> {
     }
     // Not `HardwareAcceleration::Off` as well: that asks EGL for a "slow" configuration, which
     // Mesa's software renderer needn't offer, and the window would then not open at all.
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark)))))
+    let options = eframe::NativeOptions { viewport, persistence_path: Some(prefs::window_state_path()), ..Default::default() };
+    let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark)))));
+    // A Windows program has nowhere to print to: without this, reIDM on a computer with no
+    // OpenGL 2 (a virtual machine, a remote desktop, a missing graphics driver) did nothing at all.
+    #[cfg(windows)]
+    if let Err(e) = &shown {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("reIDM")
+            .set_description(format!(
+                "reIDM's window could not be opened: {e}\n\nIt needs OpenGL 2, which comes with the graphics card's driver: installing or updating that usually helps.\n\nDownloads work without the window. To see them in your browser, run this in a terminal:\n\n    reidm ui"
+            ))
+            .show();
+    }
+    shown
+}
+
+/// Another window already has this data folder's list open.
+struct AlreadyOpen;
+
+/// Take the window's place for the list in `data`. `Ok(None)` when that can't be found out (a
+/// folder that can't be written): better a second window than none.
+fn one_window(data: &std::path::Path) -> Result<Option<std::fs::File>, AlreadyOpen> {
+    let _ = std::fs::create_dir_all(data);
+    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join("window.lock")) else { return Ok(None) };
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(AlreadyOpen),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_has_one_window_at_a_time() {
+        let d = std::env::temp_dir().join(format!("reidm-gui-one-{}", std::process::id()));
+        let first = one_window(&d);
+        assert!(matches!(first, Ok(Some(_))));
+        assert!(matches!(one_window(&d), Err(AlreadyOpen)), "while the first is open");
+        drop(first);
+        assert!(matches!(one_window(&d), Ok(Some(_))), "and again once it has closed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

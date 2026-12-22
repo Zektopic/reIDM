@@ -142,7 +142,7 @@ pub fn install() -> Result<()> {
     }
     println!("host binary: {}", host.display());
     if !on {
-        println!("other download managers' extensions: off (Options › Browser)");
+        println!("other download managers' extensions: off (Options › Advanced)");
     }
     Ok(())
 }

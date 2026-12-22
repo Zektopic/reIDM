@@ -162,3 +162,21 @@ async fn a_file_that_doesnt_match_its_sha256_fails_and_a_gated_model_says_why() 
     let err = m.add_hf_model("org/gated", &[], None, Some(&endpoint), None, false).await.unwrap_err().to_string();
     assert!(err.contains("gated or private") && err.contains("HF_TOKEN"), "{err}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_cannot_put_files_outside_the_models_folder() {
+    let hub = Arc::new(Hub {
+        files: vec![("../../evil/x.txt".into(), b"x".to_vec()), ("/abs/x.txt".into(), b"x".to_vec()), ("sub/ok.txt".into(), b"ok".to_vec())],
+        seen: Mutex::default(),
+        lie_about: None,
+    });
+    let port = serve(hub.clone());
+    let (m, d) = manager("escape");
+    let results = m.add_hf_model("org/model", &[], Some(d.join("models")), Some(&format!("http://127.0.0.1:{port}")), None, true).await.unwrap();
+    let items = m.list();
+    assert_eq!(items.len(), 1, "{:?}", items.iter().map(|i| &i.path).collect::<Vec<_>>());
+    assert_eq!(items[0].path, d.join("models/org/model/sub/ok.txt"));
+    let refused: Vec<String> = results.iter().filter_map(|(_, r)| r.as_ref().err().map(|e| e.to_string())).collect();
+    assert_eq!(refused.len(), 2, "each is said: {results:?}");
+    assert!(refused.iter().all(|e| e.contains("outside")), "{refused:?}");
+}

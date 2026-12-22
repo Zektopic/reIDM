@@ -14,7 +14,7 @@ impl App {
         let mut action: Option<&'static str> = None;
         let mut never = false;
         egui::Window::new("Download complete")
-            .id(egui::Id::new(("complete", id)))
+            .id(egui::Id::unique(("complete", id)))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0))
