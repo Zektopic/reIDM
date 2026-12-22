@@ -405,6 +405,23 @@ fn a_second_start_gives_its_links_to_the_open_window() {
 }
 
 #[test]
+fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
+    let mut w = Window::new(four());
+    w.app.open_add();
+    w.app.add.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
+    w.wait_for(" free");
+    w.key(Key::Escape);
+    w.app.open_grabber();
+    w.app.grab.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
+    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new() };
+    (w.app.grab.found, w.app.grab.selected) = (vec![file(Some(u64::MAX / 4)), file(None)], vec![true, true]);
+    w.wait_for("Doesn't fit");
+    w.app.grab.selected[0] = false;
+    w.settle();
+    assert!(!w.shows("Doesn't fit") && w.shows(" free"));
+}
+
+#[test]
 fn a_folder_is_asked_for_only_when_changed_and_is_offered_again() {
     let mut w = Window::new(four());
     w.app.open_batch();

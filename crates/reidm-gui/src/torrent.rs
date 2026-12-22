@@ -57,7 +57,8 @@ impl TorrentWindow {
     }
 
     /// Draw the window. Returns a message for the status bar once the torrent is added.
-    pub fn show(&mut self, ctx: &egui::Context, api: &Client, p: &Palette) -> Option<String> {
+    /// `room`: bytes free in the download folder, and how many of them reIDM leaves.
+    pub fn show(&mut self, ctx: &egui::Context, api: &Client, p: &Palette, room: Option<(u64, u64)>) -> Option<String> {
         if !self.open {
             return None;
         }
@@ -204,6 +205,9 @@ impl TorrentWindow {
                 }
                 if self.sending.is_some() {
                     ui.spinner();
+                }
+                if let Some(why) = room.and_then(|(free, keep)| crate::room::too_big(chosen, free, keep)) {
+                    ui.label(RichText::new(why).color(p.warn).size(12.0));
                 }
             });
         });

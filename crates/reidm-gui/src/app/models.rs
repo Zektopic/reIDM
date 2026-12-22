@@ -76,6 +76,8 @@ impl App {
 
         let mut open = true;
         let (mut list_files, mut download) = (false, false);
+        // LM Studio's own folder may be on another drive.
+        let room = if self.models.lm_studio { None } else { self.room_in(ctx, None) };
         let mut m = std::mem::take(&mut self.models);
         egui::Window::new("Add AI model")
             .open(&mut open)
@@ -128,6 +130,7 @@ impl App {
                         if m.sending.is_some() {
                             ui.spinner();
                         }
+                        room_line(ui, p, room, total);
                     });
                 }
             });

@@ -35,6 +35,19 @@ pub(super) fn folder_row(ui: &mut egui::Ui, width: f32, to: &mut SaveTo, recent:
     browse
 }
 
+/// Under a folder: how much room is there (`(free, kept free)`, once known), and in its place
+/// that `needs` bytes don't fit.
+pub(super) fn room_line(ui: &mut egui::Ui, p: &Palette, room: Option<(u64, u64)>, needs: u64) {
+    match room.map(|(free, keep)| (free, crate::room::too_big(needs, free, keep).filter(|_| needs > 0))) {
+        Some((_, Some(why))) => {
+            ui.label(RichText::new(why).color(p.warn).size(12.0));
+        }
+        Some((free, None)) => label(ui, p, &crate::i18n::trf("{size} free", &[("size", &size_human(free))])),
+        // The line is there from the start, so nothing jumps when the answer comes.
+        None => label(ui, p, " "),
+    }
+}
+
 /// A segment map: the whole file as a bar, each range's downloaded part filled, the ranges a
 /// connection is working on marked at their write position.
 pub(super) fn segment_map(ui: &mut egui::Ui, p: &Palette, it: &Item, segments: &[reidm_core::Segment]) {

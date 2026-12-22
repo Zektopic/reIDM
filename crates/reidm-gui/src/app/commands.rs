@@ -314,6 +314,13 @@ impl App {
         self.snap.service.settings.as_ref().map(|s| s.default_dir.as_str())
     }
 
+    /// Bytes free, and how many of them reIDM leaves, in `dir` or the download folder.
+    pub(super) fn room_in(&mut self, ctx: &egui::Context, dir: Option<&str>) -> Option<(u64, u64)> {
+        let s = self.snap.service.settings.as_ref()?;
+        let keep = s.min_free_space_mib.unwrap_or(0).saturating_mul(1 << 20);
+        Some((self.rooms.free(ctx, dir.unwrap_or(&s.default_dir))?, keep))
+    }
+
     pub(super) fn open_batch(&mut self) {
         let mut folder = std::mem::take(&mut self.batch.folder);
         folder.follow(self.default_dir());

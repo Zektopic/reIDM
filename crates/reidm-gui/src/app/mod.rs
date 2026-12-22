@@ -54,7 +54,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, folder_row, list_height, label, segment_map, window};
+use widgets::{accessible, folder_row, list_height, room_line, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {
@@ -161,6 +161,8 @@ pub struct App {
     countdown_cancelled: Option<u64>,
     countdown_seen: Option<u64>,
 
+    /// How much room there is in the folders the dialogs save to.
+    rooms: crate::room::Rooms,
     /// The file or folder picker open, if any.
     picker: Picker<PickFor>,
 
@@ -306,6 +308,7 @@ impl App {
             quitting: false,
             countdown_cancelled: None,
             countdown_seen: None,
+            rooms: Default::default(),
             picker: Picker::default(),
             copied_files: None,
             clip_watcher: None,
@@ -676,7 +679,8 @@ impl eframe::App for App {
         if let Some(msg) = self.playlist.show(&ctx, &self.client, &p) {
             self.toast(msg);
         }
-        if let Some(msg) = self.torrent.show(&ctx, &self.client, &p) {
+        let room = if self.torrent.open { self.room_in(&ctx, None) } else { None };
+        if let Some(msg) = self.torrent.show(&ctx, &self.client, &p, room) {
             self.toast(msg);
         }
         self.about_dialog(&ctx, &p);

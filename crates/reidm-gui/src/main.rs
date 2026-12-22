@@ -25,6 +25,7 @@ mod playlist;
 mod torrent;
 mod prefs;
 mod queue;
+mod room;
 mod sound;
 mod taskbar;
 mod theme;

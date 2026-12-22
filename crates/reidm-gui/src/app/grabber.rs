@@ -15,6 +15,8 @@ impl App {
         let mut queue: Option<(Vec<String>, bool)> = None;
         let found = std::mem::take(&mut self.grab.found);
         let mut selected = std::mem::take(&mut self.grab.selected);
+        let dir = self.grab.folder.dir.clone();
+        let room = self.room_in(ctx, Some(&dir));
 
         egui::Window::new("Site Grabber")
             .open(&mut open)
@@ -118,9 +120,11 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     label(ui, p, "Save to");
-                    if folder_row(ui, 430.0, &mut self.grab.folder, &self.prefs.recent_dirs) {
+                    if folder_row(ui, 340.0, &mut self.grab.folder, &self.prefs.recent_dirs) {
                         self.picker.open(ctx, PickFor::GrabDir, Ask::Folder { start: self.grab.folder.dir.clone() });
                     }
+                    let needs = found.iter().zip(&selected).filter(|(_, on)| **on).filter_map(|(f, _)| f.size).sum();
+                    room_line(ui, p, room, needs);
                 });
                 ui.horizontal(|ui| {
                     // Counted each frame, collected only when used.

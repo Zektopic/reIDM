@@ -12,6 +12,8 @@ impl App {
         // With named queues, Download later offers each of them.
         let named = self.named_queues();
         let mut into: Option<u32> = None;
+        let dir = self.add.folder.dir.clone();
+        let room = self.room_in(ctx, Some(&dir));
         window("Add a download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(540.0);
             if self.add.outside.is_some() {
@@ -35,6 +37,7 @@ impl App {
             if folder_row(ui, 380.0, &mut self.add.folder, &self.prefs.recent_dirs) {
                 self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.folder.dir.clone() });
             }
+            room_line(ui, p, room, 0);
             if self.vm.counts.checksums {
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new("More options").id_salt("add-more").default_open(!self.add.checksum.is_empty()).show(ui, |ui| {
@@ -144,6 +147,8 @@ impl App {
             return;
         }
         let preview = self.batch.expand();
+        let dir = self.batch.folder.dir.clone();
+        let room = self.room_in(ctx, Some(&dir));
         let mut open = true;
         let mut submit: Option<bool> = None;
         window("Add batch download").open(&mut open).show(ctx, |ui| {
@@ -184,6 +189,7 @@ impl App {
             if folder_row(ui, 400.0, &mut self.batch.folder, &self.prefs.recent_dirs) {
                 self.picker.open(ctx, PickFor::BatchDir, Ask::Folder { start: self.batch.folder.dir.clone() });
             }
+            room_line(ui, p, room, 0);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let ok = preview.as_ref().is_ok_and(|u| !u.is_empty());

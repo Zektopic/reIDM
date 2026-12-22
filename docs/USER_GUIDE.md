@@ -117,7 +117,10 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
 - Paste one address or many, one per line.
 - *Save as* names the file (single address only); leave it blank to use the server's name.
 - *Save to* picks the folder for this download. **Recent** lists the last eight folders you
-  saved into. The batch dialog and the site grabber have the same row.
+  saved into. The batch dialog and the site grabber have the same row. Under it is how much room
+  that drive has. Where the size is known beforehand (a torrent's ticked files, an AI model, the
+  site grabber with *Ask for file sizes*), *Doesn't fit* says how much more has to be free; you can
+  start it all the same, and reIDM waits for room.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
