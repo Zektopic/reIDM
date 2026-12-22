@@ -147,7 +147,8 @@ Firefox has no `onDeterminingFilename`, the Chromium API that lets the extension
 download's name before it starts. Firefox downloads are therefore caught as they are created and
 paused as quickly as the browser allows: the dialog asks as usual, reIDM cancels the browser's
 copy when it takes the file, and if reIDM doesn't, Firefox goes on with it — from where it was, or
-from the start when it had been paused before its first bytes. A very small file may finish
+from the start when it had been paused before its first bytes, as it usually is. A link that works
+only once doesn't survive that: use Alt+click for one that reIDM can't take. A very small file may finish
 before the pause lands; the browser then keeps that one. Links you click, the right-click menu,
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).
