@@ -26,6 +26,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// links, TorBox's web downloads).
 const READY_WITHIN: Duration = Duration::from_secs(300);
 const AGENT: &str = "reIDM";
+/// The most read of one answer; a list of supported hosts is kilobytes.
+const MAX_ANSWER: usize = 8 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Service {
@@ -193,7 +195,8 @@ fn service_error(service: Service, v: &serde_json::Value, status: reqwest::Statu
 async fn call(a: &Account, rq: reqwest::RequestBuilder) -> Result<serde_json::Value> {
     let r = tokio::time::timeout(ANSWER_WITHIN, rq.header(header::USER_AGENT, concat!("reIDM/", env!("CARGO_PKG_VERSION"))).send()).await.map_err(|_| anyhow!("{} did not answer", a.service.name()))?.with_context(|| format!("cannot reach {}", a.service.name()))?;
     let status = r.status();
-    let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+    let body = crate::torrent::read_capped(r, MAX_ANSWER, ANSWER_WITHIN, a.service.name()).await.unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
     let failed = !status.is_success() || v["status"].as_str() == Some("error") || v["success"].as_bool() == Some(false);
     if failed {
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN && v.is_null() {

@@ -2466,6 +2466,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn guesses_sent_all_at_once_get_no_more_tries_than_one_by_one() {
+        let s = server("remote-burst", 0).await;
+        let port = free_port();
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port, "remote_password": "correct horse battery" })).send().await.unwrap().status(), 204);
+        let url = format!("http://127.0.0.1:{port}/login");
+        let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let sent: Vec<_> = (0..24).map(|n| tokio::spawn(c.post(&url).form(&[("password", format!("guess {n}"))]).send())).collect();
+        let mut looked_at = 0;
+        for r in sent {
+            if r.await.unwrap().unwrap().status() != 429 {
+                looked_at += 1;
+            }
+        }
+        assert_eq!(looked_at, 5, "of 24 at once, only as many as one by one were checked");
+        // And the right one waits too.
+        assert_eq!(c.post(&url).form(&[("password", "correct horse battery")]).send().await.unwrap().status(), 429);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn connections_the_whole_list_and_deleting_for_good_go_through_the_api() {
         let s = server("whole-list", 2).await;
         assert_eq!(s.post("/api/downloads/1/connections", serde_json::json!({ "connections": 4 })).send().await.unwrap().status(), 204);
