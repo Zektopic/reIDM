@@ -593,7 +593,8 @@ async function takeOver(item, suggest) {
     await pendingSet(item.id, { url: item.url, paused, stage: 'asking' });
 
     const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
-    const store = await cookieStoreFor(null, item.incognito);
+    // Firefox says which container the download is in; its cookies are another account's.
+    const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
     const details = {
       url,
       filename: baseName(item.filename) || nameFromUrl(url),
