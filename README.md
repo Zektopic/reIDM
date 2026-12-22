@@ -181,5 +181,6 @@ are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privat
 
 ## Legal
 
-reIDM is made by Zektopic. Use it only for content you are entitled to download. Licensed under the
+reIDM is made by Zektopic. It is an independent project, not connected with Tonec or Internet Download
+Manager. Use it only for content you are entitled to download. Licensed under the
 [MIT license](LICENSE); [NOTICE.md](NOTICE.md) says who made it, and which other programs it runs.
