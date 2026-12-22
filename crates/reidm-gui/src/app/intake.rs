@@ -126,13 +126,13 @@ impl App {
                         label(ui, p, &format!("and {} more copied", self.clip_offers.len() - 1));
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Download").strong()).clicked() {
+                        if ui.button(RichText::new(tr("Download")).strong()).clicked() {
                             answer = Some("now");
                         }
                         if ui.button("Later").on_hover_text("Into the scheduled queue").clicked() {
                             answer = Some("later");
                         }
-                        if ui.button("Dismiss").clicked() {
+                        if ui.button(tr("Dismiss")).clicked() {
                             answer = Some("dismiss");
                         }
                     });

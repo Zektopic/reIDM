@@ -100,7 +100,7 @@ impl App {
                                 let cat = Category::of(&f.ext.to_ascii_uppercase());
                                 icons::file_card(ui.painter(), icon_rect, cat, self.prefs.dark);
                                 ui.add_space(20.0);
-                                pick.tick(ui, &shown, i, selected[i], RichText::new(&f.filename).size(12.0).color(p.text), &f.filename, |j, on| selected[j] = on)
+                                pick.tick(ui, &shown, (i, selected[i]), RichText::new(&f.filename).size(12.0).color(p.text), &f.filename, |j, on| selected[j] = on)
                                     .on_hover_text(if f.found_on.is_empty() { f.url.clone() } else { format!("{}\nfound on {}", f.url, f.found_on) });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(&f.ext).size(12.0).color(p.text_dim));
@@ -116,7 +116,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    label(ui, p, "Save to");
+                    label(ui, p, tr("Save to"));
                     if folder_row(ui, 340.0, &mut self.grab.folder, &self.prefs.recent_dirs) {
                         self.picker.open(ctx, PickFor::GrabDir, Ask::Folder { start: self.grab.folder.dir.clone() });
                     }
@@ -130,11 +130,11 @@ impl App {
                     if ui.add_enabled(n > 0, egui::Button::new(format!("Download {n} selected"))).clicked() {
                         queue = Some((chosen(), false));
                     }
-                    if ui.add_enabled(n > 0, egui::Button::new("Download later")).clicked() {
+                    if ui.add_enabled(n > 0, egui::Button::new(tr("Download later"))).clicked() {
                         queue = Some((chosen(), true));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             self.show_grabber = false;
                         }
                     });

@@ -92,23 +92,23 @@ impl App {
                     for &i in &shown[rows] {
                         let f = &g.files[i];
                         let text = if f.video { format!("{}  (video)", f.name) } else { f.name.clone() };
-                        w.pick.tick(ui, &shown, i, w.ticks[i], &text, &text, |j, on| w.ticks[j] = on);
+                        w.pick.tick(ui, &shown, (i, w.ticks[i]), &text, &text, |j, on| w.ticks[j] = on);
                     }
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ready = picked > 0 && w.sending.is_none();
-                    if ui.add_enabled(ready, egui::Button::new(RichText::new("Download").strong())).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(RichText::new(tr("Download")).strong())).clicked() {
                         send = Some((false, None));
                     }
                     if named.is_empty() {
-                        if ui.add_enabled(ready, egui::Button::new("Download later")).clicked() {
+                        if ui.add_enabled(ready, egui::Button::new(tr("Download later"))).clicked() {
                             send = Some((true, None));
                         }
                     } else {
                         ui.add_enabled_ui(ready, |ui| {
-                            ui.menu_button("Download later…", |ui| {
-                                if ui.button("Download Later").clicked() {
+                            ui.menu_button(tr("Download later…"), |ui| {
+                                if ui.button(tr("Download Later")).clicked() {
                                     send = Some((true, None));
                                     ui.close();
                                 }

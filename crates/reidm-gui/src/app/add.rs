@@ -33,7 +33,7 @@ impl App {
             label(ui, p, "Save as (single URL only)");
             ui.add_sized(Vec2::new(520.0, 26.0), egui::TextEdit::singleline(&mut self.add.name).hint_text("(leave blank to use the name from the server)"));
             ui.add_space(6.0);
-            label(ui, p, "Save to");
+            label(ui, p, tr("Save to"));
             if folder_row(ui, 380.0, &mut self.add.folder, &self.prefs.recent_dirs) {
                 self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.folder.dir.clone() });
             }
@@ -69,16 +69,16 @@ impl App {
                 if !works {
                     ui.disable();
                 }
-                if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { "Start all" } else { "Start download" }).strong())).clicked() {
+                if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { tr("Start all") } else { tr("Start download") }).strong())).clicked() {
                     submit = Some(false);
                 }
                 if named.is_empty() {
-                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new("Download later")).on_hover_text("Add to the scheduled queue without starting").clicked() {
+                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new(tr("Download later"))).on_hover_text("Add to the scheduled queue without starting").clicked() {
                         submit = Some(true);
                     }
                 } else {
-                    ui.menu_button("Download later…", |ui| {
-                        if ui.button("Download Later").clicked() {
+                    ui.menu_button(tr("Download later…"), |ui| {
+                        if ui.button(tr("Download Later")).clicked() {
                             submit = Some(true);
                             ui.close();
                         }
@@ -185,7 +185,7 @@ impl App {
                 Err(_) => {}
             }
             ui.add_space(6.0);
-            label(ui, p, "Save to");
+            label(ui, p, tr("Save to"));
             if folder_row(ui, 400.0, &mut self.batch.folder, &self.prefs.recent_dirs) {
                 self.picker.open(ctx, PickFor::BatchDir, Ask::Folder { start: self.batch.folder.dir.clone() });
             }
@@ -193,10 +193,10 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let ok = preview.as_ref().is_ok_and(|u| !u.is_empty());
-                if ui.add_enabled(ok, egui::Button::new(RichText::new("Start all").strong())).clicked() {
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Start all")).strong())).clicked() {
                     submit = Some(false);
                 }
-                if ui.add_enabled(ok, egui::Button::new("Download later")).clicked() {
+                if ui.add_enabled(ok, egui::Button::new(tr("Download later"))).clicked() {
                     submit = Some(true);
                 }
                 if ui.button(tr("Cancel")).clicked() {

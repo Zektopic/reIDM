@@ -37,13 +37,13 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Open").strong()).clicked() {
+                    if ui.button(RichText::new(tr("Open")).strong()).clicked() {
                         action = Some("open");
                     }
-                    if ui.button("Open folder").clicked() {
+                    if ui.button(tr("Open folder")).clicked() {
                         action = Some("folder");
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr("Close")).clicked() {
                         close = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

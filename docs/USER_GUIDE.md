@@ -437,7 +437,7 @@ reIDM stops.
 reIDM's window follows the system's language when it is one of these, or the one picked in
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
 日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
-columns, statuses, the right-click menu, the status bar and the common buttons are translated;
+columns, statuses, the right-click menu, the notification-area icon's menu, the status bar and the common buttons are translated;
 the longer explanations in dialogs are in English for now. Options › General has the same choice.
 Letters the window's own font lacks, in these languages and in file names of any other, are drawn
 with one of the computer's fonts; on Linux, a script shown as boxes needs a font installed
@@ -789,6 +789,9 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Ctrl+↑ / Ctrl+↓ | move the selected downloads up or down the queue |
 | Delete | delete the selected downloads (asks first) |
 | Ctrl+A | select everything shown |
+| Ctrl+C | copy the selected finished files, or the addresses of unfinished ones |
+| Ctrl+F | go to the search box |
+| Shift+F10, or the Menu key | the selected download's right-click menu; the arrows walk it, Enter takes an entry, Esc closes it |
 | Esc | close the dialog on top |
 | ⌘W (macOS) | close the dialog on top; with none open, the window — into the menu bar when reIDM's icon is there |
 | Tab / Shift+Tab | move between buttons and fields; the one with the keyboard has a blue outline |

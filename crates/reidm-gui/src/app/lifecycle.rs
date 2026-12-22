@@ -292,12 +292,13 @@ fn running(snap: &Snapshot) -> Vec<&Item> {
 /// `37% ubuntu.iso - reIDM`, `3 downloading, 41% - reIDM`, or the name alone.
 fn window_title(running: &[&Item]) -> String {
     let part = if let taskbar::Progress::Percent(n) = taskbar::progress(running) { Some(format!("{n}%")) } else { None };
+    let downloading = |n: usize| crate::i18n::trf("{n} downloading", &[("n", &n.to_string())]);
     match (running, part) {
         ([], _) => "reIDM".into(),
         ([one], Some(p)) => format!("{p} {} - reIDM", one.file_name()),
         ([one], None) => format!("{} - reIDM", one.file_name()),
-        (many, Some(p)) => format!("{} downloading, {p} - reIDM", many.len()),
-        (many, None) => format!("{} downloading - reIDM", many.len()),
+        (many, Some(p)) => format!("{}, {p} - reIDM", downloading(many.len())),
+        (many, None) => format!("{} - reIDM", downloading(many.len())),
     }
 }
 

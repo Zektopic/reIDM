@@ -295,8 +295,8 @@ impl Item {
     pub fn state_text(&self) -> (String, String) {
         let note = self.note.clone().unwrap_or_default();
         match &self.status {
-            Status::Paused if self.waiting_for_space => ("Waiting for disk space".into(), note),
-            Status::Failed(e) if e.starts_with("checksum mismatch") => ("Checksum mismatch".into(), e.clone()),
+            Status::Paused if self.waiting_for_space => (tr("Waiting for disk space").into(), note),
+            Status::Failed(e) if e.starts_with("checksum mismatch") => (tr("Checksum mismatch").into(), e.clone()),
             Status::Running if !note.is_empty() => {
                 let mut c = note.chars();
                 (c.next().map(|f| format!("{}{}…", f.to_uppercase(), c.as_str())).unwrap_or_default(), String::new())
@@ -736,12 +736,13 @@ pub fn since_human(ts: u64, now: u64) -> String {
     if ts == 0 || ts > now {
         return String::new();
     }
+    let ago = |template: &'static str, n: u64| crate::i18n::filled(template, &[("n", &n.to_string())]);
     match now - ts {
-        s if s < 60 => "just now".into(),
-        s if s < 3600 => format!("{} min ago", s / 60),
-        s if s < 86_400 => format!("{} h ago", s / 3600),
-        s if s < 86_400 * 7 => format!("{} d ago", s / 86_400),
-        s => format!("{} w ago", s / (86_400 * 7)),
+        s if s < 60 => tr("just now").into(),
+        s if s < 3600 => ago(tr("{n} min ago"), s / 60),
+        s if s < 86_400 => ago(tr("{n} h ago"), s / 3600),
+        s if s < 86_400 * 7 => ago(tr("{n} d ago"), s / 86_400),
+        s => ago(tr("{n} w ago"), s / (86_400 * 7)),
     }
 }
 

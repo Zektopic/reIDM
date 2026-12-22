@@ -409,7 +409,7 @@ impl App {
         section(ui, "Download folder");
         ui.horizontal(|ui| {
             ui.add_sized(Vec2::new(440.0, 24.0), egui::TextEdit::singleline(&mut self.options.form.dir));
-            if ui.button("Browse…").clicked() {
+            if ui.button(tr("Browse…")).clicked() {
                 self.picker.open(&self.ctx, PickFor::DownloadDir, Ask::Folder { start: self.options.form.dir.clone() });
             }
         });
@@ -426,11 +426,11 @@ impl App {
                 let on = sort || name == "General";
                 ui.add_enabled_ui(on, |ui| ui.label(if name == "General" { "Everything else" } else { name }));
                 ui.add_enabled_ui(on, |ui| ui.add_sized(Vec2::new(330.0, 22.0), egui::TextEdit::singleline(dir).hint_text(default.as_str())));
-                if ui.add_enabled(on, egui::Button::new("Browse…")).clicked() {
+                if ui.add_enabled(on, egui::Button::new(tr("Browse…"))).clicked() {
                     let start = if dir.is_empty() { default.clone() } else { dir.clone() };
                     pick = Some((name, start));
                 }
-                if ui.add_enabled(!dir.is_empty(), egui::Button::new("Default")).on_hover_text("Back to the folder under the download folder").clicked() {
+                if ui.add_enabled(!dir.is_empty(), egui::Button::new(tr("Default"))).on_hover_text("Back to the folder under the download folder").clicked() {
                     dir.clear();
                 }
                 ui.end_row();
@@ -571,7 +571,7 @@ impl App {
             section(ui, "Watched folder");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(dir).hint_text("none").desired_width(400.0));
-                if ui.button("Browse…").clicked() {
+                if ui.button(tr("Browse…")).clicked() {
                     pick_watch = Some(dir.clone());
                 }
                 if ui.add_enabled(!dir.is_empty(), egui::Button::new("None").small()).on_hover_text("Watch no folder").clicked() {
@@ -634,7 +634,7 @@ impl App {
                     AdvValue::Text(t) => t,
                 };
                 // Ids by setting rather than by position: rows come and go with the service.
-                let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new("Default").small()).on_hover_text(format!("Back to {default}")));
+                let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new(tr("Default")).small()).on_hover_text(format!("Back to {default}")));
                 if reset.inner.clicked() {
                     a.set(f, a.default());
                 }
@@ -653,11 +653,11 @@ impl App {
         let temp_default = reidm_core::default_data_dir().join("parts").to_string_lossy().into_owned();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text(temp_default.as_str()).desired_width(400.0));
-            if ui.button("Browse…").clicked() {
+            if ui.button(tr("Browse…")).clicked() {
                 let start = if f.temp.is_empty() { temp_default.clone() } else { f.temp.clone() };
                 pick_temp = Some(start);
             }
-            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new("Default").small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
+            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
                 f.temp.clear();
             }
         });

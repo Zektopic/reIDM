@@ -4,6 +4,7 @@
 //! beside it, a few videos at a time.
 
 use crate::api::Client;
+use crate::i18n::tr;
 use crate::model::size_human;
 
 /// Height of one video row, for laying out only those in view.
@@ -330,7 +331,7 @@ impl PlaylistWindow {
                         }
                         for &i in &shown[range] {
                             let (on, title) = (self.rows[i].on, self.rows[i].entry.title.clone());
-                            self.ticks.tick(ui, &shown, i, on, "", &title, |j, on| self.rows[j].on = on);
+                            self.ticks.tick(ui, &shown, (i, on), "", &title, |j, on| self.rows[j].on = on);
                             let r = &mut self.rows[i];
                             ui.label(RichText::new(format!("{}", i + 1)).color(p.text_dim));
                             ui.horizontal(|ui| {
@@ -359,7 +360,7 @@ impl PlaylistWindow {
                     if ui.add_enabled(ready, egui::Button::new(RichText::new(format!("Download {picked}")).strong())).clicked() {
                         queue = Some(false);
                     }
-                    if ui.add_enabled(ready, egui::Button::new("Download later")).on_hover_text("Into the scheduled queue, to start with the scheduler").clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(tr("Download later"))).on_hover_text("Into the scheduled queue, to start with the scheduler").clicked() {
                         queue = Some(true);
                     }
                     if self.sending.is_some() {

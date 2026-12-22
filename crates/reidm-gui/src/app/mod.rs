@@ -98,6 +98,8 @@ pub struct App {
     focus: Option<u64>,
     /// A row the list should scroll to, once (after moving with the keyboard).
     scroll_to: Option<u64>,
+    /// A row whose menu the keyboard asked for: it opens where the row is drawn.
+    menu_for: Option<u64>,
     anchor: Option<u64>,
     search: String,
     sort: SortKey,
@@ -269,6 +271,7 @@ impl App {
             selected: HashSet::new(),
             focus: None,
             scroll_to: None,
+            menu_for: None,
             anchor: None,
             search: String::new(),
             sort: SortKey::Name,
@@ -498,6 +501,10 @@ impl App {
         if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
             return;
         }
+        // Nor does the list take the arrows and Enter from its own menu.
+        if table::menu_is_open(ctx) {
+            return;
+        }
         let (keys, copy, paste) = ctx.input(|i| {
             let keys: Vec<(Key, egui::Modifiers)> = i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect();
             (keys, i.events.contains(&egui::Event::Copy), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
@@ -551,6 +558,12 @@ impl App {
                 // Backspace is the key marked "delete" on a Mac.
                 (Key::Delete, _) if !self.selected.is_empty() => self.ask_remove(),
                 (Key::Backspace, _) if cfg!(target_os = "macos") && !self.selected.is_empty() => self.ask_remove(),
+                (Key::Menu, _) | (Key::F10, _) if key == Key::Menu || m.shift => {
+                    if let Some(id) = self.focus.filter(|id| self.selected.contains(id)) {
+                        (self.scroll_to, self.menu_for) = (Some(id), Some(id));
+                    }
+                }
+                (Key::F, _) if m.command => ctx.memory_mut(|mem| mem.request_focus(toolbar::search_field())),
                 (Key::A, _) if m.command => self.selected = self.vm.ids(&self.snap).collect(),
                 (Key::N, _) if m.command => self.open_add(),
                 (Key::Insert, _) => self.open_add(),
@@ -633,6 +646,8 @@ impl App {
         let Some(choice) = pick else { return false };
         set(choice.as_deref().or(system_language()).unwrap_or("en"));
         self.prefs.language = choice;
+        // Its menu is made once, in the language of that moment: made again, in this one.
+        self.tray = None;
         self.prefs.save();
         true
     }

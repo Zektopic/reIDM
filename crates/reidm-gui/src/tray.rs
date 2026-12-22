@@ -13,6 +13,7 @@
 //! with a request to draw, so the window wakes up for them — even while hidden, when eframe still
 //! runs `App::logic`. Hovering over the icon doesn't wake it.
 
+use crate::i18n::{tr, trf};
 use crate::when_done::Action;
 use std::sync::mpsc::{Receiver, Sender};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -70,12 +71,11 @@ pub struct State {
 
 /// The tooltip: what reIDM is doing, at a glance.
 pub fn tooltip(running: usize, rate: &str) -> String {
-    match (running, rate.is_empty()) {
+    let downloading = trf("{n} downloading", &[("n", &running.to_string())]);
+    match (running, rate) {
         (0, _) => "reIDM".into(),
-        (1, true) => "reIDM — 1 download".into(),
-        (n, true) => format!("reIDM — {n} downloads"),
-        (1, false) => format!("reIDM — 1 download, {rate}"),
-        (n, false) => format!("reIDM — {n} downloads, {rate}"),
+        (_, "") => format!("reIDM — {downloading}"),
+        _ => format!("reIDM — {downloading}, {rate}"),
     }
 }
 
@@ -158,17 +158,17 @@ impl Tray {
     /// Put the icon in the notification area. Call on the window's thread (macOS requires it).
     pub fn new(ctx: &egui::Context) -> Result<Tray, String> {
         let item = |c: Command, text: &str| MenuItem::with_id(c.id(), text, true, None);
-        let show = item(Command::Show, "Show reIDM");
-        let add = item(Command::AddUrl, "Add URL…");
-        let pause = item(Command::PauseAll, "Pause all");
-        let resume = item(Command::ResumeAll, "Resume all");
-        let limiter = CheckMenuItem::with_id(Command::ToggleLimiter.id(), "Speed limiter", true, false, None);
+        let show = item(Command::Show, tr("Show reIDM"));
+        let add = item(Command::AddUrl, tr("Add URL…"));
+        let pause = item(Command::PauseAll, tr("Pause all"));
+        let resume = item(Command::ResumeAll, tr("Resume all"));
+        let limiter = CheckMenuItem::with_id(Command::ToggleLimiter.id(), tr("Speed limiter"), true, false, None);
         let when: Vec<(Action, CheckMenuItem)> = Action::ALL.into_iter().map(|a| (a, CheckMenuItem::with_id(Command::WhenDone(a).id(), a.label(), true, a == Action::None, None))).collect();
-        let when_menu = Submenu::new("When done", false);
+        let when_menu = Submenu::new(tr("When done"), false);
         for (_, c) in &when {
             when_menu.append(c).map_err(|e| e.to_string())?;
         }
-        let quit = item(Command::Quit, "Quit reIDM");
+        let quit = item(Command::Quit, tr("Quit reIDM"));
         let menu = Menu::new();
         menu.append_items(&[&show, &add, &PredefinedMenuItem::separator(), &pause, &resume, &limiter, &when_menu, &PredefinedMenuItem::separator(), &quit]).map_err(|e| e.to_string())?;
 
@@ -202,7 +202,7 @@ impl Tray {
             Some((on, rate)) => {
                 self.limiter.set_enabled(true);
                 self.limiter.set_checked(*on);
-                self.limiter.set_text(if rate.is_empty() { "Speed limiter".to_string() } else { format!("Speed limiter ({rate})") });
+                self.limiter.set_text(if rate.is_empty() { tr("Speed limiter").to_string() } else { trf("Speed limiter ({rate})", &[("rate", rate)]) });
             }
             None => self.limiter.set_enabled(false),
         }
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn the_tooltip_says_what_is_going_on() {
         assert_eq!(tooltip(0, ""), "reIDM");
-        assert_eq!(tooltip(1, ""), "reIDM — 1 download");
-        assert_eq!(tooltip(3, "2.4 MB/s"), "reIDM — 3 downloads, 2.4 MB/s");
+        assert_eq!(tooltip(1, ""), "reIDM — 1 downloading");
+        assert_eq!(tooltip(3, "2.4 MB/s"), "reIDM — 3 downloading, 2.4 MB/s");
     }
 }

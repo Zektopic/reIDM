@@ -138,6 +138,11 @@ impl Window {
         self.settle();
     }
 
+    fn key_with(&mut self, key: Key, modifiers: Modifiers) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        self.settle();
+    }
+
     /// Right of the file name, in the row it is in: over its Status or Size.
     fn beside(&self, name: &str, column: &str) -> Pos2 {
         Pos2::new(self.at(column).x, self.at(name).y + 8.0)
@@ -405,10 +410,55 @@ fn a_second_start_gives_its_links_to_the_open_window() {
 }
 
 #[test]
+fn the_row_menu_and_the_search_are_reached_from_the_keyboard() {
+    let mut w = Window::new(four());
+    w.key_with(Key::F10, Modifiers::SHIFT);
+    assert!(!w.shows("Open containing folder"), "no row to open it for");
+    w.key(Key::ArrowDown);
+    w.key(Key::ArrowDown);
+    assert_eq!(w.selected(), [2]);
+    w.key_with(Key::F10, Modifiers::SHIFT);
+    assert!(w.shows("Open containing folder"));
+    let (menu, row) = (w.at("Open containing folder"), w.at("b.zip"));
+    assert!(menu.y > row.y && menu.y < row.y + 60.0, "at its row: {menu:?}, {row:?}");
+    // The arrows walk the menu, not the list under it: Resume, then Restart…
+    w.key(Key::ArrowDown);
+    w.key(Key::ArrowDown);
+    w.key(Key::Enter);
+    assert_eq!(w.selected(), [2]);
+    assert!(!w.shows("Open containing folder"));
+    assert!(matches!(&w.app.confirm, Some(Confirm::Restart(ids)) if ids == &[2]));
+    w.key(Key::Escape);
+    w.key(Key::Menu);
+    assert!(w.shows("Open containing folder"));
+    w.key(Key::Escape);
+    assert!(!w.shows("Open containing folder"));
+
+    w.key_with(Key::F, Modifiers::COMMAND);
+    w.frame(vec![Event::Text("iso".into())]);
+    w.settle();
+    assert_eq!(w.app.search, "iso");
+}
+
+#[test]
+fn the_menus_and_statuses_follow_the_language() {
+    crate::i18n::set("de");
+    let mut torrent = row(1, "a.zip", "Running", 370);
+    torrent.torrent = Some(crate::model::TorrentRow { peers: 3, ..Default::default() });
+    let mut full = row(2, "b.zip", "Paused", 1);
+    full.waiting_for_space = true;
+    let mut w = Window::new(vec![torrent, full]);
+    assert!(w.shows("Wird geladen · 3 Peers") && w.shows("Wartet auf Speicherplatz") && w.shows("370 B von 1.0 KB"), "{:?}", w.texts);
+    w.app.open_add();
+    w.settle();
+    assert!(w.shows("Durchsuchen…") && w.shows("Download starten"));
+}
+
+#[test]
 fn a_long_list_is_ticked_by_the_range_and_filtered() {
     let mut w = Window::new(four());
     w.app.open_grabber();
-    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if i % 2 == 0 { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
+    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
     (w.app.grab.found, w.app.grab.selected) = ((0..8).map(file).collect(), vec![true; 8]);
     w.settle();
     w.click(w.at("song 1.jpg"));

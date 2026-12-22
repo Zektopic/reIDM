@@ -21,9 +21,9 @@ pub(super) fn folder_row(ui: &mut egui::Ui, width: f32, to: &mut SaveTo, recent:
     let mut browse = false;
     ui.horizontal(|ui| {
         ui.add_sized(Vec2::new(width, 26.0), egui::TextEdit::singleline(&mut to.dir));
-        browse = ui.button("Browse…").clicked();
+        browse = ui.button(tr("Browse…")).clicked();
         if !recent.is_empty() {
-            ui.menu_button("Recent", |ui| {
+            ui.menu_button(tr("Recent"), |ui| {
                 for d in recent {
                     if ui.button(d).clicked() {
                         to.dir = d.clone();

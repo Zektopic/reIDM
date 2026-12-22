@@ -145,7 +145,7 @@ impl App {
                         self.when_done_menu(ui);
                         ui.separator();
                         let on = self.snap.service.settings.as_ref().is_some_and(|s| s.limit_enabled);
-                        if ui.button(if on { "Speed limiter: turn off" } else { "Speed limiter: turn on" }).clicked() {
+                        if ui.button(if on { tr("Speed limiter: turn off") } else { tr("Speed limiter: turn on") }).clicked() {
                             self.toggle_limiter();
                             ui.close();
                         }
@@ -168,7 +168,7 @@ impl App {
                         });
                         ui.checkbox(&mut self.cats_open, tr("Show categories"));
                         if ui
-                            .add_enabled(self.vm.counts.ordered, egui::Checkbox::new(&mut self.prefs.queue_column, "Show each download's place in the queue (#)"))
+                            .add_enabled(self.vm.counts.ordered, egui::Checkbox::new(&mut self.prefs.queue_column, tr("Show each download's place in the queue (#)")))
                             .on_disabled_hover_text("The download service running keeps no queue order; restart reIDM after updating.")
                             .changed()
                         {

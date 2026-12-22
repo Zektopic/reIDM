@@ -293,20 +293,20 @@ impl App {
                                 None => it.url.clone(),
                             };
                             let name = it.name();
-                            pick.tick(ui, &shown, i, ticks[i], RichText::new(&name).size(12.0).color(p.text), &name, |j, on| ticks[j] = on).on_hover_text(hover);
+                            pick.tick(ui, &shown, (i, ticks[i]), RichText::new(&name).size(12.0).color(p.text), &name, |j, on| ticks[j] = on).on_hover_text(hover);
                         });
                     }
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
                     let any = ticks.iter().any(|t| *t);
-                    if ui.add_enabled(any, egui::Button::new("Download")).clicked() {
+                    if ui.add_enabled(any, egui::Button::new(tr("Download"))).clicked() {
                         act = Some(Some(false));
                     }
-                    if ui.add_enabled(any, egui::Button::new("Download later")).clicked() {
+                    if ui.add_enabled(any, egui::Button::new(tr("Download later"))).clicked() {
                         act = Some(Some(true));
                     }
-                    if ui.button("Dismiss").clicked() {
+                    if ui.button(tr("Dismiss")).clicked() {
                         act = Some(None);
                     }
                     if waiting > 0 {

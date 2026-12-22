@@ -45,7 +45,7 @@ impl App {
                     let ext = self.snap.service.extension.clone().filter(|e| e.seconds_ago < 180);
                     let (txt, col, tip) = match &ext {
                         Some(e) => (
-                            format!("Browser: {}", if e.browser.is_empty() { "connected".to_string() } else { e.browser.clone() }),
+                            crate::i18n::trf("Browser: {name}", &[("name", if e.browser.is_empty() { tr("connected") } else { &e.browser })]),
                             p.ok,
                             format!("reIDM's extension {} checked in {}s ago. Downloads started in the browser come here.", e.version, e.seconds_ago),
                         ),
@@ -82,9 +82,9 @@ impl App {
                         }
                         if let Some(u) = &self.update {
                             if u.checking {
-                                ui.label(RichText::new("Checking for updates…").color(p.text_dim).size(12.0));
+                                ui.label(RichText::new(tr("Checking for updates…")).color(p.text_dim).size(12.0));
                             } else if let Some(e) = &u.error {
-                                ui.label(RichText::new("Update check failed").color(p.warn).size(12.0)).on_hover_text(e);
+                                ui.label(RichText::new(tr("Update check failed")).color(p.warn).size(12.0)).on_hover_text(e);
                             }
                         }
                     });

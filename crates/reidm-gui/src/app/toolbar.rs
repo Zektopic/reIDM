@@ -60,7 +60,7 @@ impl App {
                         let mut s = std::mem::take(&mut self.search);
                         // What the tools leave, up to 160: longer labels (German, say) keep their room.
                         let w = (ui.available_width() - 28.0).clamp(80.0, 160.0);
-                        ui.add_sized(Vec2::new(w, 24.0), egui::TextEdit::singleline(&mut s).hint_text(tr("Search…")));
+                        ui.add_sized(Vec2::new(w, 24.0), egui::TextEdit::singleline(&mut s).id(search_field()).hint_text(tr("Search…")));
                         self.search = s;
                         let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
                         icons::search(ui.painter(), sr, p.text_dim);
@@ -68,6 +68,11 @@ impl App {
                 });
             });
     }
+}
+
+/// The search box, for Ctrl+F to find.
+pub(super) fn search_field() -> egui::Id {
+    egui::Id::unique("search")
 }
 
 // ── toolbar button ───────────────────────────────────────────────────────

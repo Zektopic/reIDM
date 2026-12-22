@@ -5,6 +5,7 @@
 //! Only unfinished downloads take part: moving a finished one, or past one, would change
 //! nothing anyone can see.
 
+use crate::i18n::tr;
 use crate::model::{Item, Status};
 use std::collections::{HashMap, HashSet};
 
@@ -28,10 +29,10 @@ impl To {
 
     pub fn label(self) -> &'static str {
         match self {
-            To::Top => "Move to the top",
-            To::Up => "Move up",
-            To::Down => "Move down",
-            To::Bottom => "Move to the bottom",
+            To::Top => tr("Move to the top"),
+            To::Up => tr("Move up"),
+            To::Down => tr("Move down"),
+            To::Bottom => tr("Move to the bottom"),
         }
     }
 }

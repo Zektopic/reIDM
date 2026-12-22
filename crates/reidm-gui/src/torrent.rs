@@ -3,6 +3,7 @@
 //! window) are offered one after another.
 
 use crate::api::Client;
+use crate::i18n::tr;
 use crate::model::size_human;
 use crate::theme::Palette;
 use egui::{RichText, Vec2};
@@ -162,7 +163,7 @@ impl TorrentWindow {
                 ui.label(RichText::new("Or add it straight away — reIDM downloads every file, but those Options › Torrents leaves out.").color(p.text_dim).size(12.0));
                 ui.horizontal(|ui| {
                     let can = self.file.is_some() || !self.url.trim().is_empty();
-                    if ui.add_enabled(can && idle, egui::Button::new("Download all")).clicked() {
+                    if ui.add_enabled(can && idle, egui::Button::new(tr("Download all"))).clicked() {
                         send = Some(false);
                     }
                 });
@@ -189,7 +190,7 @@ impl TorrentWindow {
                 egui::Grid::new("torrent-pick").num_columns(2).striped(true).spacing(Vec2::new(10.0, 4.0)).min_row_height(18.0).show(ui, |ui| {
                     for &i in &shown[range] {
                         let f = &info.files[i];
-                        self.ticks.tick(ui, &shown, i, self.picked[i], &f.path, &f.path, |j, on| self.picked[j] = on);
+                        self.ticks.tick(ui, &shown, (i, self.picked[i]), &f.path, &f.path, |j, on| self.picked[j] = on);
                         ui.label(RichText::new(size_human(f.size)).color(p.text_dim).size(12.0));
                         ui.end_row();
                     }
@@ -198,10 +199,10 @@ impl TorrentWindow {
             ui.separator();
             ui.horizontal(|ui| {
                 let any = self.picked.iter().any(|b| *b);
-                if ui.add_enabled(any && idle, egui::Button::new(RichText::new("Download").strong())).clicked() {
+                if ui.add_enabled(any && idle, egui::Button::new(RichText::new(tr("Download")).strong())).clicked() {
                     send = Some(false);
                 }
-                if ui.add_enabled(any && idle, egui::Button::new("Download later")).clicked() {
+                if ui.add_enabled(any && idle, egui::Button::new(tr("Download later"))).clicked() {
                     send = Some(true);
                 }
                 if self.sending.is_some() {

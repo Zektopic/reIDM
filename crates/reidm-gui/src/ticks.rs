@@ -2,6 +2,7 @@
 //! everything in between along, a filter narrows the list, and All, None and Invert mean what
 //! the filter shows. What it hides keeps its tick.
 
+use crate::i18n::tr;
 use std::sync::Arc;
 
 /// What a list's ticks need between frames, besides the ticks. A new list starts a new one.
@@ -40,19 +41,19 @@ impl Ticks {
     /// The filter's field, and the buttons for everything shown.
     pub fn bar(&mut self, ui: &mut egui::Ui) -> Option<Change> {
         let mut change: Option<Change> = None;
-        for (name, c) in [("All", (|_| true) as Change), ("None", |_| false), ("Invert", |on| !on)] {
+        for (name, c) in [(tr("All"), (|_| true) as Change), (tr("None"), |_| false), (tr("Invert"), |on| !on)] {
             if ui.button(name).clicked() {
                 change = Some(c);
             }
         }
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter").desired_width(160.0))
+        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr("Filter")).desired_width(160.0))
             .on_hover_text("Words of the name, *.flac for a type, >100MB or <5MB for a size. The buttons are for what is shown; with Shift, a click ticks everything from the last one clicked.");
         change
     }
 
-    /// Row `i`'s box, which `on` says is ticked or not. `name` is what a screen reader says, for
+    /// The box of a row, which is ticked or not. `name` is what a screen reader says, for
     /// a box whose `text` doesn't; `set` is given every row a click changes.
-    pub fn tick(&mut self, ui: &mut egui::Ui, shown: &[usize], i: usize, on: bool, text: impl Into<egui::WidgetText>, name: &str, mut set: impl FnMut(usize, bool)) -> egui::Response {
+    pub fn tick(&mut self, ui: &mut egui::Ui, shown: &[usize], (i, on): (usize, bool), text: impl Into<egui::WidgetText>, name: &str, mut set: impl FnMut(usize, bool)) -> egui::Response {
         let mut now = on;
         let r = ui.checkbox(&mut now, text.into());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), now, name));

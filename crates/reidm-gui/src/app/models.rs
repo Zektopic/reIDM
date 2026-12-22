@@ -124,7 +124,7 @@ impl App {
                         for &i in shown.iter() {
                             let f = &l.files[i];
                             ui.horizontal(|ui| {
-                                m.pick.tick(ui, &shown, i, m.ticks[i], RichText::new(&f.path).size(12.0).color(p.text), &f.path, |j, on| m.ticks[j] = on);
+                                m.pick.tick(ui, &shown, (i, m.ticks[i]), RichText::new(&f.path).size(12.0).color(p.text), &f.path, |j, on| m.ticks[j] = on);
                                 ui.label(RichText::new(size_human(f.size)).size(12.0).color(p.text_dim));
                             });
                         }

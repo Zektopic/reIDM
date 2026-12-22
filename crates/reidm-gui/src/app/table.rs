@@ -1,6 +1,7 @@
 //! The download list and its right-click menu.
 
 use super::*;
+use crate::i18n::trf;
 use crate::prefs::Col;
 use crate::queue::To;
 
@@ -19,6 +20,8 @@ impl App {
                 let mut drag_from: Option<u64> = None;
                 let mut open_req: Option<u64> = None;
                 let mut ctx_menu: Option<u64> = None;
+                // Where, when the keyboard asked for it.
+                let mut menu_at: Option<egui::Pos2> = None;
                 let mut ctx_cmd: Option<CtxCmd> = None;
                 let mut sort_click: Option<SortKey> = None;
                 let mut toggle_all = false;
@@ -253,7 +256,7 @@ impl App {
                                     Col::Size => {
                                         row.col(|ui| {
                                             let t = match it.size {
-                                                Some(sz) if it.status != Status::Done && it.downloaded > 0 => format!("{} of {}", size_human(it.downloaded), size_human(sz)),
+                                                Some(sz) if it.status != Status::Done && it.downloaded > 0 => trf("{done} of {size}", &[("done", &size_human(it.downloaded)), ("size", &size_human(sz))]),
                                                 Some(sz) => size_human(sz),
                                                 None => tr("Unknown").to_string(),
                                             };
@@ -272,11 +275,11 @@ impl App {
                                                 _ if it.waiting_for_space => state,
                                                 _ if it.seeding() => {
                                                     let t = it.torrent.as_ref().unwrap();
-                                                    format!("Seeding · ratio {:.2} · {} peer{}", it.ratio().unwrap_or(0.0), t.peers, if t.peers == 1 { "" } else { "s" })
+                                                    format!("{} · {} · {}", tr("Seeding"), trf("ratio {ratio}", &[("ratio", &format!("{:.2}", it.ratio().unwrap_or(0.0)))]), peers(t.peers))
                                                 }
                                                 _ if it.status == Status::Running && it.torrent.is_some() => {
                                                     let p = it.torrent.as_ref().map_or(0, |t| t.peers);
-                                                    format!("Downloading · {p} peer{}", if p == 1 { "" } else { "s" })
+                                                    format!("{} · {}", it.status.label(), peers(p))
                                                 }
                                                 _ if it.status == Status::Running && n > 1 => format!("{} ({n})", it.status.label()),
                                                 _ => state,
@@ -353,6 +356,12 @@ impl App {
                                             ui.label(RichText::new(it.average_rate().map(rate_human).unwrap_or_default()).size(12.0).color(p.text_dim));
                                         });
                                     }
+                                }
+                            }
+                            if self.menu_for == Some(id) {
+                                if let Some(r) = &on_name {
+                                    self.menu_for = None;
+                                    (ctx_menu, menu_at) = (Some(id), Some(r.rect.left_bottom() + Vec2::new(28.0, 0.0)));
                                 }
                             }
                             for resp in on_name.into_iter().chain(Some(row.response())) {
@@ -434,10 +443,10 @@ impl App {
                     self.focus = Some(id);
                     // Asked before, never inside `memory_mut`: both take egui's one lock, and until
                     // 0.31 this froze the window for good at every right-click.
-                    let at = ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default();
-                    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("ctxmenu-for"), (id, at)));
+                    let at = menu_at.or(ctx.input(|i| i.pointer.hover_pos())).unwrap_or_default();
+                    ctx.memory_mut(|m| m.data.insert_temp(row_menu(), (id, at)));
                 }
-                if let Some((id, pos)) = ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for"))) {
+                if let Some((id, pos)) = ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(row_menu())) {
                     // Which moves would change anything, for the queue entries below.
                     let picked: HashSet<u64> = self.selected.iter().copied().filter(|i| self.vm.places.contains_key(i)).collect();
                     let moves: Vec<(To, bool)> = if self.vm.counts.ordered && !picked.is_empty() {
@@ -453,8 +462,14 @@ impl App {
                                 egui::Frame::popup(ui.style()).show(ui, |ui| ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
                                     egui::containers::menu::menu_style(ui.style_mut());
                                     ui.set_width(230.0);
+                                    // From the keyboard, the arrows go on from its first entry.
+                                    let mut first = menu_at.is_some();
                                     let mut pick = |ui: &mut egui::Ui, label: &str, cmd: CtxCmd| {
-                                        if ui.button(label).clicked() {
+                                        let r = ui.button(label);
+                                        if std::mem::take(&mut first) {
+                                            r.request_focus();
+                                        }
+                                        if r.clicked() {
                                             ctx_cmd = Some(cmd);
                                         }
                                     };
@@ -496,7 +511,7 @@ impl App {
                                         }
                                         for (q, name) in &named {
                                             if it.queue != Some(*q) {
-                                                pick(ui, &format!("Move to {name}"), CtxCmd::ToQueue(*q, name.clone()));
+                                                pick(ui, &trf("Move to {name}", &[("name", name)]), CtxCmd::ToQueue(*q, name.clone()));
                                             }
                                         }
                                     }
@@ -526,10 +541,10 @@ impl App {
                             // Close on any click elsewhere, or once a command was picked.
                             let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && ctx_menu.is_none();
                             if ctx_cmd.is_some() || clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for")));
+                                ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(row_menu()));
                             }
                         }
-                        None => ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(egui::Id::unique("ctxmenu-for"))),
+                        None => ctx.memory_mut(|m| m.data.remove::<(u64, egui::Pos2)>(row_menu())),
                     }
                 }
                 match ctx_cmd {
@@ -568,6 +583,19 @@ impl App {
                 }
             }));
     }
+}
+
+/// Where the open row menu is remembered: its row and its corner.
+fn row_menu() -> egui::Id {
+    egui::Id::unique("ctxmenu-for")
+}
+
+pub(super) fn menu_is_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.data.get_temp::<(u64, egui::Pos2)>(row_menu())).is_some()
+}
+
+fn peers(n: u32) -> String {
+    if n == 1 { tr("1 peer").into() } else { trf("{n} peers", &[("n", &n.to_string())]) }
 }
 
 /// More columns than fit the window are reached by scrolling sideways.

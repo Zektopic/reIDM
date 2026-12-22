@@ -192,7 +192,7 @@ impl App {
                             ui.label(RichText::new(format!("up {}", rate_human(up))).size(13.0).color(p.text_dim));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Open").on_hover_text("Show reIDM's window").clicked() {
+                            if ui.small_button(tr("Open")).on_hover_text("Show reIDM's window").clicked() {
                                 show_main = true;
                             }
                         });

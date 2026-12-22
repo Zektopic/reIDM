@@ -137,7 +137,12 @@ pub fn tr(s: &'static str) -> &'static str {
 
 /// `template` in the language in use, with each `{name}` replaced by its value.
 pub fn trf(template: &'static str, args: &[(&str, &str)]) -> String {
-    let mut s = tr(template).to_string();
+    filled(tr(template), args)
+}
+
+/// `template` as it is, with each `{name}` replaced by its value.
+pub fn filled(template: &str, args: &[(&str, &str)]) -> String {
+    let mut s = template.to_string();
     for (name, value) in args {
         s = s.replace(&format!("{{{name}}}"), value);
     }
