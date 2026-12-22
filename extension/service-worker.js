@@ -1299,6 +1299,7 @@ function cleanFormat(f) {
     drc: !!f.drc,
     kind: short(f.kind, 40),
     url: okUrl(f.url) ? f.url : null,
+    manifest: okUrl(f.manifest) ? f.manifest : null,
   };
 }
 const cleanFormats = (list) => (Array.isArray(list) ? list.slice(0, MAX_FORMATS).map(cleanFormat).filter(Boolean) : undefined);
@@ -1379,7 +1380,11 @@ function codecNames(codecs) {
 }
 
 // Both read a page's own text, so both go through it once, forwards, whatever is in it: while the
-// worker is busy no held download is answered, in any tab.
+// worker is busy no held download is answered, in any tab. inject.js has the same two, for what only
+// the page can read.
+//
+// Every quality keeps its manifest's address, and is fetched by it: a quality's own playlist often has
+// the picture alone, its sound being in another, and most of DASH's have no address of their own.
 
 function parseHLS(body, baseUrl) {
   const out = [];
@@ -1388,19 +1393,23 @@ function parseHLS(body, baseUrl) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-STREAM-INF')) {
       const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
-      const bw = /BANDWIDTH=(\d+)/i.exec(line);
+      // The average first, as yt-dlp does, which is asked for a quality by it.
+      const bw = /AVERAGE-BANDWIDTH=(\d+)/i.exec(line) || /BANDWIDTH=(\d+)/i.exec(line);
       const codecs = /CODECS="([^"]+)"/i.exec(line);
       const name = /NAME="([^"]+)"/i.exec(line);
       const n = codecNames(codecs && codecs[1]);
+      const audioOnly = !res && !n.video && !!n.audio;
       variant = {
-        quality: name ? name[1] : res ? `${res[2]}p` : null,
+        quality: name ? name[1] : res ? `${res[2]}p` : audioOnly && bw ? `${Math.round(bw[1] / 1000)}k` : null,
         width: res ? Number(res[1]) : null,
         height: res ? Number(res[2]) : null,
         bitrate: bw ? Number(bw[1]) : null,
         videoCodec: n.video,
         audioCodec: n.audio,
         codecs: codecs ? codecs[1] : null,
+        audioOnly,
         kind: 'hls-variant',
+        manifest: baseUrl,
       };
     } else if (variant && line && !line.startsWith('#')) {
       out.push({ ...variant, url: new URL(line, baseUrl).href });
@@ -1412,39 +1421,33 @@ function parseHLS(body, baseUrl) {
 }
 
 function parseDASH(body, baseUrl) {
-  const OPEN = '<Representation';
-  const CLOSE = '</Representation>';
   const out = [];
-  for (let at = body.indexOf(OPEN); at >= 0 && out.length < MAX_FORMATS; at = body.indexOf(OPEN, at)) {
-    const end = body.indexOf('>', at);
-    if (end < 0) break;
-    const tag = body.slice(at + OPEN.length, end);
-    at = end + 1;
-    if (!/^\s/.test(tag)) continue; // another element, such as <RepresentationIndex>
-    let inside = '';
-    if (!tag.endsWith('/')) {
-      const close = body.indexOf(CLOSE, at);
-      if (close < 0) break;
-      inside = body.slice(at, close);
-      at = close + CLOSE.length;
+  let set = ''; // the set a quality is in: what stands there counts for each of its qualities
+  const tags = /<(AdaptationSet|Representation)\b([^<>]*)>/g;
+  for (let m; out.length < MAX_FORMATS && (m = tags.exec(body));) {
+    if (m[1] === 'AdaptationSet') {
+      set = m[2];
+      continue;
     }
-    const attr = (n) => {
-      const r = new RegExp(`\\b${n}="([^"]*)"`, 'i').exec(tag);
-      return r ? r[1] : null;
-    };
-    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(inside);
+    const attr = (n) => (new RegExp(`\\b${n}="([^"]*)"`).exec(m[2]) || new RegExp(`\\b${n}="([^"]*)"`).exec(set) || [])[1] || null;
+    const mime = attr('mimeType') || attr('contentType');
+    if (mime && !/^(video|audio)/.test(mime)) continue; // subtitles, pictures for the seek bar
+    const audioOnly = /^audio/.test(mime || '');
+    const height = attr('height');
+    const bitrate = Number(attr('bandwidth')) || null;
     const n = codecNames(attr('codecs'));
     out.push({
-      quality: attr('height') ? `${attr('height')}p` : attr('id'),
+      quality: height ? `${height}p` : bitrate ? `${Math.round(bitrate / 1000)}k` : attr('id'),
       width: attr('width') ? Number(attr('width')) : null,
-      height: attr('height') ? Number(attr('height')) : null,
-      bitrate: attr('bandwidth') ? Number(attr('bandwidth')) : null,
-      mime: attr('mimeType'),
+      height: height ? Number(height) : null,
+      bitrate,
+      mime,
       codecs: attr('codecs'),
       videoCodec: n.video,
       audioCodec: n.audio,
-      url: base ? new URL(base[1], baseUrl).href : baseUrl.split('#')[0],
+      audioOnly,
       kind: 'dash-representation',
+      manifest: baseUrl,
     });
   }
   return out;
@@ -1783,14 +1786,33 @@ async function downloadVideoPage(page, title, f, ctx) {
   return r;
 }
 
-const isYouTube = (u) => /^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(u || '');
-const isHlsFormat = (f, url) => f.kind === 'hls-variant' || /mpegurl/i.test(f.mime || '') || /\.m3u8(\?|#|$)/i.test(url || '');
+/** The best picture and sound there is, joined: for a stream nothing more is known of. */
+const BEST = 'bestvideo*+bestaudio/best';
 
 /**
- * The user picked a format in the picker. On YouTube it goes through reIDM's yt-dlp; an HLS
- * variant elsewhere too (on its own it is a playlist file, not a video); anything else with an
- * address is just a download. What the page told the picker is checked here: a script on the
- * page could have posted a "format" pointing at another site.
+ * The yt-dlp selector for one quality of a manifest: what the row said, by its height, codec and
+ * bitrate, with the best sound where it has none of its own. Then anything at that height, then the
+ * best there is, should yt-dlp know the stream by other numbers.
+ */
+function manifestFormat(f) {
+  const upTo = (what, n) => (n > 0 ? `[${what}<=${Math.ceil(n)}]` : '');
+  const rate = upTo('tbr', f.bitrate / 1000);
+  if (f.audioOnly) return [...new Set([`ba${rate}`, 'ba', 'b'])].join('/');
+  const height = upTo('height', f.height);
+  const codec = /\b(avc1|avc3|hvc1|hev1|vp09|vp9|av01)\b/.exec(f.codecs || '');
+  const caps = new Set([`${height}${codec ? `[vcodec^=${codec[1]}]` : ''}${rate}`, height, '']);
+  return [...caps].map((c) => `bv*${c}+ba/b${c}`).join('/');
+}
+
+const isYouTube = (u) => /^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(u || '');
+/** A manifest, by its address or by what the page or its server calls it (a MIME type, a kind): on its
+ *  own a list of pieces, not a video. */
+const isStream = (url, ...said) => said.includes('stream') || said.some((t) => MANIFEST_MIME.test(t || '')) || MANIFEST_EXT.test(manifestKey(url));
+
+/**
+ * The user picked a format in the picker. On YouTube it goes through reIDM's yt-dlp; a quality of a
+ * stream elsewhere too; anything else with an address is just a download. What the page told the
+ * picker is checked here: a script on the page could have posted a "format" pointing at another site.
  */
 async function downloadFormat(msg, sender) {
   const f = cleanFormat(msg.format) || {};
@@ -1803,10 +1825,11 @@ async function downloadFormat(msg, sender) {
     return downloadVideoPage(msg.page, title, f, ctx);
   }
   const url = okUrl(msg.url) ? msg.url : null;
+  // The frame that plays it is what its site expects to be asked from, not the page around it.
+  const frame = { ...ctx, url: frameUrl };
+  if (f.manifest) return downloadVideoPage(f.manifest, title, { ...f, ytdlp: manifestFormat(f) }, frame);
   if (!url) return { ok: false, error: 'this format has no address to download from' };
-  if (isHlsFormat(f, url)) {
-    return downloadVideoPage(url, title, { ...f, ytdlp: 'best' }, ctx);
-  }
+  if (isStream(url, f.mime, f.kind)) return downloadVideoPage(url, title, { ...f, ytdlp: BEST }, frame);
   await settingsReady;
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = formatFilename(title, f, url);
@@ -1841,10 +1864,15 @@ async function downloadFormat(msg, sender) {
 async function queueMedia(items, tabId, incognito = false) {
   const ctx = await tabContext(tabId, incognito);
   const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS_PER_MESSAGE).filter((it) => it && okUrl(it.url));
-  const results = await Promise.all(list.map((it) => (it.video
-    ? downloadVideoPage(it.url, short(it.title), null, ctx)
+  await mediaReady;
+  const seen = mediaByTab.get(tabId) || new Map();
+  const results = await Promise.all(list.map((it) => {
+    if (it.video) return downloadVideoPage(it.url, short(it.title), null, ctx);
+    const { kind, mime } = seen.get(it.url) || {};
+    if (!it.typed && isStream(it.url, kind, mime)) return downloadVideoPage(it.url, short(ctx.tab && ctx.tab.title), { ytdlp: BEST }, ctx);
     // An address typed into the popup has nothing to do with the page behind it.
-    : addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined }))));
+    return addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined });
+  }));
   const done = results.filter((r) => r.ok && !r.cancelled).length;
   const failed = results.filter((r) => !r.ok && !r.cancelled);
   if (done) flashBadge('✓', '#2ea053', 2500);

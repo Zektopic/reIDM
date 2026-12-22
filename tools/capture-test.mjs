@@ -54,10 +54,15 @@
 //      a slow form's file stays with the browser;
 //      programs with a disguised name ask, "Never on this site" covers what a page starts elsewhere,
 //      and a dialog that vanishes doesn't block the next one.
+//  17. videos: a quality of an HLS stream whose sound is apart, and of a DASH video, is asked for by
+//      its manifest, so that it comes whole; a stream ticked in the popup is a video, not a playlist.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
-// REIDM_ONLY_GRABBER=1 runs check 9 only, REIDM_ONLY_SAFETY=1 check 16 only; KEEP=1 keeps the temporary profile and logs.
+// REIDM_ONLY_GRABBER=1 runs check 9 only, REIDM_ONLY_SAFETY=1 check 16 only, REIDM_ONLY_VIDEO=1 check
+// 17 only; KEEP=1 keeps the temporary profile and logs.
+//
+// yt-dlp is a stand-in that notes what it was asked for: nothing here reaches the internet.
 //
 // Usage (needs a display; use xvfb-run on a headless machine):
 //   cargo build -p reidm -p reidm-host
@@ -227,6 +232,28 @@ setInterval(() => fetch('/hls/master.m3u8').then(r => r.text()).then(() => fetch
 </script>`;
 const MASTER = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"\nmedia.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmedia.m3u8?hd\n';
 const MEDIA_PLAYLIST = '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg1.ts\n';
+// Check 17. A film whose sound is a playlist of its own, so that a quality's own address has only the
+// picture; and one in DASH, whose qualities have no address but the manifest's. Two of its three
+// pictures are written as elements without a content, and what kind each is stands on the set.
+const SPLIT = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="snd",NAME="English",DEFAULT=YES,URI="split-audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2200000,AVERAGE-BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="snd"
+split-720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5200000,AVERAGE-BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="snd"
+split-1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=140800,CODECS="mp4a.40.2",AUDIO="snd"
+split-audio.m3u8
+`;
+const MPD = `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period>
+<AdaptationSet mimeType="video/mp4"><SegmentTemplate media="v$RepresentationID$-$Number$.m4s" initialization="v$RepresentationID$.mp4" duration="4"/>
+<Representation id="1" codecs="avc1.4d401f" width="1280" height="720" bandwidth="2000000"/>
+<Representation id="2" codecs="avc1.640028" width="1920" height="1080" bandwidth="5000000"/>
+<Representation id="3" codecs="avc1.4d401e" width="640" height="360" bandwidth="800000"><BaseURL>low/</BaseURL></Representation></AdaptationSet>
+<AdaptationSet mimeType="audio/mp4"><Representation id="4" codecs="mp4a.40.2" bandwidth="128000"/></AdaptationSet>
+<AdaptationSet mimeType="application/ttml+xml"><Representation id="5" bandwidth="1000"/></AdaptationSet>
+</Period></MPD>`;
+const FILM = (manifest) => `<!doctype html><title>A film</title><video style="display:block;width:640px;height:360px"></video>
+<script>fetch('${manifest}');</script>`;
 // A single-page video site: a relative manifest fetch, then another video after pushState (M21, M22).
 const hlsBody = (n) => '#EXTM3U\n' + Array.from({ length: n }, (_, i) => `#EXT-X-STREAM-INF:BANDWIDTH=${(i + 1) * 500000},RESOLUTION=${(i + 1) * 320}x${(i + 1) * 180}\nv${i}.m3u8\n`).join('');
 const SPA = `<!doctype html><title>spa</title><script>fetch('hls/a.m3u8');
@@ -292,7 +319,8 @@ const site = http.createServer((req, res) => {
   }
   log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
   if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
-  const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>' }[u.pathname];
+  const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
+    '/film/hls': FILM('/hls/split.m3u8'), '/film/dash': FILM('/dash/film.mpd') }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end(page);
@@ -300,6 +328,10 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/hls/master.m3u8' || u.pathname === '/hls/media.m3u8') {
     res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
     return res.end(u.pathname === '/hls/master.m3u8' ? MASTER : MEDIA_PLAYLIST);
+  }
+  if (u.pathname === '/hls/split.m3u8' || u.pathname === '/dash/film.mpd') {
+    res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.mpd') ? 'application/dash+xml' : 'application/vnd.apple.mpegurl' });
+    return res.end(u.pathname.endsWith('.mpd') ? MPD : SPLIT);
   }
   if (u.pathname === '/spa/hls/a.m3u8' || u.pathname === '/spa/hls/b.m3u8') {
     res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
@@ -407,6 +439,28 @@ const site = http.createServer((req, res) => {
 // ── reIDM ───────────────────────────────────────────────────────────────
 
 const env = { ...process.env, REIDM_DATA_DIR: DATA, RUST_LOG: 'reidm=info,reidm_core=info' };
+
+// A stand-in for yt-dlp (and the JavaScript runtime reIDM would fetch for it): it notes its arguments,
+// one run a line, and saves a few bytes under the name it was given. A shell script, so not on Windows.
+const TOOLS = path.join(DATA, 'tools');
+if (!WIN) {
+  fs.mkdirSync(TOOLS, { recursive: true });
+  fs.writeFileSync(path.join(TOOLS, 'yt-dlp'), `#!/bin/sh
+echo "$*" >> "$(dirname "$0")/runs.txt"
+out=""; home=""; prev=""
+for a in "$@"; do
+  [ "$prev" = "-o" ] && out="$a"
+  [ "$prev" = "-P" ] && case "$a" in home:*) home="\${a#home:}" ;; esac
+  prev="$a"
+done
+file="$home/$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')"
+echo "REIDM-NAME $file"
+printf video > "$file"
+echo "REIDM-FILE $file"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(TOOLS, 'yt-dlp.version'), 'test');
+  fs.writeFileSync(path.join(TOOLS, 'deno'), '#!/bin/sh\n', { mode: 0o755 });
+}
 let daemon = null;
 async function startDaemon() {
   daemon = spawn(path.join(BIN, `reidm${EXE}`), ['daemon', '--dir', REIDM_DL], { env, stdio: ['ignore', 'ignore', 'inherit'] });
@@ -1288,6 +1342,69 @@ async function videoButtonChecks() {
   check('the picker lists the YouTube qualities, Best first', !!ytRows && /Best/.test(ytRows.rows[0]) && ytRows.rows.some((t) => /360p/.test(t)), JSON.stringify(ytRows && ytRows.rows));
 }
 
+/** The button's picker in the current page, opened: what its rows say. */
+async function openPicker() {
+  const up = await waitFor('the button', () => inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); return !!h && h.__wrap.style.display !== 'none'; })()`), 15000);
+  if (!up) return null;
+  await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); if (h.__wrap.querySelector('.panel').hidden) h.__wrap.querySelector('.btn').click(); return true; })()`);
+  await sleep(1500); // the page and the worker both answer
+  return inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); return [...h.__wrap.querySelectorAll('.row')].map((r) => r.textContent); })()`);
+}
+const pickRow = (re) => inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); const r = [...h.__wrap.querySelectorAll('.row')].find((x) => ${re}.test(x.textContent)); if (r) r.click(); return !!r; })()`);
+
+/** The popup, over the open tab whose address ends in `where`. */
+async function popupOver(where) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  await cdp.send('Page.enable', {}, sessionId);
+  // Opened as a tab, the popup would take itself for the page the user is on.
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ const real = chrome.tabs.query.bind(chrome.tabs); chrome.tabs.query = async (q) => (q.active ? (await real({})).filter((t) => t.url.endsWith(${JSON.stringify(where)})).slice(0, 1) : real(q)); }` }, sessionId);
+  await cdp.send('Page.navigate', { url: `chrome-extension://${EXT_ID}/popup.html` }, sessionId);
+  await sleep(1200);
+  const run = async (expression) => (await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
+  return { run, targetId, close: () => cdp.send('Target.closeTarget', { targetId }).catch(() => {}) };
+}
+
+const asVideo = (i) => i && { url: i.request.url.replace(onRoot(), ''), format: (i.request.media || {}).format, name: path.basename(i.path), referer: i.request.referer };
+/** What reIDM has that is not in `before`, once it has something. */
+const added = (before) => waitFor('a new download in reIDM', async () => (await reidmItems()).find((i) => !before.has(i.id)), 8000);
+const ids = async () => new Set((await reidmItems()).map((i) => i.id));
+
+/** Check 17, with the dialog off unless a check says otherwise. */
+async function videoChecks() {
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await streamChecks();
+}
+
+/** The sound of a stream, and its picture, are asked for together. */
+async function streamChecks() {
+  for (const [where, manifest, low, high] of [
+    ['/film/hls', '/hls/split.m3u8', /^720p/, 'bv*[height<=720][vcodec^=avc1][tbr<=2000]+ba/b[height<=720][vcodec^=avc1][tbr<=2000]/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b'],
+    ['/film/dash', '/dash/film.mpd', /^720p/, 'bv*[height<=720][vcodec^=avc1][tbr<=2000]+ba/b[height<=720][vcodec^=avc1][tbr<=2000]/bv*[height<=720]+ba/b[height<=720]/bv*+ba/b'],
+  ]) {
+    await openPage(`${onRoot()}${where}`);
+    const rows = await openPicker();
+    const heights = (rows || []).map((r) => (/^\d+p/.exec(r) || [])[0]).filter(Boolean);
+    check(`${where}: the picker lists each quality once`, JSON.stringify(heights) === JSON.stringify(where.endsWith('dash') ? ['1080p', '720p', '360p'] : ['1080p', '720p']), JSON.stringify(rows));
+    const before = await ids();
+    await pickRow(low);
+    const got = asVideo(await added(before));
+    check(`${where}: 720p is asked for by the manifest, picture and sound`, !!got && got.url === manifest && got.format === high && /^A film 720p/.test(got.name), JSON.stringify(got));
+    const was = await ids();
+    await pickRow(/^1[24][18]k/);
+    const snd = asVideo(await added(was));
+    check(`${where}: the sound alone`, !!snd && snd.url === manifest && /^ba\[tbr<=1(28|41)\]\/ba\/b$/.test(snd.format), JSON.stringify(snd));
+  }
+  // Ticked in the popup.
+  const pop = await popupOver('/film/hls');
+  const listed = await pop.run(`[...document.querySelectorAll('#mediaList .row')].map((r) => r.textContent)`);
+  const before = await ids();
+  await pop.run(`(() => { for (const c of document.querySelectorAll('#mediaList input')) c.checked = /split\\.m3u8/.test(c.closest('.row').textContent); document.getElementById('downloadSelected').click(); return true; })()`);
+  const got = asVideo(await added(before));
+  check('popup: a ticked stream is a video, named after the page', !!got && got.url === '/hls/split.m3u8' && got.format === 'bestvideo*+bestaudio/best' && /^A film/.test(got.name), JSON.stringify({ got, listed }));
+  await pop.close();
+}
+
 /** Check 16, with the dialog off unless a check says otherwise. */
 async function safetyChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
@@ -1574,6 +1691,7 @@ async function main() {
   check('the service reports the extension as connected', !!seen, seen ? `version ${seen.version}` : `expected ${want}`);
   if (process.env.REIDM_ONLY_GRABBER) return grabberChecks();
   if (process.env.REIDM_ONLY_SAFETY) return safetyChecks();
+  if (process.env.REIDM_ONLY_VIDEO) return videoChecks();
 
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
@@ -1705,6 +1823,7 @@ async function main() {
   await mediaChecks();
   await videoButtonChecks();
   await safetyChecks();
+  await videoChecks();
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
   // 7. reIDM stopped; the native host starts it

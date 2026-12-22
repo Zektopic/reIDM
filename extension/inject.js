@@ -104,66 +104,71 @@
     return out;
   }
 
+  // The two below are the service worker's `parseHLS` and `parseDASH`, which say why.
+
   /** HLS master playlist -> one entry per `#EXT-X-STREAM-INF`. */
   function formatsFromHLS(body, baseUrl) {
     const out = [];
-    const lines = body.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-      const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
-      const bw = /BANDWIDTH=(\d+)/i.exec(line);
-      const codecs = /CODECS="([^"]+)"/i.exec(line);
-      const name = /NAME="([^"]+)"/i.exec(line);
-      // The URI is on the following non-comment line.
-      let uri = null;
-      for (let k = i + 1; k < lines.length; k++) {
-        const t = lines[k].trim();
-        if (t && !t.startsWith('#')) { uri = t; break; }
+    let variant = null;
+    for (const raw of body.split('\n')) {
+      const line = raw.trim();
+      if (line.startsWith('#EXT-X-STREAM-INF')) {
+        const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
+        const bw = /AVERAGE-BANDWIDTH=(\d+)/i.exec(line) || /BANDWIDTH=(\d+)/i.exec(line);
+        const codecs = /CODECS="([^"]+)"/i.exec(line);
+        const name = /NAME="([^"]+)"/i.exec(line);
+        const names = codecNames(codecs && codecs[1]);
+        const audioOnly = !res && !names.video && !!names.audio;
+        variant = {
+          quality: name ? name[1] : res ? `${res[2]}p` : audioOnly && bw ? `${Math.round(bw[1] / 1000)}k` : null,
+          width: res ? Number(res[1]) : null,
+          height: res ? Number(res[2]) : null,
+          bitrate: bw ? Number(bw[1]) : null,
+          videoCodec: names.video,
+          audioCodec: names.audio,
+          codecs: codecs ? codecs[1] : null,
+          audioOnly,
+          kind: 'hls-variant',
+          manifest: baseUrl,
+        };
+      } else if (variant && line && !line.startsWith('#')) {
+        out.push({ ...variant, url: absolute(line, baseUrl) });
+        variant = null;
       }
-      const names = codecNames(codecs && codecs[1]);
-      out.push({
-        quality: name ? name[1] : res ? `${res[2]}p` : null,
-        width: res ? Number(res[1]) : null,
-        height: res ? Number(res[2]) : null,
-        bitrate: bw ? Number(bw[1]) : null,
-        videoCodec: names.video,
-        audioCodec: names.audio,
-        codecs: codecs ? codecs[1] : null,
-        url: uri ? absolute(uri, baseUrl) : null,
-        kind: 'hls-variant',
-      });
     }
     return out;
   }
 
-  /** DASH MPD -> one entry per `<Representation>`. */
+  /** DASH MPD -> one entry per `<Representation>` of picture or sound. */
   function formatsFromDASH(body, baseUrl) {
     const out = [];
     // A full XML parse is not needed and DOMParser on a hostile body is avoidable work;
     // the attributes a picker needs are flat and regular.
-    const re = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
-    let m;
-    while ((m = re.exec(body))) {
-      const attrs = m[1];
-      const inner = m[2];
-      const attr = (n) => {
-        const r = new RegExp(`${n}="([^"]*)"`, 'i').exec(attrs);
-        return r ? r[1] : null;
-      };
-      const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(inner);
+    let set = '';
+    const tags = /<(AdaptationSet|Representation)\b([^<>]*)>/g;
+    for (let m; (m = tags.exec(body));) {
+      if (m[1] === 'AdaptationSet') {
+        set = m[2];
+        continue;
+      }
+      const attr = (n) => (new RegExp(`\\b${n}="([^"]*)"`).exec(m[2]) || new RegExp(`\\b${n}="([^"]*)"`).exec(set) || [])[1] || null;
+      const mime = attr('mimeType') || attr('contentType');
+      if (mime && !/^(video|audio)/.test(mime)) continue;
+      const height = attr('height');
+      const bitrate = Number(attr('bandwidth')) || null;
       const names = codecNames(attr('codecs'));
       out.push({
-        quality: attr('height') ? `${attr('height')}p` : attr('id'),
+        quality: height ? `${height}p` : bitrate ? `${Math.round(bitrate / 1000)}k` : attr('id'),
         width: attr('width') ? Number(attr('width')) : null,
-        height: attr('height') ? Number(attr('height')) : null,
-        bitrate: attr('bandwidth') ? Number(attr('bandwidth')) : null,
-        mime: attr('mimeType'),
+        height: height ? Number(height) : null,
+        bitrate,
+        mime,
         codecs: attr('codecs'),
         videoCodec: names.video,
         audioCodec: names.audio,
-        url: base ? absolute(base[1], baseUrl) : baseUrl.split('#')[0],
+        audioOnly: /^audio/.test(mime || ''),
         kind: 'dash-representation',
+        manifest: baseUrl,
       });
     }
     return out;

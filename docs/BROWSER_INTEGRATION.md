@@ -178,7 +178,8 @@ Click the reIDM icon in the toolbar to see:
   the reason), or *not downloaded*;
 - **Media on this page** — video and audio the extension has seen, with type and size.
   **Download selected** hands over what you tick, each through the *Download file info* dialog;
-  it carries on after the popup closes;
+  it carries on after the popup closes. A stream arrives as a video in its best quality, named after
+  the page;
 - **Grab resources…** — the resource grabber for the current page;
 - a box to paste any link.
 
@@ -263,9 +264,8 @@ taken like any download, and reIDM adds the torrent in it rather than saving the
 
 ### Limits
 
-- On sites other than YouTube, a quality of an HLS stream goes to reIDM's yt-dlp, which fetches the
-  pieces and joins them into one video. A DASH quality is downloaded as the file it is: often picture
-  without sound.
+- A quality of an HLS or DASH stream is downloaded through reIDM's yt-dlp, which fetches the pieces and
+  joins picture and sound into one video. On macOS and Linux that needs ffmpeg installed.
 - DRM-protected streams (Widevine, PlayReady, FairPlay) can't be captured by any tool.
 
 ## The resource grabber

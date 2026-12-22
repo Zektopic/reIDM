@@ -272,13 +272,16 @@
     }
   };
 
+  /** What tells two formats apart: the qualities of a DASH video have no address of their own. */
+  const formatKey = (f) => f.url || [f.manifest, f.itag, f.quality, f.bitrate, f.codecs].map((x) => x ?? '').join('|');
+
   /** The worker's view: every manifest it could re-fetch and parse for this tab. */
   function applyWorker(entries) {
     const seen = new Set();
     const list = [];
     for (const e of entries || []) {
       for (const f of e.formats || []) {
-        const k = f.url || `${e.url}#${f.quality}`;
+        const k = formatKey(f);
         if (seen.has(k)) continue;
         seen.add(k);
         list.push(f);
@@ -302,7 +305,7 @@
     const out = [];
     const seen = new Set();
     for (const f of pageMeta.source === 'youtube' ? hookFormats : [...hookFormats, ...workerFormats]) {
-      const k = f.url || `${f.itag}|${f.quality}|${f.bitrate}|${f.codecs}`;
+      const k = formatKey(f);
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(f);
@@ -656,6 +659,7 @@
       format: f
         ? {
           itag: f.itag ?? null, quality: f.quality ?? null, kind: f.kind ?? null,
+          manifest: f.manifest ?? null, codecs: f.codecs ?? null,
           videoCodec: f.videoCodec ?? null, audioCodec: f.audioCodec ?? null,
           mime: f.mime ?? null, bitrate: f.bitrate ?? null,
           height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc,
@@ -693,11 +697,12 @@
     // On YouTube every format goes through reIDM's yt-dlp, which finds its own address: the
     // page's are scrambled (`signatureCipher`) or missing. Elsewhere a format needs an address.
     const viaReidm = pageMeta.source === 'youtube';
-    const anyUnusable = !viaReidm && fs.some((f) => !f.url);
+    const unusable = (f) => !viaReidm && !f.url && !f.manifest;
+    const anyUnusable = fs.some(unusable);
 
-    const rowFor = (label, metaText, sizeText, f, unusable) => {
+    const rowFor = (label, metaText, sizeText, f, off) => {
       const row = document.createElement('div');
-      row.className = unusable ? 'row no' : 'row';
+      row.className = off ? 'row no' : 'row';
       const q = document.createElement('span');
       q.className = 'q';
       q.textContent = label;
@@ -714,7 +719,7 @@
         t.textContent = 'audio';
         row.appendChild(t);
       }
-      if (!unusable) {
+      if (!off) {
         row.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -738,7 +743,7 @@
       if (f.bitrate) bits.push(`${Math.round(f.bitrate / 1000)} kbps`);
       if (f.mime) bits.push(f.mime.replace(/^video\/|^audio\//, ''));
       else if (f.kind) bits.push(String(f.kind).replace(/-/g, ' '));
-      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, !f.url && !viaReidm);
+      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, unusable(f));
     }
 
     if (anyUnusable) {

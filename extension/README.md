@@ -110,9 +110,10 @@ after any change to the capture path.
 
 ## Limits that come from the platform
 
-- **DASH streams aren't merged.** An HLS quality goes to reIDM's yt-dlp, which joins the pieces;
-  a DASH representation is downloaded as the file it is. DRM-protected streams (Widevine, PlayReady, FairPlay)
-  can't be captured by any tool — the keys never reach the page.
+- **DRM-protected streams** (Widevine, PlayReady, FairPlay) can't be captured by any tool — the keys
+  never reach the page. Any other quality of an HLS or DASH stream goes to reIDM's yt-dlp by the
+  address of its *manifest* (`manifest` on each format, `manifestFormat()` in the worker), never by its
+  own: that one often has the picture alone, or doesn't exist.
 - **YouTube's formats are resolved by reIDM, not here.** They carry a `signatureCipher` (or no
   address at all) that only the player's own obfuscated code unscrambles; an extension mustn't
   reimplement that. On YouTube the picker sends the page and a yt-dlp format selector instead
