@@ -43,7 +43,7 @@ impl App {
                             RichText::new(if self.snap.items.is_empty() {
                                 "No downloads yet — use Add URL, or start a download in your browser."
                             } else if self.view == View::Queue {
-                                "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to queue."
+                                "The scheduled queue is empty. Add downloads to it with Download Later, or right-click › Add to the scheduled queue."
                             } else if matches!(self.view, View::Named(_)) {
                                 "This queue is empty. Add downloads with Download later…, or right-click a download › Move to this queue."
                             } else {

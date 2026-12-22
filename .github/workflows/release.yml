@@ -162,7 +162,7 @@ jobs:
           * `reidm_*_amd64.deb` – Debian/Ubuntu (desktop entry, the browser extension, native hosts, systemd user unit)
           * `reIDM-*-universal.dmg` – macOS app bundle (Intel + Apple silicon; drag it to Applications; ad-hoc signed unless a Developer ID is configured)
           * `reidm-extension-*.zip` – the browser extension on its own, for Chrome, Edge, Brave, Vivaldi and Opera
-          * `reidm-extension-firefox-*.zip` – the same extension for Firefox 128 and later (load it from about:debugging, or sign it for a permanent install)
+          * `reidm-extension-firefox-*.zip` – the same extension for Firefox 115 and later (load it from about:debugging, or sign it for a permanent install)
 
           Install the app, then load the extension once: open the reIDM window and choose Help › Browser integration.
           The window is a front-end for the background service, so downloads keep running when it is closed.

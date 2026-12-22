@@ -46,13 +46,15 @@ The build makes three changes to the shared sources:
   Windows 7 and 8). The page hook needs Firefox 128, the first whose
   `scripting.registerContentScripts` supports `world: "MAIN"`; on 115 its registration fails and
   the worker carries on with the manifests `webRequest` sees.
-* `inject.js` stays a registered content script, not a web-accessible resource: pages cannot probe
-  for it, exactly as in Chromium.
+* `inject.js` stays a registered content script, not a web-accessible resource: pages cannot
+  fetch it, exactly as in Chromium.
 
 Firefox has no `chrome.downloads.onDeterminingFilename`. The worker's non-Chromium path pauses a
 download when it is created and offers it; reIDM's taking the file cancels the browser's copy, and
-declining resumes it. A very small file may finish before the pause lands, and then stays with
-Firefox. Links, the right-click menu, the video picker, playlists and the grabber are unchanged.
+declining gives it back. In Firefox a pause is a cancel that keeps what has arrived so far, so a
+download caught before its first bytes can't be resumed: `giveBack()` then starts it again, in its
+own container, and says so if even that fails. A very small file may finish before the pause
+lands, and then stays with Firefox. Links, the right-click menu, the video picker, playlists and the grabber are unchanged.
 
 ## How it works
 
@@ -62,7 +64,7 @@ Firefox. Links, the right-click menu, the video picker, playlists and the grabbe
 | `service-worker.js` | Holds each browser download in `chrome.downloads.onDeterminingFilename` (Chromium; Firefox pauses it on creation instead, in the same function), pauses it, writes it down (`storage.local`, `reidm-pending:<id>`, with the holding worker's id), offers it to reIDM with the cookies for that address from the right cookie store, and only then cancels the browser's copy (or resumes it, if reIDM refused). A worker that starts resumes whatever another worker left held. Also: the dialog queue, the media list, context menus, the popup's data, starting reIDM through native messaging, and a once-a-minute check that reIDM is running. |
 | `confirm.html`, `confirm.js` | The *Download file info* dialog: one window, a queue of requests, over a port named `confirm`. |
 | `content.js` | Stops plain left clicks on links to listed file types and asks the service worker to hand them over, replaying the click for the browser when reIDM declines. While media detection is on: reports media it sees in the DOM (only added nodes, debounced into idle time) and shows the video button and picker; a video inside an open shadow root is found too. |
-| `inject.js` | Registered by the service worker as a `document_start` content script in the page's own world (`chrome.scripting.registerContentScripts`, `world: "MAIN"`), only while media detection is on. Sees the page's `fetch`/XHR responses — YouTube player data (kept per video id), HLS and DASH manifests — which `chrome.webRequest` can't read. Observes only; never changes a request. It is not a web-accessible resource, so pages can't probe for it. |
+| `inject.js` | Registered by the service worker as a `document_start` content script in the page's own world (`chrome.scripting.registerContentScripts`, `world: "MAIN"`), only while media detection is on. Sees the page's `fetch`/XHR responses — YouTube player data (kept per video id), HLS and DASH manifests — which `chrome.webRequest` can't read. Observes only; never changes a request. It is not a web-accessible resource, so pages can't fetch it; one that looks closely can still tell from its wrapped `fetch` that something like reIDM is there. |
 | `grabber.html`, `grabber.js` | The resource grabber: everything a page offers, from every frame, with filters, sizes, and batch hand-off. |
 | `popup.html`, `popup.js` | The toolbar popup: status, the capture switches, recent hand-offs, the media on this page. |
 | `options.html`, `options.js` | Capture rules, file types, excluded sites, the port, media detection. |
@@ -120,8 +122,8 @@ after any change to the capture path.
 - **Addresses built and used inside a Web Worker, WebSocket or WebAssembly player** are outside
   the page hook's reach; `chrome.webRequest` still sees the resulting requests, so most media is
   found anyway.
-- **Firefox and Safari** aren't supported: the hold-and-hand-over relies on Chromium's
-  `onDeterminingFilename`.
+- **Safari** isn't supported. In **Firefox** a download can't be held before it starts, only paused
+  once it has: Firefox lacks Chromium's `onDeterminingFilename` (see [Firefox](#firefox)).
 
 ## Permissions
 

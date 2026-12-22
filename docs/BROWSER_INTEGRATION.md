@@ -37,7 +37,7 @@ the browser picks up the new extension the next time it starts — no reloading 
 
 **Without the installer** (a source build, or just the zip from the Releases page): unzip
 `reidm-extension-<version>.zip` anywhere and load that folder instead; or load `extension/` from a
-checkout of this repository.
+checkout of this repository. reIDM doesn't update a copy loaded from elsewhere.
 
 **Firefox 115 and later** uses a Firefox build of the same extension:
 `reidm-extension-firefox-<version>.zip` from the Releases page, or build it from a checkout with
@@ -65,6 +65,10 @@ to make sure it can download it with your cookies:
   page — or reIDM can't reach it, the click is handed back and the browser does exactly what it
   would have done.
 
+reIDM tells the file's server where the link was as a browser would: the page's address for a file
+on the same site, only the page's site for any other, never what follows `#`, and nothing when the
+link says `rel="noreferrer"`.
+
 Only plain left clicks are taken. Ctrl/Shift/Cmd-clicks (new tab or window), clicks the page
 handles itself (single-page apps, script-built links), and **Alt+click** go to the browser.
 
@@ -89,8 +93,11 @@ them from there — before anything is saved:
    and offers **Start all**. If nobody answers for 10 minutes, or the window closes before it
    could show anything, the browser gets the download, as if reIDM weren't there.
 3. It asks reIDM to take the download, sending the final address, the referring page, your
-   cookies for that site, and the browser's user agent.
-4. reIDM fetches the first byte to prove it can download it.
+   cookies for that site, and the browser's user agent. When a page of another site led to the
+   file, the cookies its site marked `SameSite=Strict` stay behind, as they do in the browser.
+4. reIDM fetches the first byte to prove it can download it. A web page, when the browser was
+   getting a file, is refused: a link that works only once, or a site that wants you to sign in,
+   answers the second request with one.
 5. **Only then** is the browser's copy cancelled and removed from its download list. You see no
    download bubble, no *Save as* dialog, and no partial file.
 6. If reIDM can't take it — it isn't running and can't be started, the site refuses it, it's a
@@ -139,7 +146,9 @@ with the browser until you open reIDM — the popup's **Start reIDM** button tri
 Firefox has no `onDeterminingFilename`, the Chromium API that lets the extension decide a
 download's name before it starts. Firefox downloads are therefore caught as they are created and
 paused as quickly as the browser allows: the dialog asks as usual, reIDM cancels the browser's
-copy when it takes the file, and Firefox resumes it if you decline. A very small file may finish
+copy when it takes the file, and if reIDM doesn't, Firefox goes on with it — from where it was, or
+from the start when it had been paused before its first bytes, as it usually is. A link that works
+only once doesn't survive that: use Alt+click for one that reIDM can't take. A very small file may finish
 before the pause lands; the browser then keeps that one. Links you click, the right-click menu,
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).
@@ -191,8 +200,9 @@ kept one.
 
 The extension watches what the page loads — by address (`.m3u8`, `.mpd`, `.mp4`, `.webm`, …) and
 by the type the server reports (`video/*`, `audio/*`, HLS and DASH manifests) — and ignores the
-small pieces a stream is made of. Manifests are fetched and parsed so that each **quality** is
-listed separately.
+small pieces a stream is made of. Once a page has loaded a manifest, the extension fetches it too
+and parses it, so that each **quality** is listed separately; your cookies go with that only when
+the manifest is on the page's own site.
 
 When a video plays, a **Download with reIDM** button appears over it. It opens a list of what the
 player actually offers — resolution, codec, frame rate, bitrate and size, best first, audio-only
@@ -253,11 +263,9 @@ taken like any download, and reIDM adds the torrent in it rather than saving the
 
 ### Limits
 
-Limits that come from the platforms, not from the extension:
-
-- Elsewhere, an HLS quality goes to reIDM's yt-dlp, which fetches the pieces and joins them into
-  one video. A DASH representation is downloaded as the file it is — often picture without
-  sound.
+- On sites other than YouTube, a quality of an HLS stream goes to reIDM's yt-dlp, which fetches the
+  pieces and joins them into one video. A DASH quality is downloaded as the file it is: often picture
+  without sound.
 - DRM-protected streams (Widevine, PlayReady, FairPlay) can't be captured by any tool.
 
 ## The resource grabber
@@ -293,9 +301,10 @@ most people need are at the top; the rest are under **Advanced**.
 | Every download, whatever its type | on | Off: only downloads whose name has one of the listed types. |
 | File types | The built-in list | Space-separated extensions; `R0*` style wildcards work. |
 | Leave downloads smaller than (KB) | 0 | 0 takes everything. |
-| Never take downloads from these sites | — | One host per line; subdomains are included. |
-| Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's. |
+| Never take downloads from these sites | — | One host per line; subdomains are included. It counts both where a file is and the page it was started from. |
+| Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's: a stream's qualities are not looked up there, and the grabber shows no thumbnails and asks for sizes without cookies. |
 | Ask before each download | on | The *Download file info* dialog — name, folder, size; Start download, Download later, Cancel — for downloads the extension takes, clicked file links, the right-click menu, the popup and a video's qualities. Off: they start at once, except programs a page starts by itself, and links offered to [refresh a waiting download](#refreshing-an-expired-address). |
+| Take magnet links | on | A click on a magnet link becomes a torrent in reIDM. Off: it opens in whatever program your system has for them. |
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
 | Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |
 | reIDM port | 61002 | Only change it if you run reIDM on another port. |

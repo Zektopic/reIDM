@@ -327,9 +327,11 @@ pub async fn unrestrict(http: &reqwest::Client, a: &Account, link: &str) -> Resu
 }
 
 impl Hosts {
-    /// The first enabled account among `accounts` whose service supports `url`'s host.
-    pub(crate) async fn account_for(&self, http: &reqwest::Client, accounts: &[Account], url: &str) -> Option<Account> {
-        let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    /// The first enabled account among `accounts` whose service supports `url`'s host, or `None`
+    /// when none does. An error says which service could not be asked, when no other supports it.
+    pub(crate) async fn account_for(&self, http: &reqwest::Client, accounts: &[Account], url: &str) -> std::result::Result<Option<Account>, String> {
+        let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return Ok(None) };
+        let mut unasked = None;
         for a in accounts.iter().filter(|a| a.enabled) {
             let fresh = self.lists.lock().unwrap().get(&a.service).filter(|(at, _)| at.elapsed() < HOSTS_FOR).map(|(_, h)| host_matches(&host, h));
             let supported = match fresh {
@@ -342,15 +344,22 @@ impl Hosts {
                     }
                     Err(e) => {
                         tracing::warn!("{}: {e:#}", a.service.name());
-                        false
+                        // The hosts change rarely: an old list is a far better guess than none.
+                        match self.lists.lock().unwrap().get(&a.service) {
+                            Some((_, old)) => host_matches(&host, old),
+                            None => {
+                                unasked.get_or_insert(format!("{e:#}"));
+                                false
+                            }
+                        }
                     }
                 },
             };
             if supported {
-                return Some(a.clone());
+                return Ok(Some(a.clone()));
             }
         }
-        None
+        unasked.map_or(Ok(None), Err)
     }
 
     /// Forget the lists, after the accounts changed.
@@ -371,8 +380,28 @@ impl crate::Manager {
         let accounts = self.settings().debrid;
         let http = self.http();
         match self.0.debrid_hosts.account_for(&http, &accounts, url).await {
-            Some(a) => unrestrict(&http, &a, url).await.map(Some),
-            None => Ok(None),
+            Ok(Some(a)) => unrestrict(&http, &a, url).await.map(Some),
+            Ok(None) => Ok(None),
+            Err(why) => bail!("it is not known whether your account supports that link's site: {why}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_old_list_of_hosts_is_used_when_the_service_cannot_be_reached() {
+        let http = reqwest::Client::new();
+        // Nothing listens there.
+        let a = Account { service: Service::RealDebrid, token: "t".into(), enabled: true, endpoint: Some("http://127.0.0.1:9".into()) };
+        let hosts = Hosts::default();
+        assert!(hosts.account_for(&http, std::slice::from_ref(&a), "https://1fichier.com/x").await.unwrap_err().contains("Real-Debrid"), "unknown, not unsupported");
+        // Without a moment that far back (a computer just started), there is nothing to try.
+        let Some(old) = Instant::now().checked_sub(HOSTS_FOR + Duration::from_secs(1)) else { return };
+        hosts.lists.lock().unwrap().insert(a.service, (old, HashSet::from(["1fichier.com".to_string()])));
+        assert_eq!(hosts.account_for(&http, std::slice::from_ref(&a), "https://1fichier.com/x").await, Ok(Some(a.clone())));
+        assert_eq!(hosts.account_for(&http, std::slice::from_ref(&a), "https://example.org/x").await, Ok(None));
     }
 }

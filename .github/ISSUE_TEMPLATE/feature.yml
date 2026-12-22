@@ -1,0 +1,21 @@
+name: An idea
+description: Something reIDM should do, or do differently.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The task, rather than the button. "I want the files of one site in one folder" helps more than "add a rule editor".
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: In reIDM, in another program, or by hand.
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: If another program does this well, name it and say what you like. Pictures help.

@@ -41,7 +41,7 @@ pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyK
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,7 +69,7 @@ const WRITE_AT_LEAST_EVERY: Duration = Duration::from_secs(1);
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(3);
 /// How often a download that has lost connections (a flaky line, a server that refused one
 /// for a while) tries to get back up to its full number.
-const TOP_UP_EVERY: Duration = Duration::from_secs(30);
+const TOP_UP_EVERY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 /// How long to wait for a download to stop before changing what it is.
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 /// The longest file name reIDM gives a download, in bytes. File systems allow 255, and the part
@@ -131,6 +131,16 @@ pub struct AddOptions {
     /// Into this named queue (implies `later`); `None` or 1 is *Download Later*.
     #[serde(default)]
     pub queue: Option<u32>,
+    /// For [`Manager::add_checked`]: how many bytes the file has, as whoever holds the download
+    /// now knows it. An address that answers with another number is refused: it is a different
+    /// file, or a page saying that the link was used already.
+    #[serde(default)]
+    pub expect_size: Option<u64>,
+    /// For [`Manager::add_checked`]: refuse when the check takes longer than this, in milliseconds.
+    /// Only the check: once it is over, the download is taken, and refusing it then would leave
+    /// two copies being fetched.
+    #[serde(default)]
+    pub within_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -332,6 +342,11 @@ pub struct Item {
     /// download finishes is kept, and the download takes another name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     replace: bool,
+    /// The file at `path` is this download, whole, though it is not `Done` yet: its checksum is
+    /// still being worked out, say. Only a file known to be the download's own is ever deleted
+    /// with it, and one in place is never fetched again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    placed: bool,
     /// Its place in the queue: of the downloads waiting, the lowest starts first. Lists from
     /// before 0.8 have none; they are given one in id order when loaded.
     #[serde(default)]
@@ -350,6 +365,12 @@ impl Item {
     /// The byte ranges and how far each has got, for a segment map.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Whether the file at `path` is this download's, and not one that was put there by something
+    /// else while the download was unfinished (the browser's own copy, most often).
+    fn owns_its_file(&self) -> bool {
+        self.status == Status::Done || self.placed || self.replace || self.checksum_ok == Some(false)
     }
 
     /// Whether the server serves byte ranges, i.e. whether this download can be resumed.
@@ -394,6 +415,43 @@ struct Plan {
     /// Of `workers`, those told to stop that still have what they hold to write. They count as
     /// working until then: their range is theirs, so if the others finish first, one stays.
     leaving: usize,
+    /// The server has just refused a connection, with this many left. That is its limit only if it
+    /// goes on serving those: when it was too busy for anyone, they are refused as well.
+    refused: Option<usize>,
+    /// Connections whose request the server has accepted, and is answering now.
+    served: usize,
+}
+
+/// One connection being served, counted in its [`Plan`] until dropped.
+struct Served<'a>(&'a Mutex<Plan>);
+
+impl<'a> Served<'a> {
+    fn begin(plan: &'a Mutex<Plan>) -> Self {
+        plan.lock().unwrap().served += 1;
+        Served(plan)
+    }
+}
+
+impl Drop for Served<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).served -= 1;
+    }
+}
+
+/// An extraction under way, counted until dropped.
+struct Extracting(Arc<Inner>);
+
+impl Extracting {
+    fn begin(m: &Manager) -> Self {
+        m.0.extracting.fetch_add(1, Ordering::SeqCst);
+        Extracting(m.0.clone())
+    }
+}
+
+impl Drop for Extracting {
+    fn drop(&mut self) {
+        self.0.extracting.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Plan {
@@ -503,6 +561,8 @@ struct Live {
     queue_limiter: Option<Arc<Limiter>>,
     /// Its number of connections was raised: add them now rather than at the next top-up.
     retarget: Arc<tokio::sync::Notify>,
+    /// It goes on, but doesn't count as one of those running at once: a torrent nobody shares.
+    aside: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -517,6 +577,7 @@ impl Live {
             no_space: Arc::default(),
             queue_limiter: None,
             retarget: Arc::default(),
+            aside: Arc::default(),
         }
     }
 
@@ -563,6 +624,11 @@ struct Inner {
     db_path: PathBuf,
     settings_path: PathBuf,
     settings: Mutex<Settings>,
+    /// Held from reading the settings to having written them, so that of two changes at once the
+    /// later one is the one saved, and neither writes into the other's file.
+    saving_settings: Mutex<()>,
+    /// Archives being extracted now.
+    extracting: std::sync::atomic::AtomicUsize,
     /// Built from the settings (proxy, time limits), and built again when they change. A
     /// running download takes the new one for its next connection.
     http: RwLock<reqwest::Client>,
@@ -971,6 +1037,36 @@ struct Probe {
     content_type: Option<String>,
 }
 
+impl Probe {
+    /// Whether what the address serves now is the file `it` holds, or began with: `None` when
+    /// nothing says so either way.
+    fn same_as(&self, it: &Item) -> Option<bool> {
+        let both = |a: &Option<String>, b: &Option<String>| a.as_ref().zip(b.as_ref()).map(|(a, b)| a == b);
+        let size = self.size.zip(it.size).map(|(a, b)| a == b);
+        if size == Some(false) {
+            return size;
+        }
+        both(&self.etag, &it.etag).or(both(&self.last_modified, &it.last_modified)).or(size)
+    }
+}
+
+/// What a check found out about an address that may be in the list already.
+#[derive(Clone, Copy)]
+enum Listed {
+    /// Nothing: go by the address.
+    Unknown,
+    /// It is this download.
+    Is(u64),
+    /// Every download with this address is of another file.
+    Not,
+}
+
+/// What [`Manager::check`] leaves to be added.
+enum Checked {
+    Torrent(Vec<u8>),
+    File(Option<Probe>, Listed),
+}
+
 /// A request checked and ready to go into the list; see [`Manager::prepare`].
 struct Prepared {
     req: Request,
@@ -980,6 +1076,7 @@ struct Prepared {
     /// The file name it will most likely have.
     hint: String,
     probe: Option<Probe>,
+    listed: Listed,
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
@@ -1067,6 +1164,8 @@ impl Manager {
             db_path,
             settings_path,
             settings: Mutex::new(settings),
+            saving_settings: Mutex::default(),
+            extracting: Default::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
             limiter,
@@ -1136,7 +1235,9 @@ impl Manager {
             what
         };
         let me = self.clone();
+        let under_way = Extracting::begin(self);
         tokio::task::spawn_blocking(move || {
+            let _under_way = under_way;
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
             let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
@@ -1229,6 +1330,7 @@ impl Manager {
     }
 
     fn save_settings(&self) -> Result<()> {
+        let _one = self.0.saving_settings.lock().unwrap();
         let s = self.0.settings.lock().unwrap().clone();
         store::write_atomic(&self.0.settings_path, &serde_json::to_vec_pretty(&s)?)
     }
@@ -1361,7 +1463,7 @@ impl Manager {
 
     /// [`Manager::add_detailed`], with control over whether the download starts now.
     pub fn add_with(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
-        self.add_inner(req, opts, None)
+        self.add_inner(req, opts, None, Listed::Unknown)
     }
 
     /// Add a download only once the address has been shown to work with the cookies, referer and
@@ -1375,9 +1477,9 @@ impl Manager {
     /// Add a download whose check is already done, off the async runtime: choosing its name and
     /// deleting a re-download's old files read the download folder, which on a slow or synced
     /// one can take a while.
-    async fn add_off_runtime(&self, req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    async fn add_off_runtime(&self, req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe, listed)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
     }
 
     async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
@@ -1395,37 +1497,61 @@ impl Manager {
 
     async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
+        let check = self.check(&req, opts);
+        let checked = match opts.within_ms.map(Duration::from_millis) {
+            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))??,
+            None => check.await?,
+        };
+        match checked {
+            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, opts.later).await,
+            Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
+        }
+    }
+
+    /// Whether `req` can be fetched, and what the list has of it already: all that asks a server
+    /// anything when adding a checked download.
+    async fn check(&self, req: &Request, opts: AddOptions) -> Result<Checked> {
         // A torrent is checked by the torrent engine when it starts, not with a ranged GET —
         // except a .torrent file on the web, which is fetched here with the browser's cookies
         // (a private tracker wants them) and added from what arrives.
         let named_torrent = req.filename.as_deref().is_some_and(|f| f.to_ascii_lowercase().ends_with(".torrent"));
         if req.torrent.is_none() && req.media.is_none() && req.url.starts_with("http") && (named_torrent || torrent::is_torrent_url(&req.url)) {
-            let bytes = self.fetch_torrent_file(&req).await?;
-            return self.add_torrent_off_runtime(bytes, opts.later).await;
+            return Ok(Checked::Torrent(self.fetch_torrent_file(req).await?));
         }
         if req.torrent.is_some() || torrent::is_torrent_url(&req.url) {
-            return self.add_off_runtime(req, opts, None).await;
+            return Ok(Checked::File(None, Listed::Unknown));
         }
+        let as_expected = |size: Option<u64>| match (opts.expect_size, size) {
+            (Some(want), Some(got)) if want != got => Err(anyhow!("the link answers with {got} bytes, not the file of {want} bytes the browser is getting")),
+            _ => Ok(()),
+        };
         // An FTP address: signing in and asking its size is the check.
         if ftp::is_ftp(&req.url) && req.media.is_none() {
-            match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+            let size = match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
                 Ok(r) => r?,
                 Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
             };
-            return self.add_off_runtime(req, opts, None).await;
+            as_expected(size)?;
+            return Ok(Checked::File(None, Listed::Unknown));
         }
         let u = url::Url::parse(&req.url).context("invalid URL")?;
         if !matches!(u.scheme(), "http" | "https") {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         let key = url_key(&u);
-        let known = self.0.db.lock().unwrap().with_key(&key).any(|i| same_media(i, req.media.as_ref()));
         // A video page is not a file to check: yt-dlp resolves it when the download runs.
-        if known || req.media.is_some() {
-            // Already in the list: re-adding resumes it, which needs no new check.
-            return self.add_off_runtime(req, opts, None).await;
+        if req.media.is_some() {
+            return Ok(Checked::File(None, Listed::Unknown));
         }
-        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(&req))).await {
+        // The downloads that have this address already, the latest first.
+        let mut known: Vec<Item> = self.0.db.lock().unwrap().with_key(&key).filter(|i| same_media(i, None)).cloned().collect();
+        known.sort_unstable_by_key(|i| std::cmp::Reverse(i.id));
+        // One that is being fetched right now shows that it can be, and needs no check.
+        let fetching = known.iter().find(|i| self.0.live.lock().unwrap().get(&i.id).is_some_and(|l| !l.cancel.load(Ordering::SeqCst)));
+        if let Some(it) = fetching.filter(|i| as_expected(i.size).is_ok()) {
+            return Ok(Checked::File(None, Listed::Is(it.id)));
+        }
+        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(req))).await {
             Ok(r) => r?,
             Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
         };
@@ -1438,7 +1564,21 @@ impl Manager {
                 bail!("the link answers with a web page, not a file");
             }
         }
-        self.add_off_runtime(req, opts, Some(p)).await
+        as_expected(p.size)?;
+        // Of the downloads with this address, the one that is this file. The browser gives up its
+        // copy for it, so a finished one must be known to be the same: the address of a daily
+        // export or a nightly build stays while the file changes. One that has to be fetched
+        // anyway only must not be known to be another.
+        let mut listed = if known.is_empty() { Listed::Unknown } else { Listed::Not };
+        for it in &known {
+            let here = it.status == Status::Done && tokio::fs::try_exists(&it.path).await.unwrap_or(false);
+            let same = p.same_as(it);
+            if same == Some(true) || !here && (same.is_none() || it.status == Status::Done) {
+                listed = Listed::Is(it.id);
+                break;
+            }
+        }
+        Ok(Checked::File(Some(p), listed))
     }
 
     /// Check a request and work out where it goes, before the list is locked.
@@ -1495,7 +1635,7 @@ impl Manager {
         });
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, candidates })
+        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
@@ -1504,8 +1644,13 @@ impl Manager {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, hint, probe, candidates } = p;
-        let existing = db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id);
+        let Prepared { mut req, key, dir, hint, probe, listed, candidates } = p;
+        let existing = match listed {
+            Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
+            // Unless it was removed since.
+            Listed::Is(id) => db.items.get(&id).map(|i| i.id),
+            Listed::Not => None,
+        };
         if let Some(id) = existing {
             let running = live.get(&id);
             let it = db.items.get_mut(&id).expect("indexed items are listed");
@@ -1588,6 +1733,7 @@ impl Manager {
             extracted: None,
             part: None,
             replace: false,
+            placed: false,
             order: db.next_order,
             checksum_ok: None,
             waiting_for_space: false,
@@ -1606,9 +1752,9 @@ impl Manager {
         AddOutcome { id, outcome: Outcome::New }
     }
 
-    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>) -> Result<AddOutcome> {
+    fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
-        let p = self.prepare(req, probe)?;
+        let p = Prepared { listed, ..self.prepare(req, probe)? };
         std::fs::create_dir_all(&p.dir).with_context(|| format!("cannot use {} as the download folder", p.dir.display()))?;
         let mut fx = Effects::default();
         let out = {
@@ -1701,7 +1847,7 @@ impl Manager {
             // db before live, like every other lock site in this type.
             let db = self.0.db.lock().unwrap();
             let mut live = self.0.live.lock().unwrap();
-            let free = limit.saturating_sub(live.len());
+            let free = limit.saturating_sub(live.values().filter(|l| !l.aside.load(Ordering::SeqCst)).count());
             if free == 0 {
                 return;
             }
@@ -1713,7 +1859,7 @@ impl Manager {
             let queues = self.0.settings.lock().unwrap().queues.clone();
             let queue_of = |it: &Item| it.scheduled.then(|| it.queue.unwrap_or(DEFAULT_QUEUE));
             let mut running: HashMap<u32, usize> = HashMap::new();
-            for id in live.keys() {
+            for id in live.iter().filter(|(_, l)| !l.aside.load(Ordering::SeqCst)).map(|(id, _)| id) {
                 if let Some(q) = db.items.get(id).and_then(|it| queue_of(it)) {
                     *running.entry(q).or_default() += 1;
                 }
@@ -1788,7 +1934,8 @@ impl Manager {
         fx.delete.push(self.part_for(it));
         // The file there now is this download's own (finished, or failed its checksum), so the
         // new one may take its place.
-        it.replace = it.status == Status::Done || it.checksum_ok == Some(false);
+        it.replace = it.owns_its_file();
+        it.placed = false;
         it.checksum_ok = None;
         it.waiting_for_space = false;
         it.segments.clear();
@@ -1806,7 +1953,9 @@ impl Manager {
         }
         if it.request.media.is_some() {
             // yt-dlp would otherwise find the finished file and its pieces and stop there.
-            fx.delete.push(it.path.clone());
+            if it.replace {
+                fx.delete.push(it.path.clone());
+            }
             fx.leftovers_of.push(it.path.clone());
             fx.delete_dirs.push(media::work_dir(&self.temp_dir(), it.id));
         }
@@ -1929,8 +2078,10 @@ impl Manager {
             return;
         }
         // "Remove and delete the file" must also work for finished downloads, which are the
-        // ones people actually delete.
+        // ones people actually delete. An unfinished one has no file there yet: what is at its
+        // path is someone else's.
         match how {
+            _ if !it.owns_its_file() => {}
             Delete::Keep => {}
             Delete::ForGood => {
                 let _ = std::fs::remove_file(&it.path);
@@ -2363,6 +2514,13 @@ impl Manager {
         // leaves it exactly as it was.
         let item = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
         let mut req = item.request.clone();
+        // What signs in at the old site is nobody else's business. (The page the link was on is
+        // still where it was, and many servers want to hear of it.)
+        let old = url::Url::parse(&req.url).ok();
+        if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
+            req.cookie = None;
+            req.authorization = None;
+        }
         req.url = u.to_string();
         if new.referer.is_some() {
             req.referer = new.referer;
@@ -2373,6 +2531,10 @@ impl Manager {
         if new.user_agent.is_some() {
             req.user_agent = new.user_agent;
         }
+        if new.authorization.is_some() {
+            req.authorization = new.authorization;
+        }
+        self.cookie_policy(&mut req);
         let p = self.probe(&req.url, &Self::headers(&req)).await.context("the new address could not be reached")?;
         Self::same_file(&item, &p)?;
 
@@ -2395,6 +2557,10 @@ impl Manager {
         {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get_mut(&id).ok_or_else(|| anyhow!("download {id} was removed"))?;
+            // It may have finished from the old address while the new one was checked.
+            if it.status == Status::Done {
+                bail!("that download is already complete");
+            }
             let new_url = std::mem::replace(&mut req.url, it.request.url.clone());
             it.request = req;
             // The validators of the new server, not the old one's: a mirror has its own ETags.
@@ -2429,7 +2595,8 @@ impl Manager {
             // yt-dlp first, and `reidm list` reads the saved list.
             me.save();
             let began = Instant::now();
-            let res = me.run(id, live.clone()).await;
+            // A panic would leave the download running for ever, and its place taken.
+            let res = std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again")));
             let took = began.elapsed().as_secs();
             let st = match res {
                 Ok(true) => Status::Done,
@@ -2468,6 +2635,7 @@ impl Manager {
                         it.scheduled = false;
                         it.queue = None;
                         it.replace = false;
+                        it.placed = false;
                     }
                     let no_space = live.no_space.lock().unwrap().take();
                     it.status = if st == Status::Paused && live.requeue.load(Ordering::SeqCst) {
@@ -2544,7 +2712,8 @@ impl Manager {
                 h.insert(k, hv);
             }
         };
-        put(header::REFERER, &req.referer);
+        // Never the part after `#`: a browser doesn't send it, and some sites keep keys there.
+        put(header::REFERER, &req.referer.as_deref().and_then(|r| r.split('#').next()).map(str::to_string));
         put(header::COOKIE, &req.cookie);
         put(header::USER_AGENT, &req.user_agent);
         put(header::AUTHORIZATION, &req.authorization);
@@ -2560,9 +2729,18 @@ impl Manager {
         };
         // `416` is how a server reports "that range does not exist", which for `bytes=0-0`
         // means the resource is empty. Treating it as an error made zero-byte files
-        // undownloadable.
-        let empty = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
-        let r = if empty { r } else { r.error_for_status()? };
+        // undownloadable. But only when it says that the file has 0 bytes: some servers answer so
+        // to every range, whatever the file holds, and those are asked again without one.
+        let refused = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
+        let empty = refused && r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split_once('/').is_some_and(|(_, total)| total.trim() == "0"));
+        let r = match (refused, empty) {
+            (true, false) => match tokio::time::timeout(answer, self.http().get(url).headers(headers.clone()).send()).await {
+                Ok(r) => r?.error_for_status()?,
+                Err(_) => bail!("the server did not answer within {}s", answer.as_secs()),
+            },
+            (_, true) => r,
+            _ => r.error_for_status()?,
+        };
         let partial = !empty && r.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let h = r.headers();
         let text = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -2586,6 +2764,8 @@ impl Manager {
 
     /// Returns Ok(true) when finished, Ok(false) when paused/cancelled.
     async fn run(&self, id: u64, live: Live) -> Result<bool> {
+        #[cfg(test)]
+        self.0.faults.run();
         let mut item = self.get(id).ok_or_else(|| anyhow!("vanished"))?;
         if let Some(why) = self.short_of_space(&item).await {
             live.stop_for_space(why);
@@ -2597,16 +2777,31 @@ impl Manager {
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
         }
+        // The file is in place already, and only its checksum is left to check: stopped while that
+        // was worked out, or it failed (the expected value may have been the wrong one).
+        let whole = !item.segments.is_empty() && item.segments.iter().all(Segment::complete);
+        if item.placed || item.checksum_ok == Some(false) && whole {
+            if item.path.is_file() {
+                self.verify_checksum(id).await?;
+                return Ok(true);
+            }
+            // Moved or deleted since: whatever turns up at its path from now on isn't its own.
+            if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                slot.placed = false;
+            }
+        }
         if ftp::is_ftp(&item.request.url) {
             return self.run_ftp(id, live, item).await;
         }
         // A file host one of the debrid accounts supports: this run fetches the account's direct
         // link (asked afresh each time, since they expire), and the list keeps the host's link.
-        let (mut debrid_name, mut debrid_req) = (None, None);
+        let (mut debrid_name, mut debrid_req, mut unasked) = (None, None, None);
         let accounts = self.settings().debrid;
-        if accounts.iter().any(|a| a.enabled) {
+        if !whole && accounts.iter().any(|a| a.enabled) {
             let http = self.http();
-            if let Some(a) = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await {
+            let found = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await;
+            unasked = found.as_ref().err().cloned();
+            if let Ok(Some(a)) = found {
                 let d = tokio::select! {
                     d = debrid::unrestrict(&http, &a, &item.request.url) => d?,
                     _ = live.cancel.cancelled() => return Ok(false),
@@ -2621,19 +2816,21 @@ impl Manager {
                 debrid_req = Some(item.request.clone());
             }
         }
-        // Downloaded, but it failed its checksum: resuming it checks the file again (the
-        // expected value may have been the wrong one) rather than fetching it a second time.
-        if item.checksum_ok == Some(false) && item.path.is_file() && !item.segments.is_empty() && item.segments.iter().all(Segment::complete) {
-            self.verify_checksum(id).await?;
-            return Ok(true);
-        }
         let headers = Self::headers(&item.request);
 
-        if item.segments.is_empty() {
+        // What is known of the file from when it was added is about the host's own link, which
+        // may be a web page: with a debrid service in it, the address is looked at again.
+        let begun = item.segments.iter().any(|s| s.done > 0 || s.finished);
+        if item.segments.is_empty() || !begun && (debrid_req.is_some() || unasked.is_some()) {
             let p = tokio::select! {
                 p = self.probe(&item.request.url, &headers) => p?,
                 _ = live.cancel.cancelled() => return Ok(false),
             };
+            // A file host's "wait 60 seconds" page, say, when the service that would have given the
+            // file could not say whether it knows the host.
+            if let (Some(why), Some("text/html" | "application/xhtml+xml")) = (&unasked, p.content_type.as_deref()) {
+                bail!("the link answers with a web page, not a file, and it is not known whether your account supports its site ({why}); resume the download to try again");
+            }
             // The server's name can say a different type than the address did: file it in that
             // type's folder, unless a folder was asked for.
             let server_name = p.filename.as_deref().map(sanitize_filename).or(debrid_name).filter(|_| item.request.filename.is_none());
@@ -2701,7 +2898,9 @@ impl Manager {
                 // Progress is recorded only once it is on disk (see `checkpoint`), so the list
                 // is never ahead of a part file that is still there. This catches the one
                 // that is not: deleted, or truncated, between runs.
-                let lost = progressed && (!resumable || f.metadata()?.len() < need);
+                // Without ranges what is there can't be added to, so it is fetched again; but not
+                // when all of it is there, and only the move into place is left.
+                let lost = progressed && ((!resumable && !whole) || f.metadata()?.len() < need);
                 if let Some(sz) = size {
                     disk::preallocate(&f, sz)?;
                 }
@@ -2807,6 +3006,15 @@ impl Manager {
                     }
                 },
                 _ = top_up.tick(), if splittable => {
+                    // All of them at work, the one added last time among them: more than was
+                    // learnt while the server was busy, perhaps.
+                    let served = {
+                        let p = live.plan.lock().unwrap();
+                        (p.served == p.workers).then_some(p.served)
+                    };
+                    if let (Some(n), Some(h)) = (served, hosts::host_of(&ctx.url)) {
+                        self.0.hosts.serves(&h, n);
+                    }
                     self.top_up(&ctx, &mut tasks);
                 }
                 // Raised by hand: up to the new number at once.
@@ -2832,6 +3040,12 @@ impl Manager {
             // Every connection stopped without finishing and without reporting why. It should
             // not happen; if it does, say so rather than calling it "paused".
             bail!("the transfer stopped before the file was complete; resume it to try again");
+        }
+        // With its length not known, nothing sized the file: a try before the one that got
+        // through may have written more than it, and that must not be left at the end.
+        if ctx.size.is_none() {
+            let (f, len) = (file.clone(), live.plan.lock().unwrap().segs.iter().map(|s| s.done).sum());
+            tokio::task::spawn_blocking(move || f.set_len(len)).await.map_err(std::io::Error::other)?.map_err(|e| write_error(e, &part))?;
         }
         // The handle is closed before the move: Windows refuses to rename some open files.
         drop(ctx);
@@ -2874,8 +3088,8 @@ impl Manager {
         if *saved == Some(mark) {
             return Ok(());
         }
-        let f = file.clone();
-        tokio::task::spawn_blocking(move || f.sync_data()).await.map_err(std::io::Error::other)?.context("cannot flush the download to the disk")?;
+        let (me, f) = (self.clone(), file.clone());
+        tokio::task::spawn_blocking(move || me.sync_part(&f)).await.map_err(std::io::Error::other)?.context("cannot flush the download to the disk")?;
         for s in &mut segs {
             s.active = false;
             s.claimed = 0;
@@ -2942,23 +3156,42 @@ impl Manager {
         if src != part {
             let _ = tokio::fs::remove_file(part).await;
         }
-        let removed = live.removed.lock().unwrap().as_ref().map(|(_, how)| *how);
-        match removed {
-            // Removed with its files while the move was under way.
-            Some(Delete::ForGood) => {
-                let _ = std::fs::remove_file(&placed);
-                return Ok(());
-            }
-            Some(Delete::Trash) => {
-                trash_or_keep(&placed);
-                return Ok(());
-            }
-            _ => {}
+        if !self.placed(id, &placed, live) {
+            return Ok(());
         }
         if self.settings().mark_downloads {
             disk::mark_from_internet(&placed, &url, referer.as_deref());
         }
         Ok(())
+    }
+
+    /// Record that download `id`'s finished file is in place, at `path`. False when the download
+    /// was removed with its files while it was being put there: the file has gone too, then.
+    fn placed(&self, id: u64, path: &Path, live: &Live) -> bool {
+        let removed = {
+            // Under the list's lock: a Remove arriving now either finds the download with its file
+            // in place, or was here first and is seen below.
+            let mut db = self.0.db.lock().unwrap();
+            match db.items.get_mut(&id) {
+                Some(it) => {
+                    it.path = path.to_path_buf();
+                    it.placed = true;
+                    None
+                }
+                None => live.removed.lock().unwrap().as_ref().map(|(_, how)| *how),
+            }
+        };
+        match removed {
+            Some(Delete::ForGood) => {
+                let _ = std::fs::remove_file(path);
+            }
+            Some(Delete::Trash) => trash_or_keep(path),
+            Some(Delete::Keep) | None => {
+                self.save_now();
+                return true;
+            }
+        }
+        false
     }
 
     /// The next free name beside `taken` for download `id`, recorded as its path.
@@ -3017,15 +3250,13 @@ impl Manager {
                 // on with fewer beats failing the whole download.
                 if p.workers > 0 && !is_fatal(&e) && !ctx.live.cancel.load(Ordering::SeqCst) {
                     let working = p.workers;
+                    // A refusal (not a broken line) may say how many the server allows; the next
+                    // bytes to come show whether it does.
+                    if is_busy(&e) {
+                        p.refused = Some(working);
+                    }
                     drop(p);
                     tracing::info!("download {}: dropping a connection ({e:#}); {working} still working", ctx.id);
-                    // A refusal (not a broken line) says how many the server allows: the next
-                    // download from it starts with that many.
-                    if is_busy(&e) {
-                        if let Some(h) = hosts::host_of(&ctx.url) {
-                            self.0.hosts.learn(&h, working);
-                        }
-                    }
                     return Ok(());
                 }
                 return Err(e);
@@ -3079,8 +3310,13 @@ impl Manager {
                     // A server refusing an extra connection will keep refusing it; when others
                     // are working, give the range back at once rather than after a minute of
                     // retries.
-                    if is_busy(&e) && ctx.live.plan.lock().unwrap().workers > 1 {
-                        return Err(e);
+                    if is_busy(&e) {
+                        let mut p = ctx.live.plan.lock().unwrap();
+                        if p.workers > 1 {
+                            return Err(e);
+                        }
+                        // Alone and refused all the same: it isn't their number.
+                        p.refused = None;
                     }
                     attempt += 1;
                     if ctx.opts.out_of_retries(attempt) {
@@ -3171,17 +3407,22 @@ impl Manager {
             /// The download's number of connections was lowered, and this one is over it.
             Shed,
         }
+        let host = hosts::host_of(&ctx.url);
+        let _served = Served::begin(&ctx.live.plan);
         let mut stream = resp.bytes_stream();
         let cancel = &ctx.live.cancel;
         let mut buf: Vec<u8> = Vec::new();
         let mut held_since = Instant::now();
         // Gives up on a server that accepted the request and then went silent, instead of
-        // holding the slot forever. Reset by every read, not recreated.
+        // holding the slot forever. Reset for every read, not recreated.
         let idle_limit = ctx.opts.idle_timeout();
         let write_batch = ctx.opts.write_buffer_kib << 10;
         let idle = tokio::time::sleep(idle_limit);
         tokio::pin!(idle);
         let outcome: Result<End> = loop {
+            // From here on it is the server's time, not that of the speed limit or the disk, which
+            // can be longer than a server may stay silent.
+            idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
             let chunk = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Ok(End::Cancelled),
@@ -3192,7 +3433,6 @@ impl Manager {
                     Some(Ok(c)) => c,
                 },
             };
-            idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
             let want = chunk.len() as u64;
             // Pace first, then claim: the claim should cover a write, not a wait.
             ctx.live.limiter.take(want, cancel.cancelled()).await;
@@ -3203,7 +3443,7 @@ impl Manager {
             // How much of this chunk is still ours: another connection may have taken the far
             // end of the range since the request went out. What is taken is claimed until it
             // is written, so a split can't hand it to someone else meanwhile.
-            let take = {
+            let (take, allowed) = {
                 let mut p = ctx.live.plan.lock().unwrap();
                 // Marked as leaving here, under the lock, so two connections can't both leave
                 // for the one too many. It is counted out once its last bytes are written.
@@ -3216,8 +3456,13 @@ impl Manager {
                 let room = if s.end == u64::MAX { u64::MAX } else { (s.end + 1).saturating_sub(pos) };
                 let t = room.min(want);
                 s.claimed += t;
-                t as usize
+                (t as usize, p.refused.take())
             };
+            // Served on while another was refused: so many the server allows, and the next download
+            // from it starts with that many.
+            if let (Some(n), Some(h)) = (allowed, &host) {
+                self.0.hosts.learn(h, n);
+            }
             if buf.is_empty() {
                 held_since = Instant::now();
             }
@@ -3268,15 +3513,9 @@ impl Manager {
             p.segs[idx].start + p.segs[idx].done
         };
         let data = std::mem::take(buf);
-        let file = ctx.file.clone();
-        #[cfg(test)]
-        let faults = self.0.faults.clone();
+        let (me, file) = (self.clone(), ctx.file.clone());
         let (data, res) = tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some(r) = faults.write(&file, &data, off) {
-                return (data, r);
-            }
-            let r = disk::write_at(&file, &data, off);
+            let r = me.write_part(&file, &data, off);
             (data, r)
         })
         .await
@@ -3299,6 +3538,22 @@ impl Manager {
         buf.clear();
         Ok(())
     }
+
+    /// Write to a part file. The engine's tests can have the disk fail or stall here.
+    fn write_part(&self, f: &std::fs::File, data: &[u8], off: u64) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(r) = self.0.faults.write(f, data, off) {
+            return r;
+        }
+        disk::write_at(f, data, off)
+    }
+
+    /// Have the disk hold what was written to a part file.
+    fn sync_part(&self, f: &std::fs::File) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.0.faults.sync();
+        f.sync_data()
+    }
 }
 
 #[cfg(test)]
@@ -3320,23 +3575,45 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 
+    mod http_server {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/http_server.rs"));
+    }
+
     /// Make the part file's writes fail the way a full disk does, to prove what a failed write
     /// leaves behind.
     #[derive(Default)]
     pub(super) struct Faults {
         /// Once this many bytes have been written (0: never), writes fail. What still fits of
         /// the write that crosses the line is written, as a real short write would be.
-        fail_after: AtomicU64,
+        pub(super) fail_after: AtomicU64,
         written: AtomicU64,
         /// The free space every drive reports, plus one (0: the real figure).
         free_space: AtomicU64,
         /// How long the next write takes, in milliseconds; only that one.
         stall_next: AtomicU64,
+        /// How long every flush takes, in milliseconds, and whether one is under way.
+        pub(super) sync_ms: AtomicU64,
+        pub(super) syncing: AtomicBool,
+        /// The next run of a download panics.
+        panic: AtomicBool,
     }
 
     impl Faults {
         pub(super) fn free_space(&self) -> Option<u64> {
             self.free_space.load(Ordering::SeqCst).checked_sub(1)
+        }
+
+        pub(super) fn run(&self) {
+            assert!(!self.panic.swap(false, Ordering::SeqCst), "simulated");
+        }
+
+        pub(super) fn sync(&self) {
+            let ms = self.sync_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                self.syncing.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(ms));
+                self.syncing.store(false, Ordering::SeqCst);
+            }
         }
 
         pub(super) fn write(&self, f: &std::fs::File, data: &[u8], off: u64) -> Option<std::io::Result<()>> {
@@ -3579,6 +3856,146 @@ mod tests {
         m.resume(id).unwrap();
         wait_for("the resumed download to finish", || m.get(id).unwrap().status == Status::Done);
         assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data, "the resumed file differs from the original");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_the_speed_limit_is_not_the_server_going_quiet() {
+        use http_server::{http, reply};
+        let data: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let srv = http(move |_, _, s| reply(s, "200 OK", "", &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-slow-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        // The shortest time a server may go quiet, and other connections that have taken more
+        // than that much of the limit: this one's first bytes have to wait for them.
+        m.update_settings(SettingsPatch { idle_timeout_secs: Some(10), speed_limit: Some(10_000), limit_enabled: Some(true), ..Default::default() }).unwrap();
+        let limiter = m.0.limiter.clone();
+        let _others = tokio::spawn(async move { limiter.take(120_000, std::future::pending()).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        assert_eq!(srv.count(), 2, "one look and one transfer: the server was never at fault");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_learnt_too_low_is_raised_by_what_the_server_serves() {
+        // Slowed down to take ten seconds: still at it when the connections are looked at.
+        let port = serve(vec![7u8; 40_000_000]);
+        let dir = std::env::temp_dir().join(format!("reidm-raise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 8).unwrap();
+        m.0.hosts.learn("127.0.0.1", 1);
+        let id = m.add_with(Request { url: format!("http://127.0.0.1:{port}/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }, AddOptions { later: true, ..Default::default() }).unwrap().id;
+        m.set_connections(id, Some(4)).unwrap();
+        m.set_speed_limit(id, Some(4_000_000)).unwrap();
+        m.resume(id).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while m.0.hosts.limit("127.0.0.1") != Some(4) {
+            assert!(Instant::now() < end && m.get(id).unwrap().status != Status::Done, "still held to {:?}", m.0.hosts.limit("127.0.0.1"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        m.remove(id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_panics_fails_and_frees_its_place() {
+        let port = serve(vec![1u8; 1000]);
+        let dir = std::env::temp_dir().join(format!("reidm-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+        m.update_settings(SettingsPatch { max_concurrent: Some(1), ..Default::default() }).unwrap();
+        m.0.faults.panic.store(true, Ordering::SeqCst);
+        let ids: Vec<u64> = (0..2).map(|i| m.add(Request { url: format!("http://127.0.0.1:{port}/{i}.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap()).collect();
+        let end = Instant::now() + Duration::from_secs(10);
+        while m.get(ids[1]).unwrap().status != Status::Done {
+            assert!(Instant::now() < end, "{:?}, behind {:?}", m.get(ids[1]).unwrap().status, m.get(ids[0]).unwrap().status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(m.get(ids[0]).unwrap().status, Status::Failed(_)), "{:?}", m.get(ids[0]).unwrap().status);
+        m.resume(ids[0]).unwrap();
+        wait_for("the first one, tried again", || m.get(ids[0]).unwrap().status == Status::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_found_good_in_time_is_taken_however_long_adding_it_takes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let srv = http_server::http(move |_, _, s| {
+            // The list is busy from now on, for longer than the caller waits for the check.
+            let _ = tx.lock().unwrap().send(());
+            std::thread::sleep(Duration::from_millis(100));
+            http_server::reply(s, "200 OK", "", b"a file");
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+        let me = m.clone();
+        std::thread::spawn(move || {
+            rx.recv().unwrap();
+            let _busy = me.0.db.lock().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let opts = AddOptions { later: true, within_ms: Some(600), ..Default::default() };
+        let r = m.add_checked(Request { url: srv.url("/f.bin"), ..Default::default() }, opts).await;
+        assert_eq!((r.is_ok(), m.list().len()), (true, 1), "refused and taken: the browser would fetch it too: {r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_nobody_shares_lets_other_downloads_run() {
+        let data = b"a file".to_vec();
+        let sent = data.clone();
+        let srv = http_server::http(move |_, _, s| http_server::reply(s, "200 OK", "", &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-stalled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        m.update_settings(SettingsPatch { max_concurrent: Some(1), torrent_dht: Some(false), ..Default::default() }).unwrap();
+        let t = m.add(Request { url: "magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233".into(), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while m.get(id).unwrap().status != Status::Done {
+            assert!(Instant::now() < end, "still {:?}, behind a torrent that is {:?}", m.get(id).unwrap().status, m.get(t).unwrap().status);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(m.get(t).unwrap().status, Status::Running, "the torrent goes on looking");
+        m.pause(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_changed_at_once_are_all_saved_whole() {
+        let dir = std::env::temp_dir().join(format!("reidm-settings-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8u64 {
+                let m = &m;
+                s.spawn(move || {
+                    for i in 0..10 {
+                        let patch = SettingsPatch { speed_limit: Some(1000 * t + i), ..Default::default() };
+                        m.update_settings(patch).expect("saved");
+                    }
+                });
+            }
+        });
+        let saved: Settings = serde_json::from_slice(&std::fs::read(dir.join("data/settings.json")).unwrap()).expect("whole");
+        assert_eq!(saved.speed_limit, m.settings().speed_limit, "the last change is the one saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_referer_ends_before_the_fragment() {
+        let sent = |r: &str| Manager::headers(&Request { referer: Some(r.into()), ..Default::default() }).get(header::REFERER).map(|v| v.to_str().unwrap().to_string());
+        assert_eq!(sent("https://site.example/p?x=1#access_token=secret").as_deref(), Some("https://site.example/p?x=1"));
+        assert_eq!(sent("https://site.example/").as_deref(), Some("https://site.example/"));
     }
 
     #[test]

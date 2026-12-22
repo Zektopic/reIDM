@@ -98,6 +98,7 @@ port.onMessage.addListener((m) => {
     $('size').textContent = human(m.size) || m.note || 'unknown';
     if (m.filename && !$('name').dataset.edited) {
       $('name').value = m.filename;
+      $('program').hidden = !m.program;
       if (document.activeElement === $('name')) selectBaseName();
     }
   } else if (m.type === 'waiting') {

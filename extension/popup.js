@@ -194,10 +194,10 @@ function renderMedia() {
 
 /** The service worker does the work, so it carries on when this popup closes — which it does
  *  as soon as the download dialog takes the focus. */
-async function queue(urls) {
+async function queue(urls, typed = false) {
   const items = urls.map((url) => {
     const video = media.find((m) => m.url === url && m.ytdlp);
-    return video ? { url, video: true, title: video.title } : { url, filename: baseName(url) || undefined };
+    return video ? { url, video: true, title: video.title } : { url, typed, filename: baseName(url) || undefined };
   });
   say('Handing over to reIDM…');
   const r = await ask({ type: 'queue-media', tabId: tab ? tab.id : undefined, incognito: !!(tab && tab.incognito), items });
@@ -218,7 +218,8 @@ $('downloadSelected').addEventListener('click', () => {
 
 $('grab').addEventListener('click', async () => {
   if (!tab) return;
-  await ask({ type: 'open-grabber', tabId: tab.id });
+  const r = await ask({ type: 'open-grabber', tabId: tab.id });
+  if (r && !r.ok) return say(r.error, 'err');
   window.close();
 });
 
@@ -240,7 +241,7 @@ function addTyped() {
   const v = $('url').value.trim();
   if (!/^https?:\/\//i.test(v)) return say('Enter an http or https link.', 'err');
   $('url').value = '';
-  queue([v]);
+  queue([v], true);
 }
 
 const isYouTubeVideo = (u) => /^https?:\/\/(www\.|m\.|music\.)?youtube\.com\/(watch\?|shorts\/|live\/)|^https?:\/\/youtu\.be\//i.test(u || '');

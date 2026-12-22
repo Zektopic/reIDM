@@ -137,7 +137,7 @@ impl Countdown {
 
 /// What one look at the downloads found.
 pub(crate) struct Look {
-    /// A transfer that keeps the computer awake (a download; a seed, if asked).
+    /// Something that keeps the computer awake (a download, an extraction; a seed, if asked).
     pub(crate) awake: bool,
     /// The action whose countdown has just run out.
     pub(crate) fire: Option<WhenDone>,
@@ -159,7 +159,9 @@ impl crate::Manager {
     /// when-done countdown has run out.
     pub(crate) fn power_look(&self, now: Instant) -> Look {
         let (keep_seeding, action) = (self.0.settings.lock().unwrap().keep_awake_seeding, self.0.when_done.lock().unwrap().action);
-        let transferring = !self.0.live.lock().unwrap().is_empty();
+        // An archive being extracted is work under way as well: shut down in the middle of it, the
+        // computer would leave half of its files.
+        let transferring = !self.0.live.lock().unwrap().is_empty() || self.0.extracting.load(std::sync::atomic::Ordering::SeqCst) > 0;
         // The list is only gone through when the answer depends on it, and not while
         // something transfers (which settles both questions).
         let (seeding, queued) = if transferring || (!keep_seeding && action == WhenDone::None) {
@@ -550,6 +552,25 @@ mod tests {
         assert_eq!(c.tick(true, s(200), 1200), None);
         c.set(WhenDone::None);
         assert_eq!(c.tick(false, s(201), 1201), None);
+    }
+
+    #[tokio::test]
+    async fn shutting_down_waits_for_an_extraction() {
+        let dir = std::env::temp_dir().join(format!("reidm-power-extract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = crate::Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        m.set_when_done(WhenDone::Shutdown);
+        let t0 = Instant::now();
+        assert!(m.power_look(t0).fire.is_none(), "the countdown begins");
+        let later = t0 + COUNTDOWN + Duration::from_secs(1);
+        {
+            let _under_way = crate::Extracting::begin(&m);
+            let look = m.power_look(later);
+            assert!(look.fire.is_none() && look.awake, "its files are being written");
+        }
+        assert!(m.power_look(later).fire.is_none(), "a new countdown");
+        assert_eq!(m.power_look(later + COUNTDOWN).fire, Some(WhenDone::Shutdown));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

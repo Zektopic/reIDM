@@ -50,7 +50,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Icons]
 Name: "{group}\reIDM"; Filename: "{app}\reidm-gui.exe"; IconFilename: "{app}\reIDM.ico"
 Name: "{autodesktop}\reIDM"; Filename: "{app}\reidm-gui.exe"; IconFilename: "{app}\reIDM.ico"
-Name: "{group}\reIDM user guide"; Filename: "{app}\docs\USER_GUIDE.md"
+; On the web: Windows has nothing to open a .md file with, and the pictures aren't installed
+Name: "{group}\reIDM user guide"; Filename: "https://github.com/Zektopic/reIDM/blob/main/docs/USER_GUIDE.md"
 Name: "{group}\reIDM browser extension folder"; Filename: "{app}\extension"
 
 [Run]

@@ -191,25 +191,29 @@ impl Manager {
             bail!("{} has no files to download{}", m.repo, if include.is_empty() { String::new() } else { format!(" matching {}", include.join(", ")) });
         }
         let base = folder.unwrap_or_else(|| self.settings().default_dir.join("Models")).join(&m.repo);
+        let mut refused = Vec::new();
         let reqs: Vec<Request> = picked
             .iter()
-            .map(|f| {
-                let (dir, name) = match f.path.rsplit_once('/') {
-                    Some((d, n)) => (base.join(d), n.to_string()),
-                    None => (base.clone(), f.path.clone()),
+            .filter_map(|f| {
+                // The names are the server's, which may be a mirror: none leads out of the folder.
+                let Some((dir, name)) = crate::extract::safe_path(&base, &f.path).and_then(|p| Some((p.parent()?.to_path_buf(), p.file_name()?.to_string_lossy().into_owned()))) else {
+                    refused.push((file_url(endpoint, &m, &f.path), Err(anyhow!("the file name {:?} leads outside the model's folder; it was not added", f.path))));
+                    return None;
                 };
-                Request {
+                Some(Request {
                     url: file_url(endpoint, &m, &f.path),
                     filename: Some(name),
                     dir: Some(dir),
                     authorization: token.filter(|t| !t.is_empty()).map(|t| format!("Bearer {t}")),
                     checksum: f.sha256.as_ref().map(|h| Checksum { algo: checksum::Algo::Sha256, value: h.to_ascii_lowercase() }),
                     ..Default::default()
-                }
+                })
             })
             .collect();
         let me = self.clone();
-        Ok(tokio::task::spawn_blocking(move || me.add_many_with(reqs, AddOptions { later, ..Default::default() })).await?)
+        let mut out = tokio::task::spawn_blocking(move || me.add_many_with(reqs, AddOptions { later, ..Default::default() })).await?;
+        out.append(&mut refused);
+        Ok(out)
     }
 }
 

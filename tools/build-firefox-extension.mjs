@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM, selfTest } from './firefox-shim.mjs';
+import { forFirefox, selfTest } from './firefox-shim.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'extension');
@@ -24,8 +24,8 @@ const OUT = path.join(ROOT, 'dist', 'firefox-extension');
 const FIREFOX_ID = 'reidm@zektopic.in';
 
 if (process.argv.includes('--self-test')) {
-  const passed = await selfTest();
-  console.log(`shim self-test: ${passed.length} checks passed`);
+  const passed = await selfTest(SRC);
+  console.log(`self-test: ${passed.length} checks passed`);
 }
 
 const chrome = JSON.parse(fs.readFileSync(path.join(SRC, 'manifest.json'), 'utf8'));
@@ -37,10 +37,9 @@ const replaced = [];
 for (const name of fs.readdirSync(OUT)) {
   if (!name.endsWith('.js') || name === 'inject.js') continue;
   const file = path.join(OUT, name);
-  let code = fs.readFileSync(file, 'utf8');
+  const code = fs.readFileSync(file, 'utf8');
   if (!code.includes('chrome.')) continue;
-  code = code.replace(/\bchrome\./g, 'reidmApi.');
-  fs.writeFileSync(file, `${SHIM}\n${code}`);
+  fs.writeFileSync(file, forFirefox(code));
   replaced.push(name);
 }
 

@@ -366,12 +366,12 @@ enum Cmd {
         /// The download's number, as `reidm list` shows it.
         id: u64,
     },
-    /// Remove a download from the list (add --purge to delete its files).
+    /// Remove a download from the list. A finished file stays (add --purge to delete it); what an
+    /// unfinished download has so far is deleted.
     Rm {
         /// The download's number, as `reidm list` shows it.
         id: u64,
-        /// Also delete the file: a finished one goes to the Trash (the Recycle Bin), a partial
-        /// one is deleted.
+        /// Also delete a finished file: it goes to the Trash (the Recycle Bin).
         #[arg(long)]
         purge: bool,
         /// With `--purge`: delete the file outright, not to the Trash.
@@ -859,7 +859,7 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
                 queues.len() - 1
             } else {
                 match queue_number(Some(name)).await? {
-                    Some(1) => bail!("Download Later is always there: its schedule is in Options › Scheduler"),
+                    Some(1) => bail!("Download Later is always there: its schedule is in the window's Queues and schedules…"),
                     Some(q) => queues.iter().position(|d| d.id == q).ok_or_else(|| anyhow::anyhow!("there is no queue {name:?}"))?,
                     None => bail!("there is no queue {name:?}"),
                 }

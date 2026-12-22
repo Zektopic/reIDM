@@ -23,6 +23,25 @@
   const MEDIA_SEL = 'video, audio, source';
   const LINK_EXT = /\.(m3u8|mpd|mp4|m4v|webm|mkv|mov|flv|mp3|m4a|flac|ogg|opus|wav|aac|zip|rar|7z|iso|dmg|exe|msi|deb|pdf|apk|img|bin|tar\.gz|tgz)(\?|#|$)/i;
 
+  /** Whether this script's extension is still there. When it is updated, reloaded or switched off,
+   *  Chrome leaves the old script running in every open tab, listeners and all. */
+  const alive = () => {
+    try {
+      return !!chrome.runtime?.id;
+    } catch {
+      return false;
+    }
+  };
+  /** Tell the service worker something. In a left-over script `sendMessage` throws instead of
+   *  returning a promise, which would skip the `catch` meant to give the click back. */
+  const tell = (msg) => {
+    try {
+      return chrome.runtime.sendMessage(msg);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  };
+
   const isHttp = (u) => /^https?:/i.test(u || '');
   const absolute = (u) => {
     try {
@@ -112,25 +131,48 @@
    *  carries the page as referrer, which download sites often check. Our own replay is
    *  untrusted, so the listener below lets it through. */
   function handBack(a, href) {
-    chrome.runtime
-      .sendMessage({ type: 'bypass', url: href })
+    // An extension just being unloaded may take the message and never answer it.
+    const moment = new Promise((resolve) => setTimeout(resolve, 2000));
+    Promise.race([tell({ type: 'bypass', url: href }), moment])
       .catch(() => {})
       .finally(() => {
         const target = (a.getAttribute('target') || '').toLowerCase();
         if (target === '_blank' && !a.hasAttribute('download')) {
           // The click's user activation may have lapsed while reIDM was asked, and a script
-          // `window.open` would then be blocked as a pop-up; the worker can open the tab.
-          chrome.runtime.sendMessage({ type: 'open-tab', url: href }).catch(() => {});
+          // `window.open` would then be blocked as a pop-up; the worker can open the tab. If it
+          // can't (the extension is gone), the replay is still better than nothing.
+          tell({ type: 'open-tab', url: href })
+            .then((r) => {
+              if (!r || !r.ok) a.click();
+            })
+            .catch(() => a.click());
         } else {
           a.click();
         }
       });
   }
 
+  /** Offer reIDM a click that was taken from the browser. Without a yes the browser gets it back;
+   *  an extension that is reloaded or switched off while the user looks at the dialog never
+   *  answers at all, so that is watched for. */
+  function offer(msg, a) {
+    let open = true;
+    const done = (r) => {
+      if (!open) return;
+      open = false;
+      clearInterval(watch);
+      if (!r || !r.ok) handBack(a, msg.url);
+    };
+    const watch = setInterval(() => alive() || done(null), 1000);
+    tell(msg).then(done, () => done(null));
+  }
+
   window.addEventListener(
     'click',
     (ev) => {
-      if (!ev.isTrusted || ev.button !== 0) return;
+      // Nobody would answer a left-over script: the click is the browser's, and the extension that
+      // replaced this one meets the download there.
+      if (!ev.isTrusted || ev.button !== 0 || !alive()) return;
       const a = linkOf(ev);
       if (!a) return;
       const href = a.href;
@@ -139,32 +181,23 @@
       if (/^magnet:/i.test(href)) {
         if (!cap.captureMagnets || ev.altKey || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey || !allowedHere()) return;
         ev.preventDefault();
-        chrome.runtime
-          .sendMessage({ type: 'capture-link', url: href })
-          .then((r) => {
-            if (!r || !r.ok) handBack(a, href);
-          })
-          .catch(() => handBack(a, href));
+        offer({ type: 'capture-link', url: href }, a);
         return;
       }
       if (!isHttp(href)) return;
       // Alt+click means "let the browser have this one".
       if (ev.altKey) {
-        chrome.runtime.sendMessage({ type: 'bypass', url: href }).catch(() => {});
+        tell({ type: 'bypass', url: href }).catch(() => {});
         return;
       }
       if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-      if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href)) return;
+      if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href) || skippedHost(location.href)) return;
       const name = promisedName(a);
       if (!listed(href) && !listed(name)) return;
 
       ev.preventDefault();
-      chrome.runtime
-        .sendMessage({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null })
-        .then((r) => {
-          if (!r || !r.ok) handBack(a, href);
-        })
-        .catch(() => handBack(a, href));
+      const noreferrer = a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
+      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer }, a);
     },
     false,
   );
@@ -214,7 +247,7 @@
     if (!fresh.length) return;
     for (const i of fresh) sent.add(i.url);
     if (sent.size > 2000) sent.clear();
-    chrome.runtime.sendMessage({ type: 'media', items: fresh }).catch(() => {});
+    tell({ type: 'media', items: fresh }).catch(() => {});
   }
 
   /** The page hook's view of this page. Replaces the previous hook view, not the worker's. On
@@ -256,8 +289,7 @@
   }
 
   const refreshFromWorker = () => {
-    chrome.runtime
-      .sendMessage({ type: 'formats-for-tab' })
+    tell({ type: 'formats-for-tab' })
       .then((r) => {
         if (r && r.ok) applyWorker(r.entries);
       })
@@ -417,7 +449,7 @@
     sent.clear();
     if (panel) { panel.textContent = ''; panel.hidden = true; }
     // The worker's per-tab media and manifest cache belong to the old page too.
-    chrome.runtime.sendMessage({ type: 'page-navigated' }).catch(() => {});
+    tell({ type: 'page-navigated' }).catch(() => {});
     schedule(document);
   }
 
@@ -613,26 +645,25 @@
 
   function choose(row, f) {
     row.style.opacity = '.5';
-    chrome.runtime
-      .sendMessage({
-        type: 'download-format',
-        // The page URL is what a manager needs to resolve a ciphered/protected format;
-        // the direct URL is a hint for the ones that are already usable.
-        page: pageMeta.page || location.href,
-        title: pageMeta.title || document.title || null,
-        source: pageMeta.source || null,
-        url: (f && f.url) || null,
-        format: f
-          ? {
-            itag: f.itag ?? null, quality: f.quality ?? null, kind: f.kind ?? null,
-            videoCodec: f.videoCodec ?? null, audioCodec: f.audioCodec ?? null,
-            mime: f.mime ?? null, bitrate: f.bitrate ?? null,
-            height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc,
-            // The whole file's size only when the format already has its sound.
-            size: f.audioOnly || f.hasAudio ? f.size ?? null : null,
-          }
-          : null,
-      })
+    tell({
+      type: 'download-format',
+      // The page URL is what a manager needs to resolve a ciphered/protected format;
+      // the direct URL is a hint for the ones that are already usable.
+      page: pageMeta.page || location.href,
+      title: pageMeta.title || document.title || null,
+      source: pageMeta.source || null,
+      url: (f && f.url) || null,
+      format: f
+        ? {
+          itag: f.itag ?? null, quality: f.quality ?? null, kind: f.kind ?? null,
+          videoCodec: f.videoCodec ?? null, audioCodec: f.audioCodec ?? null,
+          mime: f.mime ?? null, bitrate: f.bitrate ?? null,
+          height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc,
+          // The whole file's size only when the format already has its sound.
+          size: f.audioOnly || f.hasAudio ? f.size ?? null : null,
+        }
+        : null,
+    })
       .then((r) => {
         row.style.opacity = '';
         if (r && r.cancelled) return;

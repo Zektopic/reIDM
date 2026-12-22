@@ -16,7 +16,9 @@ const TAB_ID = Number(params.get('tab'));
  *  ticked, so the user confirms one list instead of reIDM queueing every page link blind. */
 const PRESELECT_FILES = params.get('select') === 'files';
 /** The source tab's window was incognito. Kept in the URL because that tab may be closed by
- *  the time the selection is handed over, and the cookies must still come from its store. */
+ *  the time the selection is handed over, and the cookies must still come from its store. This page
+ *  itself is in a normal window, so what it asked for would carry the normal profile's cookies and
+ *  leave traces there: for an incognito page it shows no pictures, and asks for sizes bare. */
 const INCOGNITO = params.get('inc') === '1';
 const FILE_CATS = new Set(['video', 'audio', 'document', 'archive', 'program']);
 
@@ -229,7 +231,7 @@ async function collect() {
   }
   collected = true;
   $('page').textContent = pageInfo.title ? `${pageInfo.title} — ${pageInfo.url}` : pageInfo.url || '';
-  document.title = `reIDM — ${pageInfo.title || 'Resource grabber'}`;
+  document.title = `reIDM — ${(!INCOGNITO && pageInfo.title) || 'Resource grabber'}`;
   render();
   setMsg(`${items.length} addresses found`);
 }
@@ -369,7 +371,7 @@ function render() {
     const tag = document.createElement('span');
     tag.className = `tag ${it.cat}`;
     tag.textContent = it.ext || it.cat;
-    if (it.cat === 'image') {
+    if (it.cat === 'image' && !INCOGNITO) {
       const img = document.createElement('img');
       img.className = 'thumb';
       img.loading = 'lazy';
@@ -481,13 +483,14 @@ async function sizeOf(url) {
   };
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 12000);
+  const how = { credentials: INCOGNITO ? 'omit' : 'include', cache: INCOGNITO ? 'no-store' : 'default', signal: ctl.signal };
   try {
-    const r = await fetch(url, { method: 'HEAD', credentials: 'include', signal: ctl.signal });
+    const r = await fetch(url, { ...how, method: 'HEAD' });
     if (r.ok) {
       const n = fromHeaders(r.headers);
       if (n) return { size: n, mime: (r.headers.get('content-type') || '').split(';')[0] || null };
     }
-    const g = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'include', signal: ctl.signal });
+    const g = await fetch(url, { ...how, headers: { Range: 'bytes=0-0' } });
     const n = g.status === 206 ? fromHeaders(g.headers) : null;
     g.body && g.body.cancel().catch(() => {});
     return { size: n, mime: (g.headers.get('content-type') || '').split(';')[0] || null };

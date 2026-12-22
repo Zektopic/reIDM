@@ -54,21 +54,12 @@ fn browser_downloads(file: &std::path::Path) -> String {
 
 /// Keep the choice, beside what the other extensions keep in the same file.
 fn set_browser_downloads(file: &std::path::Path, mode: &str) -> Result<(), String> {
-    let mut v: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
-    if !v.is_object() {
-        v = json!({});
-    }
-    if !v["awesome"].is_object() {
-        v["awesome"] = json!({});
-    }
-    v["awesome"]["browserDownloads"] = mode.into();
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    // Whole or not at all, so the other extensions' sites are never lost to a half-written file.
-    let tmp = file.with_extension("json.awesome.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
+    change_state(file, |v| {
+        if !v["awesome"].is_object() {
+            v["awesome"] = json!({});
+        }
+        v["awesome"]["browserDownloads"] = mode.into();
+    })
 }
 
 /// A YouTube format number (itag) in `url`'s query.

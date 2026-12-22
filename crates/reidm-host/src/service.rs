@@ -55,6 +55,9 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .timeout_global(Some(timeout))
         // The service explains a refusal in the body: read it rather than an error code.
         .http_status_as_error(false)
+        // The service is on this computer. The client would otherwise follow HTTP_PROXY and
+        // ALL_PROXY, even for 127.0.0.1, and tell the proxy the token and every cookie.
+        .proxy(None)
         .build()
         .new_agent()
 }
@@ -165,6 +168,24 @@ mod tests {
         if std::env::var_os("REIDM_DATA_DIR").is_none() {
             assert_eq!(data_dir(), reidm_core::default_data_dir());
         }
+    }
+
+    #[test]
+    fn the_token_never_goes_through_a_proxy() {
+        // The environment is read when the client is made. The test runs itself again with a proxy
+        // set there, rather than change the environment under the other tests.
+        if std::env::var_os("REIDM_TEST_PROXY").is_none() {
+            let ok = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "service::tests::the_token_never_goes_through_a_proxy"])
+                .envs([("REIDM_TEST_PROXY", "1"), ("HTTP_PROXY", "http://127.0.0.1:9"), ("ALL_PROXY", "http://127.0.0.1:9")])
+                .env_remove("NO_PROXY")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "requests to the service would go to the proxy");
+            return;
+        }
+        assert!(agent(Duration::from_secs(1)).config().proxy().is_none());
     }
 
     #[test]

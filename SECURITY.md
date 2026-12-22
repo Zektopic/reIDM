@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| The latest release (0.24.x) | Yes |
+| The latest release | Yes |
 | Older releases | No: update to the latest |
 
 ## Reporting a Vulnerability
@@ -22,6 +22,6 @@ reIDM's local threat model and trust boundaries are documented in [docs/ARCHITEC
 
 - The local HTTP API listens on `127.0.0.1` only and enforces `Host` and `Origin` checks against DNS rebinding and cross-origin web requests.
 - Remote control, aria2 RPC and Click'n'Load are off by default. Remote control, when turned on, answers only devices on the local network, behind a password stored as a salted PBKDF2 hash.
-- `/api/*` endpoints require a per-run random `X-Reidm-Token` written with owner-only (`0600`) permissions and verified in constant time.
+- `/api/*` endpoints require a per-run random `X-Reidm-Token` written with owner-only (`0600`) permissions and verified in constant time. The web view gets it with a code from `reidm ui` that works once, for two minutes.
 - Server-supplied filenames and torrent file paths are sanitized to prevent path traversal and BiDi filename spoofing.
 - Helper binaries fetched on demand (`yt-dlp`, `Deno`, `ffmpeg`, `gallery-dl`) are verified against their published SHA-256 checksums before use.
