@@ -35,6 +35,9 @@ pub(super) struct OptionsDialog {
     /// Starting at sign-in, as edited and as found; `None` where it can't be told.
     autostart: Option<bool>,
     autostart_before: Option<bool>,
+    /// The same for opening magnet links, `.torrent` files and `reidm://` links.
+    links: Option<bool>,
+    links_before: Option<bool>,
 }
 
 impl Default for OptionsDialog {
@@ -47,6 +50,8 @@ impl Default for OptionsDialog {
             prefs_before: None,
             autostart: None,
             autostart_before: None,
+            links: None,
+            links_before: None,
         }
     }
 }
@@ -89,6 +94,8 @@ impl App {
         o.prefs_before = Some(self.prefs.clone());
         o.autostart = crate::autostart::enabled();
         o.autostart_before = o.autostart;
+        o.links = crate::links::enabled();
+        o.links_before = o.links;
         o.tab = OptTab::General;
         o.open = true;
         self.cmd.run(|c| {
@@ -245,7 +252,19 @@ impl App {
             (Some(on), true) => crate::autostart::set(on).err().map(|e| format!("Options saved, but starting at sign-in could not be changed: {e}")),
             _ => None,
         };
-        let saved = autostart.unwrap_or_else(|| "Options saved".into());
+        let links = match (o.links, o.links != o.links_before) {
+            (Some(on), true) => {
+                let r = crate::links::set(on);
+                // Windows leaves the choice of program to its own settings.
+                #[cfg(windows)]
+                if on && r.is_ok() {
+                    open_external("ms-settings:defaultapps?registeredAppUser=reIDM");
+                }
+                r.err().map(|e| format!("Options saved, but which program opens magnet links could not be changed: {e}"))
+            }
+            _ => None,
+        };
+        let saved = autostart.or(links).unwrap_or_else(|| "Options saved".into());
         let patch = self.options.base.as_ref().map(|b| self.options.form.changes(b)).unwrap_or_default();
         if patch.is_empty() {
             self.toast(saved);
@@ -267,6 +286,14 @@ impl App {
         if let Some(on) = &mut o.autostart {
             ui.checkbox(on, "Start reIDM when you sign in");
             caption(ui, p, "Starts the download service in the background, so downloads from the browser are caught before you open this window.");
+        }
+        if let Some(on) = &mut o.links {
+            ui.checkbox(on, "Open magnet links, .torrent files and reidm:// links with reIDM");
+            caption(ui, p, if cfg!(windows) {
+                "Clicked in a browser or another program, they open Add URL or Add torrent here; nothing is downloaded until you start it. Windows' settings open next, to choose reIDM there."
+            } else {
+                "Clicked in a browser or another program, they open Add URL or Add torrent here; nothing is downloaded until you start it."
+            });
         }
         if let Some(on) = &mut o.form.keep_awake {
             ui.checkbox(on, "Keep the computer awake while downloading");

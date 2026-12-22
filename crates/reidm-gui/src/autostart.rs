@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// The program the login entry starts. Windows' `\\?\` prefix is dropped: the `Run` key is
 /// read by Explorer, which doesn't take it.
-fn program() -> Result<PathBuf, String> {
+pub(crate) fn program() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("can't tell where reIDM is installed: {e}"))?;
     let s = exe.to_string_lossy();
     Ok(match s.strip_prefix(r"\\?\") {
@@ -40,7 +40,7 @@ pub fn set(on: bool) -> Result<(), String> {
 /// An XDG desktop entry's `Exec` value: arguments with spaces or specials quoted, and inside
 /// quotes `"`, `` ` ``, `$` and `\` escaped, as the Desktop Entry specification asks.
 #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
-fn desktop_exec(args: &[&str]) -> String {
+pub(crate) fn desktop_exec(args: &[&str]) -> String {
     args.iter()
         .map(|a| {
             if !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:".contains(c)) {
@@ -50,6 +50,9 @@ fn desktop_exec(args: &[&str]) -> String {
                 for c in a.chars() {
                     if matches!(c, '"' | '`' | '$' | '\\') {
                         q.push('\\');
+                    }
+                    if c == '%' {
+                        q.push('%'); // alone, it begins a field code
                     }
                     q.push(c);
                 }
@@ -88,7 +91,7 @@ fn launch_agent(exe: &Path) -> String {
 
 /// Write `text` to `file`, or remove it; a file already gone counts as removed.
 #[cfg_attr(not(any(test, unix)), allow(dead_code))]
-fn write_or_remove(file: &Path, text: Option<String>) -> Result<(), String> {
+pub(crate) fn write_or_remove(file: &Path, text: Option<String>) -> Result<(), String> {
     match text {
         Some(t) => {
             if let Some(d) = file.parent() {
@@ -192,6 +195,7 @@ mod tests {
         assert_eq!(desktop_exec(&["/usr/bin/reidm-gui", "--background"]), "/usr/bin/reidm-gui --background");
         assert_eq!(desktop_exec(&["/home/me/My Apps/reidm-gui", "--background"]), "\"/home/me/My Apps/reidm-gui\" --background");
         assert_eq!(desktop_exec(&["/opt/$x/a\"b"]), r#""/opt/\$x/a\"b""#);
+        assert_eq!(desktop_exec(&["/opt/100%"]), r#""/opt/100%%""#);
         let e = desktop_entry(Path::new("/opt/reIDM/reidm-gui"));
         assert!(e.starts_with("[Desktop Entry]\n") && e.contains("\nExec=/opt/reIDM/reidm-gui --background\n"), "{e}");
         assert!(desktop_entry_runs(&e));

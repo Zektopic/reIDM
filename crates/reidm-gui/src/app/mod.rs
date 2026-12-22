@@ -173,6 +173,11 @@ pub struct App {
     /// Copied links waiting for *Download this link?*, oldest first.
     clip_offers: std::collections::VecDeque<String>,
 
+    /// Links and files another program asked reIDM to open, waiting for their dialog.
+    outside: std::collections::VecDeque<crate::opened::Opened>,
+    /// The service's `show` counter when that was last looked for.
+    outside_seen: Option<u64>,
+
     // updates
     update: Option<UpdateOffer>,
     update_rx: Option<Receiver<Result<Option<reidm_core::update::Release>, String>>>,
@@ -222,7 +227,7 @@ fn clipboard_text() -> Option<String> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool, opened: Vec<String>) -> Self {
         let mut prefs = Prefs::load();
         if force_dark {
             prefs.set_theme(ThemeChoice::Dark);
@@ -233,6 +238,7 @@ impl App {
         crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
         let mut app = Self::with(&cc.egui_ctx, prefs, Poller::start(Some(cc.egui_ctx.clone())));
         app.stays_put = on_wayland(cc);
+        app.asked_to_open(opened);
         app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
         app
     }
@@ -303,6 +309,8 @@ impl App {
             clip_priming: false,
             clip_seen: Default::default(),
             clip_offers: Default::default(),
+            outside: Default::default(),
+            outside_seen: None,
             update: None,
             update_rx: None,
             cats_open: true,

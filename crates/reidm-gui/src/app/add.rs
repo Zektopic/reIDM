@@ -14,6 +14,10 @@ impl App {
         let mut into: Option<u32> = None;
         window("Add a download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(540.0);
+            if self.add.outside.is_some() {
+                ui.label(RichText::new("Sent by another program or a web page. Nothing is downloaded unless you start it here.").color(p.accent_fg));
+                ui.add_space(4.0);
+            }
             label(ui, p, "Addresses — one per line, so you can paste a whole batch");
             ui.add_sized(
                 Vec2::new(520.0, 96.0),
@@ -57,7 +61,11 @@ impl App {
                 label(ui, p, "or paste links — the clipboard is read when this opens");
             });
             ui.add_space(10.0);
+            let works = crate::torrent::works(ui, self.add.outside);
             ui.horizontal(|ui| {
+                if !works {
+                    ui.disable();
+                }
                 if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { "Start all" } else { "Start download" }).strong())).clicked() {
                     submit = Some(false);
                 }

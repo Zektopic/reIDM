@@ -135,6 +135,20 @@ queue) or **Dismiss**. Each link is offered once per session, and never one alre
 list or one reIDM copied itself (*Copy address*). reIDM looks about once a second while it is on, and not at all when
 it is off.
 
+**From any program.** Options › General › *Open magnet links, .torrent files and reidm:// links with
+reIDM* (off until you tick it; on Windows also a box in the installer) makes a magnet link clicked
+anywhere, or a `.torrent` file opened in the file manager, come to **Add torrent** here. It is set for you only, and
+unticking it brings back the program that opened them before. On Windows the system's own
+settings open next, because only there can you choose the program. Not on macOS yet, and not for a portable copy.
+
+- `reidm-gui <address or .torrent file>…` does the same from a terminal or a launcher.
+- `reidm://add?url=…` is a link that opens Add URL with an address filled in, for a web page or a
+  script: the address percent-encoded, http, https, ftp or magnet, and `url=` again for each further one. Nothing else in
+  the link is used.
+
+Whatever comes this way only fills in the dialog: **nothing is downloaded until you press the button**,
+and the buttons wait a moment, in case the dialog came up under a click meant for something else.
+
 Adding an address reIDM already knows doesn't create a second copy: a paused or failed download
 carries on, and a finished one is reported as already downloaded. Two addresses that differ only
 in the order of their query parameters, or in a `#fragment`, count as the same download.
@@ -698,6 +712,7 @@ or later.
 | Size of everything in the window | 70 to 200 %; also Ctrl and `+`, `-` or `0`. Kept, as are the window's size and place and the columns' widths |
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
+| Open magnet links, .torrent files and reidm:// links with reIDM | off by default; see [Adding downloads](#adding-downloads) |
 | When a download finishes | a notification, the *Download complete* window, or nothing |
 | Open these types of file by themselves | empty by default; for example `pdf, epub, mp3`. Never programs or scripts |
 | Fill Add URL with links from the clipboard | |

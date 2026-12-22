@@ -404,6 +404,8 @@ What this does and doesn't protect against:
 | `crates/reidm/src/lookups.rs` | video look-ups for a quality menu that asks, polls and picks |
 | `crates/reidm-core/src/hosts.rs` | each server's connection limit, as learnt from its refusals |
 | `crates/reidm-gui/src/i18n.rs`, `crates/reidm-gui/i18n/*.json` | the window's languages: `tr`/`trf`, the catalogs (English → language), the system language, a CJK font when needed |
+| `crates/reidm-gui/src/opened.rs`, `links.rs` | links and `.torrent` files from outside (`reidm-gui <link>`, `reidm://add?url=…`): what is taken from them, and handing them to the window that is open; registering reIDM for them with the desktop |
+| `crates/reidm-gui/src/opens.rs` | which finished files may open by themselves |
 | `crates/reidm-gui/src/app/look.rs` | the window's look: the columns, colours and sounds windows, the mini window, speed history and its graph |
 | `crates/reidm-gui/src/sound.rs` | the chime (a WAV made in code), and playing a sound through the system's player |
 | `crates/reidm-core/src/stats.rs` | statistics: bytes per day and per site, files finished and failed (`stats.json`) |

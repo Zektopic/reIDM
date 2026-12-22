@@ -35,6 +35,9 @@ Source: "com.zektopic.reidm.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\packaging\icon\reidm.ico"; DestDir: "{app}"; Flags: ignoreversion
 
+[Tasks]
+Name: "links"; Description: "Offer reIDM for magnet links, .torrent files and reidm:// links"; Flags: unchecked
+
 [Registry]
 ; The host reIDM's own extension uses to start reIDM when it is not running
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.zektopic.reidm"; ValueType: string; ValueData: "{app}\com.zektopic.reidm.json"; Flags: uninsdeletekey
@@ -51,10 +54,16 @@ Name: "{group}\reIDM user guide"; Filename: "{app}\docs\USER_GUIDE.md"
 Name: "{group}\reIDM browser extension folder"; Filename: "{app}\extension"
 
 [Run]
+; The program writes these entries itself, for this user only, as its own Options do: the two
+; can't come to differ, and the uninstaller takes back whichever of them wrote.
+Filename: "{app}\reidm-gui.exe"; Parameters: "--register-links"; Flags: runhidden; Tasks: links
 ; Start the service again whatever happens to the checkbox below, so an upgrade doesn't leave the
 ; browser without reIDM until the next login. The window reuses it.
 Filename: "{app}\reidm-gui.exe"; Parameters: "--background"; Flags: nowait runhidden
 Filename: "{app}\reidm-gui.exe"; Description: "Open reIDM now"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\reidm-gui.exe"; Parameters: "--unregister-links"; Flags: runhidden; RunOnceId: "UnregisterLinks"
 
 [Code]
 // Stop every reIDM program running from the install folder (the service, the window, a native

@@ -8,6 +8,7 @@ use crate::theme::Palette;
 use egui::{RichText, Vec2};
 use reidm_core::TorrentInfo;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct TorrentWindow {
@@ -30,6 +31,17 @@ pub struct TorrentWindow {
     error: Option<String>,
     sending: Option<Receiver<Result<(), String>>>,
     picker: crate::picker::Picker<()>,
+    /// Opened by another program or a web page: from when its buttons work.
+    pub works_from: Option<Instant>,
+}
+
+/// Do a dialog's buttons work yet, when they do from `from`?
+pub fn works(ui: &egui::Ui, from: Option<Instant>) -> bool {
+    let left = from.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
+    if !left.is_zero() {
+        ui.request_repaint_after(left);
+    }
+    left.is_zero()
 }
 
 impl TorrentWindow {
@@ -88,6 +100,7 @@ impl TorrentWindow {
         let mut send: Option<bool> = None;
         let mut skip = false;
         egui::Window::new("Add torrent").open(&mut open).collapsible(false).resizable(true).default_size(Vec2::new(720.0, 480.0)).show(ctx, |ui| {
+            let idle = works(ui, self.works_from) && self.sending.is_none();
             if self.batch > 1 {
                 ui.horizontal(|ui| {
                     let at = self.batch - self.pending.len();
@@ -146,7 +159,7 @@ impl TorrentWindow {
                 ui.label(RichText::new("Or add it straight away — reIDM downloads every file, but those Options › Torrents leaves out.").color(p.text_dim).size(12.0));
                 ui.horizontal(|ui| {
                     let can = self.file.is_some() || !self.url.trim().is_empty();
-                    if ui.add_enabled(can && self.sending.is_none(), egui::Button::new("Download all")).clicked() {
+                    if ui.add_enabled(can && idle, egui::Button::new("Download all")).clicked() {
                         send = Some(false);
                     }
                 });
@@ -183,10 +196,10 @@ impl TorrentWindow {
             ui.separator();
             ui.horizontal(|ui| {
                 let any = self.picked.iter().any(|b| *b);
-                if ui.add_enabled(any && self.sending.is_none(), egui::Button::new(RichText::new("Download").strong())).clicked() {
+                if ui.add_enabled(any && idle, egui::Button::new(RichText::new("Download").strong())).clicked() {
                     send = Some(false);
                 }
-                if ui.add_enabled(any && self.sending.is_none(), egui::Button::new("Download later")).clicked() {
+                if ui.add_enabled(any && idle, egui::Button::new("Download later")).clicked() {
                     send = Some(true);
                 }
                 if self.sending.is_some() {

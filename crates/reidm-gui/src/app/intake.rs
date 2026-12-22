@@ -1,8 +1,9 @@
 //! Links that arrive other than through Add URL: dropped on the window, or copied while
-//! *Watch the clipboard* is on.
+//! *Watch the clipboard* is on, or handed over by another program.
 
 use super::*;
 use crate::dropped::{classify, Dropped};
+use crate::opened::{self, Opened};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -61,6 +62,10 @@ impl ClipboardWatcher {
         let _ = self.wake.send(());
     }
 }
+
+/// How long the buttons of a dialog that something outside opened do nothing: it comes up by
+/// itself, perhaps right under a click that was meant for something else.
+const LOOK_FIRST: Duration = Duration::from_millis(800);
 
 impl App {
     /// Put text on the clipboard, and remember it was the window's own, so watching the
@@ -151,6 +156,65 @@ impl App {
                 Err(e) => app.toast(format!("Could not add it: {e}")),
             })
         });
+    }
+
+    /// Take in what another program asked reIDM to open: links and `.torrent` files.
+    pub(super) fn asked_to_open(&mut self, args: Vec<String>) {
+        let mut refused = Vec::new();
+        for a in args {
+            match opened::read(&a) {
+                Some(found) => self.outside.extend(found),
+                None => refused.push(a.chars().take(60).collect::<String>()),
+            }
+        }
+        if !refused.is_empty() {
+            self.toast(format!("reIDM can't add {}: it opens http, https, ftp and magnet links, and .torrent files", refused.join(", ")));
+        }
+    }
+
+    /// Show what was asked for from outside in the dialog that adds it, for the user to decide.
+    /// One dialog at a time, and never into one the user is filling in: a web page could slip an
+    /// address between theirs.
+    pub(super) fn outside_logic(&mut self) {
+        if !self.snap.connected {
+            return;
+        }
+        // Another reIDM started meanwhile, left what it was given, and asked for this window.
+        let show = self.snap.service.show;
+        if self.outside_seen != Some(show) {
+            self.outside_seen = Some(show);
+            self.asked_to_open(opened::take(&crate::prefs::data_dir()));
+        }
+        if self.add.open || self.torrent.open || !self.prefs.welcomed {
+            return;
+        }
+        let works_from = Some(Instant::now() + LOOK_FIRST);
+        match self.outside.pop_front() {
+            None => {}
+            Some(Opened::Link(first)) => {
+                let mut urls = first;
+                while let Some(Opened::Link(next)) = self.outside.front() {
+                    urls.push('\n');
+                    urls.push_str(next);
+                    self.outside.pop_front();
+                }
+                self.add = AddState { urls, outside: works_from, ..Default::default() };
+                self.open_add();
+            }
+            Some(Opened::Magnet(link)) => {
+                self.torrent.open_with(Some(link));
+                self.torrent.works_from = works_from;
+            }
+            Some(Opened::Torrent(first)) => {
+                let mut files = vec![first];
+                while let Some(Opened::Torrent(next)) = self.outside.front() {
+                    files.push(next.clone());
+                    self.outside.pop_front();
+                }
+                self.torrent.open_with_files(files, &self.client);
+                self.torrent.works_from = works_from;
+            }
+        }
     }
 
     /// Files dropped on the window, and a hint while they are dragged over it.

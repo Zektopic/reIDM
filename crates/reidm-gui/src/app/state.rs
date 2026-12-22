@@ -64,6 +64,8 @@ impl SaveTo {
 pub(super) struct AddState {
     pub(super) open: bool,
     pub(super) urls: String,
+    /// Another program or a web page filled in the addresses; from when its buttons work.
+    pub(super) outside: Option<Instant>,
     pub(super) name: String,
     pub(super) folder: SaveTo,
     /// The text `count` was worked out for: parsing ten thousand pasted lines on every frame

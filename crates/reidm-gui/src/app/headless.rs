@@ -211,7 +211,8 @@ fn what_the_search_hides_is_no_longer_selected() {
 #[test]
 fn every_window_opens_in_both_themes_and_escape_closes_it() {
     type Open = fn(&mut App);
-    let windows: &[(&str, Open, fn(&App) -> bool)] = &[
+    type IsOpen = fn(&App) -> bool;
+    let windows: &[(&str, Open, IsOpen)] = &[
         ("Add URL", |a| a.open_add(), |a| a.add.open),
         ("batch", |a| a.open_batch(), |a| a.batch.open),
         ("Options", |a| a.open_options(), |a| a.options.open),
@@ -359,6 +360,48 @@ fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
     assert!(w.shows("4 total"), "one is no selection to add up");
     w.press(w.at("b.zip"), PointerButton::Primary, Modifiers::COMMAND);
     assert!(w.shows("2 selected  ·  2.0 KB  ·  600 B left") && !w.shows("4 total"), "{:?}", w.texts);
+}
+
+#[test]
+fn what_comes_from_outside_waits_in_a_dialog_of_its_own() {
+    let mut w = Window::new(four());
+    // The user is adding something: a web page's link doesn't get in among it.
+    w.app.open_add();
+    w.app.add.urls = "https://mine.example/a.zip".into();
+    w.app.asked_to_open(vec!["reidm://add?url=https%3A%2F%2Fsite.example%2Fb.zip&dir=%2Fetc".into(), "http://site.example/c.zip".into(), "MAGNET:?xt=urn:btih:abc".into(), "/tmp/list.txt".into()]);
+    w.settle();
+    assert_eq!((w.app.add.urls.as_str(), w.app.add.outside), ("https://mine.example/a.zip", None));
+    assert!(w.shows("reIDM can't add /tmp/list.txt"));
+    w.key(Key::Escape);
+    assert!(w.app.add.open && w.app.add.outside.is_some() && w.shows("Nothing is downloaded unless you start it here"));
+    assert_eq!((w.app.add.urls.as_str(), w.app.add.folder.chosen()), ("https://site.example/b.zip\nhttp://site.example/c.zip", None));
+    assert!(!w.app.torrent.open, "one at a time");
+    // It came up by itself, perhaps under a click meant for something else.
+    w.click(w.at("Start all"));
+    assert!(w.app.add.open, "the buttons don't work at once");
+    w.key(Key::Escape);
+    assert!(!w.app.add.open && w.app.torrent.open);
+    w.click(w.at("Download all"));
+    assert!(!w.shows("service is not running"), "nothing was sent");
+    std::thread::sleep(Duration::from_millis(900));
+    w.settle();
+    w.click(w.at("Download all"));
+    w.wait_for("service is not running"); // a moment later they do
+    w.key(Key::Escape);
+    assert!(!w.app.add.open && !w.app.torrent.open && w.app.outside.is_empty(), "nothing left");
+}
+
+#[test]
+fn a_second_start_gives_its_links_to_the_open_window() {
+    let mut w = Window::new(four());
+    crate::opened::hand_over(&crate::prefs::data_dir(), &["https://example.com/a.zip".into()]).unwrap();
+    w.settle();
+    assert!(!w.app.add.open, "not looked for on every frame");
+    let mut s = w.app.snap.clone();
+    s.service = Arc::new(crate::api::Service { show: 1, ..(*s.service).clone() });
+    w.list.send(s).unwrap();
+    w.settle();
+    assert_eq!(w.app.add.urls, "https://example.com/a.zip");
 }
 
 #[test]

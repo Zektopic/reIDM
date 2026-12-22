@@ -226,12 +226,16 @@ impl Default for Prefs {
     }
 }
 
-fn path() -> std::path::PathBuf {
+/// The data folder; each test has its own, never that of whoever runs them.
+pub fn data_dir() -> std::path::PathBuf {
     if cfg!(test) {
-        // Never the preferences of whoever runs the tests.
-        return std::env::temp_dir().join(format!("reidm-gui-test-{}.json", std::process::id()));
+        return std::env::temp_dir().join("reidm-gui-test").join(format!("{}-{:?}", std::process::id(), std::thread::current().id()));
     }
-    reidm_core::default_data_dir().join("gui.json")
+    reidm_core::default_data_dir()
+}
+
+fn path() -> std::path::PathBuf {
+    data_dir().join("gui.json")
 }
 
 /// Where eframe keeps the window's size and place, the zoom and the column widths: beside

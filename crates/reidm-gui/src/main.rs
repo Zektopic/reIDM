@@ -14,8 +14,10 @@ mod checksum;
 mod dropped;
 mod i18n;
 mod icons;
+mod links;
 mod model;
 mod notify;
+mod opened;
 mod opens;
 mod options;
 mod picker;
@@ -60,7 +62,8 @@ fn window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Not `args()`, which stops the program at a file name that isn't Unicode.
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let background = args.iter().any(|a| a == "--background");
 
     // `--background` is what the login autostart runs: make sure the service is up, then exit
@@ -74,11 +77,28 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // What the installer runs for its box about links, and the uninstaller to take it back.
+    for (switch, on) in [("--register-links", true), ("--unregister-links", false)] {
+        if args.iter().any(|a| a == switch) {
+            if let Err(e) = links::set(on) {
+                eprintln!("reIDM: {e}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
+
+    // Links and files to add, when a desktop or another program starts reIDM with them.
+    let opened = opened::from_args(&args);
+
     // Held until this window closes: opening reIDM again, as people do to get a window back from
     // the notification area, shows the one there is.
     let _only = match one_window(&reidm_core::default_data_dir()) {
         Ok(lock) => lock,
         Err(AlreadyOpen) => {
+            if let Err(e) = opened::hand_over(&reidm_core::default_data_dir(), &opened) {
+                eprintln!("reIDM: its window is open already, and could not be given what to add: {e}");
+            }
             if let Err(e) = api::show_open_window() {
                 eprintln!("reIDM: its window is open already, and could not be brought forward: {e}");
             }
@@ -106,7 +126,7 @@ fn main() -> eframe::Result<()> {
     // Not `HardwareAcceleration::Off` as well: that asks EGL for a "slow" configuration, which
     // Mesa's software renderer needn't offer, and the window would then not open at all.
     let options = eframe::NativeOptions { viewport, persistence_path: Some(prefs::window_state_path()), ..Default::default() };
-    let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark)))));
+    let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark, opened)))));
     // A Windows program has nowhere to print to: without this, reIDM on a computer with no
     // OpenGL 2 (a virtual machine, a remote desktop, a missing graphics driver) did nothing at all.
     #[cfg(windows)]
