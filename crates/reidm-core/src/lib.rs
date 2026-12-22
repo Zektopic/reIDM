@@ -391,6 +391,16 @@ struct Plan {
     /// How many there should be. More are added when it is raised; when it is lowered, the
     /// connections over it stop where they are, handing their ranges back.
     target: usize,
+    /// Of `workers`, those told to stop that still have what they hold to write. They count as
+    /// working until then: their range is theirs, so if the others finish first, one stays.
+    leaving: usize,
+}
+
+impl Plan {
+    /// Whether one more connection is to stop, those already stopping aside.
+    fn one_too_many(&self) -> bool {
+        self.workers.saturating_sub(self.leaving) > self.target.max(1)
+    }
 }
 
 /// A running download's stop signal: a flag for code that checks it, and a wake-up for code
@@ -1009,6 +1019,11 @@ impl Manager {
         db.next_id = db.next_id.max(db.items.keys().next_back().map_or(1, |k| k + 1));
         for it in db.items.values_mut() {
             // anything that was running when we last exited is now paused
+            // An extraction under way when reIDM stopped ended with it; left as it was, it would
+            // say "extracting" for ever and refuse to be tried again.
+            if matches!(it.extracted, Some(extract::Extraction::Running)) {
+                it.extracted = Some(extract::Extraction::Failed { error: "reIDM was closed while extracting it; extract it again".into() });
+            }
             if it.status == Status::Running || it.status == Status::Queued {
                 it.status = Status::Paused;
             }
@@ -1096,7 +1111,7 @@ impl Manager {
     /// Extract a finished archive into a folder beside it, in the background; its progress and
     /// outcome are the item's [`Item::extracted`]. Refused for what isn't a finished archive.
     pub fn extract(&self, id: u64) -> Result<()> {
-        let path = {
+        let (path, url, referer) = {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
             if it.status != Status::Done {
@@ -1114,11 +1129,11 @@ impl Manager {
             if !it.path.is_file() {
                 bail!("{} is no longer there", it.path.display());
             }
-            let path = it.path.clone();
+            let what = (it.path.clone(), it.request.url.clone(), it.request.referer.clone());
             if let Some(it) = db.items.get_mut(&id) {
                 it.extracted = Some(extract::Extraction::Running);
             }
-            path
+            what
         };
         let me = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -1126,6 +1141,11 @@ impl Manager {
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
             let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
                 Ok((folder, files)) => {
+                    // What came out of a download came from the internet as much as the
+                    // archive did. Without its mark, a program inside would run unwarned.
+                    if me.settings().mark_downloads {
+                        disk::mark_tree(&folder, &url, referer.as_deref());
+                    }
                     tracing::info!("download {id}: extracted {files} file(s) into {}", folder.display());
                     extract::Extraction::Done { folder, files }
                 }
@@ -1914,6 +1934,11 @@ impl Manager {
             Delete::Keep => {}
             Delete::ForGood => {
                 let _ = std::fs::remove_file(&it.path);
+            }
+            // Only ever a file: a folder at that path is not this download's, whatever the list
+            // says (`remove_file` refuses one by itself).
+            Delete::Trash if it.path.symlink_metadata().is_ok_and(|m| m.is_dir()) => {
+                tracing::warn!("{} is a folder, not this download's file; it is left where it is", it.path.display());
             }
             Delete::Trash => trash_or_keep(&it.path),
         }
@@ -2707,7 +2732,7 @@ impl Manager {
         // A number chosen for this download is the user's to try, though.
         let allowed = hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
         let connections = match item.max_connections {
-            Some(n) => n,
+            Some(n) => n.min(settings::MAX_CONNECTIONS),
             None => allowed.map_or(opts.connections, |a| a.min(opts.connections)),
         }
         .max(1);
@@ -2726,6 +2751,7 @@ impl Manager {
             p.segs = item.segments.clone();
             p.workers = workers;
             p.target = connections;
+            p.leaving = 0;
         }
         live.limiter.set_rate(item.speed_limit.unwrap_or(0));
 
@@ -2954,7 +2980,7 @@ impl Manager {
             let idx = {
                 let mut p = plan.lock().unwrap();
                 // One too many, now that the number was lowered: this one stops.
-                if p.workers > p.target.max(1) {
+                if p.one_too_many() {
                     p.workers -= 1;
                     return Ok(());
                 }
@@ -2974,10 +3000,16 @@ impl Manager {
             p.segs[idx].claimed = 0;
             ctx.live.progress.touch();
             if let Err(e) = r {
-                // Stopped part way to bring the number down: already counted out, and its range
-                // is free for the others.
+                // Stopped part way to bring the number down. Its range is free for the others —
+                // unless they finished while it wrote its last bytes, or the number was raised
+                // again: then it stays, as nobody else would fetch the rest.
                 if e.is::<Shed>() {
-                    return Ok(());
+                    p.leaving -= 1;
+                    if p.workers > p.target.max(1) {
+                        p.workers -= 1;
+                        return Ok(());
+                    }
+                    continue;
                 }
                 p.workers -= 1;
                 // While other connections are still working, a refused or broken one hands its
@@ -3173,10 +3205,10 @@ impl Manager {
             // is written, so a split can't hand it to someone else meanwhile.
             let take = {
                 let mut p = ctx.live.plan.lock().unwrap();
-                // Counted out here, under the lock, so two connections can't both leave for
-                // the one too many.
-                if p.workers > p.target.max(1) {
-                    p.workers -= 1;
+                // Marked as leaving here, under the lock, so two connections can't both leave
+                // for the one too many. It is counted out once its last bytes are written.
+                if p.one_too_many() {
+                    p.leaving += 1;
                     break Ok(End::Shed);
                 }
                 let s = &mut p.segs[idx];
@@ -3200,7 +3232,12 @@ impl Manager {
             }
         };
         // What arrived is good data however the response ended: keep it.
-        self.write_out(idx, ctx, &mut buf).await?;
+        let written = self.write_out(idx, ctx, &mut buf).await;
+        if written.is_err() && matches!(outcome, Ok(End::Shed)) {
+            // It ends with the failed write instead, and is counted out for that.
+            ctx.live.plan.lock().unwrap().leaving -= 1;
+        }
+        written?;
         let end_reason = outcome?;
         match end_reason {
             End::Cancelled => return Ok(()),
@@ -3293,6 +3330,8 @@ mod tests {
         written: AtomicU64,
         /// The free space every drive reports, plus one (0: the real figure).
         free_space: AtomicU64,
+        /// How long the next write takes, in milliseconds; only that one.
+        stall_next: AtomicU64,
     }
 
     impl Faults {
@@ -3301,6 +3340,10 @@ mod tests {
         }
 
         pub(super) fn write(&self, f: &std::fs::File, data: &[u8], off: u64) -> Option<std::io::Result<()>> {
+            match self.stall_next.swap(0, Ordering::SeqCst) {
+                0 => {}
+                ms => std::thread::sleep(Duration::from_millis(ms)),
+            }
             let limit = self.fail_after.load(Ordering::SeqCst);
             if limit == 0 {
                 return None;
@@ -3447,6 +3490,55 @@ mod tests {
         assert!(m.set_connections(id, Some(0)).is_err() && m.set_connections(id, Some(33)).is_err());
         m.set_connections(id, None).unwrap();
         assert_eq!(m.get(id).unwrap().max_connections, None, "back to the setting");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lowering_the_connections_as_the_others_finish_never_strands_a_range() {
+        // A connection told to leave still has its last write to make. When the other finishes
+        // meanwhile, its range must not be left with nobody to fetch it. The write after the
+        // change is held up long enough for that; it is the leaving connection's in some rounds
+        // and the other's in the rest.
+        let data: Vec<u8> = (0..1_300_000u32).map(|i| (i % 249) as u8 ^ (i >> 9) as u8).collect();
+        let port = serve(data.clone());
+        let dir = std::env::temp_dir().join(format!("reidm-shed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = dir.join("dl");
+        let m = Manager::open(&dir.join("data"), dl.clone(), 2).unwrap();
+        for round in 0..16u64 {
+            let id = m.add(Request { url: format!("http://127.0.0.1:{port}/f{round}.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+            wait_for("both connections", || m.0.live.lock().unwrap().get(&id).is_some_and(|l| l.plan.lock().unwrap().workers == 2));
+            tokio::time::sleep(Duration::from_millis(12 + round * 2)).await;
+            m.0.faults.stall_next.store(900, Ordering::SeqCst);
+            m.set_connections(id, Some(1)).unwrap();
+            wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+            m.0.faults.stall_next.store(0, Ordering::SeqCst);
+            let it = m.get(id).unwrap();
+            assert_eq!(it.status, Status::Done, "round {round}: {:?}", it.status);
+            assert!(std::fs::read(&it.path).unwrap() == data, "round {round}: the file is not whole");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_extraction_cut_off_by_a_restart_can_be_tried_again() {
+        let dir = std::env::temp_dir().join(format!("reidm-extract-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = {
+            let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+            let id = m.add_with(Request { url: "http://127.0.0.1:9/a.zip".into(), ..Default::default() }, AddOptions { later: true, ..Default::default() }).unwrap().id;
+            let mut db = m.0.db.lock().unwrap();
+            let it = db.items.get_mut(&id).unwrap();
+            it.status = Status::Done;
+            it.extracted = Some(extract::Extraction::Running);
+            drop(db);
+            m.save_now();
+            assert!(m.flush());
+            id
+        };
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        let it = m.get(id).unwrap();
+        assert!(!matches!(it.extracted, Some(extract::Extraction::Running)), "nothing is extracting it any more: {:?}", it.extracted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

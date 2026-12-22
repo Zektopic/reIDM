@@ -297,6 +297,22 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     let _ = (url, referrer);
 }
 
+/// [`mark_from_internet`] for every file in `dir`: what an archive held came from where the
+/// archive did. Links are not followed.
+pub(crate) fn mark_tree(dir: &Path, url: &str, referrer: Option<&str>) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(t) if t.is_file() => mark_from_internet(&e.path(), url, referrer),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Move `path` — a file, or a folder with what is in it — to the Trash (the Recycle Bin on
 /// Windows), where the user can get it back. When it can't go there, it fails and the file stays:
 /// a removal the user meant to be undoable must never become a deletion without saying so.
@@ -339,6 +355,17 @@ pub(crate) fn to_trash(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Fails unless `dir` is a real folder (not a link to one) of the user `uid`'s own.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn belongs_to(dir: &Path, uid: u32) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let m = dir.symlink_metadata()?;
+    if !m.is_dir() || m.uid() != uid {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not a folder of your own", dir.display())));
+    }
+    Ok(())
+}
+
 /// The freedesktop.org Trash (GNOME, KDE, Xfce…): the home Trash for a file on the same drive as
 /// the home folder, otherwise that drive's own `.Trash-<uid>` at its top. Each item is moved into
 /// `files/`, with a `.trashinfo` in `info/` saying where it was and when, so the file manager can
@@ -352,12 +379,13 @@ fn freedesktop_trash(path: &Path, home: &Path, when: String) -> io::Result<()> {
     let on_drive = |p: &Path| existing(p).and_then(|e| e.metadata().ok()).is_some_and(|m| m.dev() == dev);
     // The Path a .trashinfo holds: absolute in the home Trash, relative to the drive's top in a
     // drive's own one.
-    let (trash, recorded) = if on_drive(home) {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let at_home = on_drive(home);
+    let (trash, recorded) = if at_home {
         (home.to_path_buf(), path.to_path_buf())
     } else {
         let top = path.ancestors().skip(1).take_while(|a| a.metadata().is_ok_and(|m| m.dev() == dev)).last().ok_or_else(|| io::Error::other("the drive's top folder can't be found"))?;
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
         (top.join(format!(".Trash-{uid}")), path.strip_prefix(top).map_err(io::Error::other)?.to_path_buf())
     };
     let (files, info) = (trash.join("files"), trash.join("info"));
@@ -365,6 +393,11 @@ fn freedesktop_trash(path: &Path, home: &Path, when: String) -> io::Result<()> {
         match std::fs::DirBuilder::new().mode(0o700).recursive(d == &trash).create(d) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
+        }
+        // The top of a shared drive (or /tmp) is open to everyone: a Trash made there by someone
+        // else, or a link to somewhere else, would hand them what the user deletes.
+        if !at_home {
+            belongs_to(d, uid)?;
         }
     }
     const KEEP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -396,6 +429,48 @@ fn freedesktop_trash(path: &Path, home: &Path, when: String) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_drive_s_trash_made_by_someone_else_or_leading_elsewhere_is_refused() {
+        let base = std::env::temp_dir().join(format!("reidm-trash-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("mine")).unwrap();
+        let uid = unsafe { libc::getuid() };
+        assert!(belongs_to(&base.join("mine"), uid).is_ok());
+        std::os::unix::fs::symlink(base.join("mine"), base.join("link")).unwrap();
+        assert!(belongs_to(&base.join("link"), uid).is_err(), "a link, even to one's own folder");
+        assert!(belongs_to(&base.join("mine"), uid.wrapping_add(1)).is_err(), "someone else's");
+        assert!(belongs_to(&base.join("none"), uid).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What Windows and macOS read before they run a program from the internet.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn everything_out_of_an_archive_is_marked_as_from_the_internet() {
+        let base = std::env::temp_dir().join(format!("reidm-mark-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("a").join("b")).unwrap();
+        let files = [base.join("setup.exe"), base.join("a").join("b").join("deep.exe")];
+        for f in &files {
+            std::fs::write(f, b"MZ").unwrap();
+        }
+        mark_tree(&base, "https://example.com/tools.zip", None);
+        for f in &files {
+            #[cfg(windows)]
+            {
+                let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", f.display())).unwrap();
+                assert!(zone.contains("ZoneId=3"), "{}: {zone}", f.display());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let out = std::process::Command::new("/usr/bin/xattr").arg(f).output().unwrap();
+                assert!(String::from_utf8_lossy(&out.stdout).contains("com.apple.quarantine"), "{}", f.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]

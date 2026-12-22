@@ -129,31 +129,7 @@ fn write_if_changed(path: &Path, value: &serde_json::Value) -> Result<bool> {
 }
 
 #[cfg(windows)]
-fn reg_default_value(key: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("reg").args(["query", key, "/ve"]).creation_flags(0x0800_0000).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    // `    (Default)    REG_SZ    C:\path\file.json`
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
-}
-
-#[cfg(windows)]
-fn reg_set_default(key: &str, value: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("reg")
-        .args(["add", key, "/ve", "/t", "REG_SZ", "/d"])
-        .arg(value)
-        .arg("/f")
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        // "The operation completed successfully." would land in the service's log.
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
+use crate::registry::{default_value as reg_default_value, default_value_32 as reg_value_32, set_default as reg_set_default};
 
 pub fn install() -> Result<()> {
     let host = host_binary()?;
@@ -276,9 +252,9 @@ pub fn uninstall() -> Result<()> {
     #[cfg(windows)]
     {
         for (_, base) in WINDOWS_BROWSERS {
-            let _ = std::process::Command::new("reg").args(["delete", &format!(r"{base}\{REIDM_HOST_NAME}"), "/f"]).status();
+            crate::registry::delete(&format!(r"{base}\{REIDM_HOST_NAME}"));
         }
-        let _ = std::process::Command::new("reg").args(["delete", &format!(r"HKCU\Software\Mozilla\NativeMessagingHosts\{REIDM_HOST_NAME}"), "/f"]).status();
+        crate::registry::delete(&format!(r"HKCU\Software\Mozilla\NativeMessagingHosts\{REIDM_HOST_NAME}"));
         // The manifests the keys pointed at, which `install` wrote into the data folder.
         let dir = reidm_core::default_data_dir();
         for f in [format!("{REIDM_HOST_NAME}.json"), format!("{REIDM_HOST_NAME}.firefox.json")] {
@@ -562,7 +538,7 @@ pub fn ensure_other_hosts(on: bool) -> Result<Vec<String>> {
                         changed.push(format!("{browser}: registered {} for {}'s extension", h.name, h.product));
                     }
                 } else if held == Holder::Ours {
-                    let _ = std::process::Command::new("reg").args(["delete", &key, "/f"]).output();
+                    crate::registry::delete(&key);
                     changed.push(format!("{browser}: removed {}", h.name));
                 }
             }
@@ -573,18 +549,6 @@ pub fn ensure_other_hosts(on: bool) -> Result<Vec<String>> {
         }
     }
     Ok(changed)
-}
-
-/// The default value of `key` in the registry's 32-bit view, which 64-bit Chrome reads too.
-#[cfg(windows)]
-fn reg_value_32(key: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("reg").args(["query", key, "/ve", "/reg:32"]).creation_flags(0x0800_0000).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
 }
 
 /// Log what a registration changed, for the service's log.

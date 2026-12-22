@@ -52,6 +52,27 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
     let b = Manager::open(&dir.join("b"), dl.clone(), 4).unwrap();
     let r = b.import_list(&serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap()).unwrap();
     assert_eq!((r.finished, r.paused), (1, 3));
+    // A list says what it likes: a number of connections nobody could mean, and a folder of the
+    // user's as a download's "finished file".
+    std::fs::create_dir_all(dir.join("Documents")).unwrap();
+    std::fs::write(dir.join("Documents").join("thesis.odt"), b"mine").unwrap();
+    let odd = ListFile {
+        format: FORMAT.into(),
+        version: 1,
+        exported: 0,
+        downloads: vec![
+            Entry { url: "https://example.com/many.zip".into(), path: dl.join("many.zip"), max_connections: Some(1_000_000_000), ..Default::default() },
+            Entry { url: "https://example.com/folder.zip".into(), path: dir.join("Documents"), done: true, ..Default::default() },
+        ],
+    };
+    b.import_list(&odd).unwrap();
+    assert_eq!(by(&b, "many.zip").max_connections, Some(32));
+    let folder = by(&b, "folder.zip");
+    assert_eq!(folder.status, Status::Paused, "a folder is no finished file");
+    assert_ne!(folder.path, dir.join("Documents"));
+    b.remove_with(folder.id, reidm_core::Delete::ForGood);
+    assert_eq!(std::fs::read(dir.join("Documents").join("thesis.odt")).unwrap(), b"mine");
+
     let mut wrong = back.clone();
     wrong.format = "something-else".into();
     assert!(b.import_list(&wrong).is_err());

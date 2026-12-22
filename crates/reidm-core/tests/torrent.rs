@@ -573,7 +573,15 @@ async fn torrents_put_in_the_watched_folder_are_added_once() {
     put("broken.TORRENT", b"not a torrent at all", true);
     put("fresh.torrent", &bytes, false);
     put("notes.txt", b"hi", true);
+    // A gigabyte with a torrent's name. Reading it would take as much memory; its size says
+    // enough.
+    put("huge.torrent", b"d", true);
+    let f = std::fs::File::options().write(true).open(watch.join("huge.torrent")).unwrap();
+    f.set_len(1 << 30).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
     assert_eq!(m.check_watched_folder().await, 1);
+    assert!(watch.join("huge.torrent.invalid").exists(), "set aside unread");
     let listed = || m.list().into_iter().filter(|i| i.request.url.contains(&hash)).count();
     assert_eq!(listed(), 1);
     assert!(watch.join("movie.torrent.added").exists() && !watch.join("movie.torrent").exists());

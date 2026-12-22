@@ -202,6 +202,10 @@ pub struct HeightInfo {
     pub size: Option<u64>,
 }
 
+/// The most yt-dlp may say about one page or playlist. A channel of ten thousand videos is about
+/// ten megabytes.
+const MAX_ANSWER: usize = 64 << 20;
+
 /// Run yt-dlp for information only (`-J`), and parse what it prints.
 async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
@@ -233,14 +237,16 @@ async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json:
     cmd.process_group(0);
     let mut child = cmd.spawn().with_context(|| format!("cannot run {}", exe.display()))?;
     let (mut so, mut se) = (child.stdout.take().context("no stdout")?, child.stderr.take().context("no stderr")?);
+    // At most so much of each: what a page makes yt-dlp say is that page's to choose. A reader
+    // that stops closes the pipe, which ends yt-dlp rather than leaving it to wait.
     let out = tokio::spawn(async move {
         let mut v = Vec::new();
-        let _ = so.read_to_end(&mut v).await;
+        let _ = (&mut so).take(MAX_ANSWER as u64 + 1).read_to_end(&mut v).await;
         v
     });
     let err = tokio::spawn(async move {
         let mut v = Vec::new();
-        let _ = se.read_to_end(&mut v).await;
+        let _ = (&mut se).take(1 << 20).read_to_end(&mut v).await;
         v
     });
     let status = match tokio::time::timeout(Duration::from_secs(300), child.wait()).await {
@@ -253,6 +259,9 @@ async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json:
     let grace = Duration::from_secs(3);
     let stdout = tokio::time::timeout(grace, out).await.ok().and_then(Result::ok).unwrap_or_default();
     let stderr = tokio::time::timeout(grace, err).await.ok().and_then(Result::ok).unwrap_or_default();
+    if stdout.len() > MAX_ANSWER {
+        bail!("yt-dlp's answer about that page is larger than {} MiB", MAX_ANSWER >> 20);
+    }
     if !status.success() {
         let err: Vec<String> = String::from_utf8_lossy(&stderr).lines().map(String::from).collect();
         bail!("{}", explain(&err, status.code()));
