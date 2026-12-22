@@ -42,10 +42,13 @@
 //      (at once with the dialog off). Skipped, saying so, against a service that doesn't report
 //      `refresh_armed` in /ext/ping (before 0.8);
 //  15. a hand-off that timed out is asked again with the same `request_id`.
+//  16. somebody always has the file, and nobody else gets the user's cookies (the audit of
+//      December 2026):
+//      a tab left open while the extension was updated still downloads;
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
-// REIDM_ONLY_GRABBER=1 runs check 9 only; KEEP=1 keeps the temporary profile and logs.
+// REIDM_ONLY_GRABBER=1 runs check 9 only, REIDM_ONLY_SAFETY=1 check 16 only; KEEP=1 keeps the temporary profile and logs.
 //
 // Usage (needs a display; use xvfb-run on a headless machine):
 //   cargo build -p reidm -p reidm-host
@@ -143,6 +146,8 @@ const FILES = {
   '/files/rfb.zip': body(150 << 10, 24),
   '/dl/other': body(160 << 10, 25),
   '/files/other.zip': body(170 << 10, 26),
+  // Check 16.
+  '/files/after.zip': body(50 << 10, 31),
 };
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
@@ -171,6 +176,14 @@ const PAGE = `<!doctype html><html><head><title>capture test</title>
 <a id="magnet" href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test%20Torrent.bin">a magnet link</a>
 <form method="post" action="/post/export"><input type="hidden" name="q" value="1">
 <button id="post" type="submit">POST export</button></form>
+</body></html>`;
+
+// Check 16. `localhost` and `127.0.0.1` are the same server, but two sites to a browser.
+const OTHER = `http://localhost:${SITE_PORT}`;
+const SAFETY = `<!doctype html><html><head><title>safety</title>
+<style>a,button{display:block;margin:4px;font:14px sans-serif}</style></head><body>
+<a id="here" href="#here">here (goes nowhere)</a>
+<a id="after" href="/files/after.zip">after.zip (the extension was updated since)</a>
 </body></html>`;
 
 // A live HLS stream whose player polls its playlists every second (H4).
@@ -242,8 +255,8 @@ const site = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Accept-Ranges': 'bytes' });
     return res.end(data);
   }
-  log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '' });
-  const page = { '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>' }[u.pathname];
+  log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
+  const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>' }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end(page);
@@ -441,6 +454,8 @@ async function launchChrome() {
     JSON.stringify({
       download: { default_directory: BROWSER_DL, prompt_for_download: !!process.env.REIDM_PROMPT, directory_upgrade: true },
       savefile: { default_directory: BROWSER_DL },
+      // Without it Chrome keeps an unpacked extension switched off after a reload.
+      extensions: { ui: { developer_mode: true } },
       // A page that starts several downloads at once (the dialog-queue checks) would otherwise
       // meet Chrome's "download multiple files?" question.
       profile: { content_settings: { exceptions: { automatic_downloads: { [`http://127.0.0.1:${SITE_PORT},*`]: { setting: 1 } } } } },
@@ -491,13 +506,16 @@ async function launchChrome() {
   console.log(`browser: ${version.Browser}`);
 }
 
-async function attachWorker() {
+let workerTarget = null;
+/** Attach to the extension's worker; `not` is one that is going away, to wait for the next. */
+async function attachWorker(not) {
   for (let i = 0; i < 100; i++) {
     const { targetInfos } = await cdp.send('Target.getTargets');
-    const sw = targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${EXT_ID}/`));
+    const sw = targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${EXT_ID}/`) && t.targetId !== not);
     if (sw) {
       const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: sw.targetId, flatten: true });
       worker = sessionId;
+      workerTarget = sw.targetId;
       // The worker's own errors, so a failure here says what went wrong in it.
       await cdp.send('Runtime.enable', {}, worker).catch(() => {});
       return sw.url;
@@ -1198,14 +1216,57 @@ async function videoButtonChecks() {
   check('the picker lists the YouTube qualities, Best first', !!ytRows && /Best/.test(ytRows.rows[0]) && ytRows.rows.some((t) => /360p/.test(t)), JSON.stringify(ytRows && ytRows.rows));
 }
 
+/** Check 16, with the dialog off unless a check says otherwise. */
+async function safetyChecks() {
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await openPage(`${onRoot()}/safety`);
+  await leftOverTabChecks();
+}
+
+/** The browser itself downloaded `name`, whole. */
+const browserHas = (name, data, ms) => waitFor(`${name} in the browser folder`, async () => {
+  const f = path.join(BROWSER_DL, name);
+  return fs.existsSync(f) && fs.statSync(f).size === data.length && Buffer.compare(fs.readFileSync(f), data) === 0;
+}, ms);
+/** What the extension itself asked `p` for since `from`, or reIDM did: anything but the page. */
+const notThePage = (from, p) => log.slice(from).filter((l) => l.path === p && (l.site === 'none' || !l.site) && l.mode !== 'navigate');
+
+/** What an update does to the extension. */
+async function reloadExtension() {
+  const old = workerTarget;
+  await inWorker('setTimeout(() => chrome.runtime.reload(), 50), true');
+  await sleep(2000);
+  await attachWorker(old);
+  await inWorker('reidm.ping().then(i => !!i)');
+}
+
+/** H2: the extension is reloaded, as an update does, while a tab stays open. Its old script is
+ *  still in that tab, and must not swallow the click. */
+async function leftOverTabChecks() {
+  const somebodyHas = async () => {
+    const has = await waitFor('after.zip somewhere', async () => itemFor(await reidmItems(), '/files/after.zip') || browserFiles().includes('after.zip') || null, 10000);
+    await deleteItem(itemFor(await reidmItems(), '/files/after.zip'));
+    await forgetBrowserDownloads(['after']);
+    return !!has;
+  };
+  // A script that has looked at a click before keeps what it needs to take the next one.
+  await click('#here');
+  await reloadExtension();
+  await click('#after');
+  check('a tab open since before an update: a file link still downloads', await somebodyHas());
+
+  // The same while a click is waiting for its answer: the dialog goes, and the click comes back.
+  await openPage(`${onRoot()}/safety`);
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await click('#after');
+  const d = await dialog();
+  if (d) await dialogShowing(d, /after\.zip/);
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => true)');
+  await reloadExtension();
+  check('the extension reloaded while the dialog asks: the click still downloads', !!d && (await somebodyHas()));
+}
+
 async function main() {
-  // Never test against somebody else's reIDM: a service already on these ports would answer
-  // for ours, and the run would prove nothing (or the start would fail halfway).
-  for (const port of [61001, 61002]) {
-    if (await portOpen(port)) {
-      throw new Error(`port ${port} is already in use: stop the running reIDM (or another test) first`);
-    }
-  }
   await new Promise((r) => site.listen(SITE_PORT, '127.0.0.1', r));
   await startDaemon();
   await launchChrome();
@@ -1224,6 +1285,7 @@ async function main() {
   }, 10000);
   check('the service reports the extension as connected', !!seen, seen ? `version ${seen.version}` : `expected ${want}`);
   if (process.env.REIDM_ONLY_GRABBER) return grabberChecks();
+  if (process.env.REIDM_ONLY_SAFETY) return safetyChecks();
 
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
@@ -1354,6 +1416,7 @@ async function main() {
   await requestIdChecks();
   await mediaChecks();
   await videoButtonChecks();
+  await safetyChecks();
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
   // 7. reIDM stopped; the native host starts it
@@ -1405,6 +1468,16 @@ function restoreRegistry() {
   }
 }
 
+// Never test against somebody else's reIDM: a service already on these ports would answer for
+// ours, and the run would prove nothing. Checked before anything is started, because the clean-up
+// below stops whatever holds the ports.
+for (const port of [61001, 61002]) {
+  if (await portOpen(port)) {
+    console.error(`port ${port} is already in use: stop the running reIDM (or another test) first`);
+    fs.rmSync(WORK, { recursive: true, force: true });
+    process.exit(2);
+  }
+}
 let failed = false;
 try {
   await main();

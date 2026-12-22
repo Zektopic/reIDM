@@ -814,8 +814,14 @@ function dialogGone() {
   const shown = !!dialog.port;
   const cur = dialog.current;
   Object.assign(dialog, { windowId: null, port: null, current: null });
-  // Closing the window while it shows a download is Cancel.
-  if (cur && !cur.answered) settle(cur, { action: 'cancel', filename: cur.req.filename, report: () => {} });
+  // Closing the window while it shows a download is Cancel. Only a second later, though: when the
+  // extension is reloaded or switched off its windows close first, and the user, who cancelled
+  // nothing, must not lose the download. This worker is gone by then, and what it held goes back
+  // to the browser.
+  if (cur && !cur.answered) {
+    clearTimeout(cur.timer);
+    cur.timer = setTimeout(() => settle(cur, { action: 'cancel', filename: cur.req.filename, report: () => {} }), 1000);
+  }
   if (!dialog.queue.length) return;
   if (shown) {
     // The others are still waiting for their answer: show them again.
