@@ -92,6 +92,9 @@ pub fn video_only_selector(height: Option<u32>, codec: VideoCodec) -> String {
     alts.join("/")
 }
 
+/// The best picture and sound there is, joined: what yt-dlp chooses by itself.
+pub const BEST: &str = "bestvideo*+bestaudio/best";
+
 /// The audio formats [`Media::audio`] may name.
 pub const AUDIO_FORMATS: [&str; 4] = ["mp3", "m4a", "opus", "flac"];
 

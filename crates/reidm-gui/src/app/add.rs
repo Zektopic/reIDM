@@ -1,8 +1,80 @@
 //! *Add URL* and *Add batch download*.
 
 use super::*;
+use reidm_core::pages;
+
+/// The qualities offered for a video, and what the service calls each ([`pages::media_for`]).
+const QUALITIES: [(&str, Option<&str>); 8] = [
+    ("Quality set in Options", None),
+    ("Best", Some("best")),
+    ("1080p", Some("1080")),
+    ("720p", Some("720")),
+    ("480p", Some("480")),
+    ("360p", Some("360")),
+    ("Sound only, MP3", Some("mp3")),
+    ("Sound only, M4A", Some("m4a")),
+];
+
+/// What the dialog knows of the videos among its addresses.
+#[derive(Clone, Default)]
+struct Videos {
+    /// The text the rest was worked out for, once for each change to it.
+    text: String,
+    found: usize,
+    /// The address, when it is the only one and a playlist's.
+    playlist: Option<String>,
+    /// Unticked: what the addresses answer with is saved, a web page as a web page.
+    as_pages: bool,
+    /// Into [`QUALITIES`].
+    quality: usize,
+}
+
+impl Videos {
+    fn of(text: &str) -> Videos {
+        let urls = reidm_core::grabber::parse_url_list(text);
+        let playlist = urls.first().filter(|_| urls.len() == 1).filter(|u| pages::playlist_id(u).is_some()).cloned();
+        Videos { text: text.into(), found: urls.iter().filter(|u| pages::is_video_page(u) || pages::is_stream(u, None)).count(), playlist, ..Default::default() }
+    }
+
+    /// `media` for the service; null leaves a video to it, in the quality set in Options.
+    fn media(&self) -> serde_json::Value {
+        match QUALITIES[self.quality].1 {
+            _ if self.found == 0 => serde_json::Value::Null,
+            _ if self.as_pages => false.into(),
+            q => q.into(),
+        }
+    }
+}
 
 impl App {
+    /// Under the addresses, when some are videos: whether to download those, and in what quality. True
+    /// when the user would rather choose from the whole playlist.
+    fn add_videos(ui: &mut egui::Ui, p: &Palette, v: &mut Videos, count: usize) -> bool {
+        let mut playlist = false;
+        if v.found > 0 {
+            ui.horizontal(|ui| {
+                let mut on = !v.as_pages;
+                let what = if count == 1 { "This is a video: download it, not the web page".to_string() } else { format!("Download the videos ({} of the addresses), not their web pages", v.found) };
+                ui.checkbox(&mut on, what);
+                v.as_pages = !on;
+                ui.add_enabled_ui(on, |ui| {
+                    egui::ComboBox::from_id_salt("add-quality").selected_text(QUALITIES[v.quality].0).show_ui(ui, |ui| {
+                        for (i, (name, _)) in QUALITIES.iter().enumerate() {
+                            ui.selectable_value(&mut v.quality, i, *name);
+                        }
+                    });
+                });
+            });
+        }
+        if v.playlist.is_some() {
+            ui.horizontal(|ui| {
+                label(ui, p, if v.found > 0 { "It is part of a playlist." } else { "This is a playlist." });
+                playlist = ui.button("Choose videos from the playlist…").clicked();
+            });
+        }
+        playlist
+    }
+
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         if !self.add.open {
             return;
@@ -12,6 +84,13 @@ impl App {
         // With named queues, Download later offers each of them.
         let named = self.named_queues();
         let mut into: Option<u32> = None;
+        // Kept with the window's other state between frames, and forgotten with the addresses.
+        let videos_id = egui::Id::unique("add-videos");
+        let mut videos = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Videos>(videos_id)));
+        if videos.text != self.add.urls {
+            videos = Videos { quality: videos.quality, ..Videos::of(&self.add.urls) };
+        }
+        let mut playlist = false;
         window("Add a download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(540.0);
             label(ui, p, "Addresses — one per line, so you can paste a whole batch");
@@ -23,6 +102,7 @@ impl App {
             if count > 1 {
                 ui.label(RichText::new(format!("{count} URLs")).color(p.accent_fg).size(12.0));
             }
+            playlist = Self::add_videos(ui, p, &mut videos, count);
             ui.add_space(6.0);
             label(ui, p, "Save as (single URL only)");
             ui.add_sized(Vec2::new(520.0, 26.0), egui::TextEdit::singleline(&mut self.add.name).hint_text("(leave blank to use the name from the server)"));
@@ -87,6 +167,14 @@ impl App {
                 }
             });
         });
+        let media = videos.media();
+        if playlist {
+            let s = self.known_settings().unwrap_or_default();
+            let dir = |n: &str| s.folders.dirs.get(n).filter(|_| s.folders.sort).cloned().unwrap_or_else(|| s.default_dir.clone());
+            self.playlist.open_with(videos.playlist.clone(), dir("Video"), dir("Music"));
+            self.add = AddState::default();
+        }
+        ctx.data_mut(|d| d.insert_temp(videos_id, videos));
         if let Some(later) = submit {
             let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
             let dir = Some(self.add.dir.trim().to_string()).filter(|d| !d.is_empty() && self.snap.service.settings.as_ref().is_none_or(|s| s.default_dir != *d));
@@ -98,7 +186,7 @@ impl App {
                     Ok(c) => c.map(|c| c.json()),
                     Err(e) => return self.toast(format!("The expected checksum: {e}")),
                 };
-                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into });
+                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into, "media": media });
                 if let Some(c) = checksum {
                     body["checksum"] = c;
                 }
@@ -115,7 +203,7 @@ impl App {
                 });
             } else {
                 let typed = std::mem::take(&mut self.add);
-                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into }), later, Some(typed));
+                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into, "media": media }), later, Some(typed));
             }
         }
         if !open {
@@ -191,5 +279,27 @@ impl App {
         if !open {
             self.batch.open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dialog_tells_videos_from_files_and_says_what_to_do_with_them() {
+        let one = Videos::of("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!((one.found, one.playlist.is_some(), one.media()), (1, false, serde_json::Value::Null), "in the quality set in Options");
+        assert_eq!(Videos { quality: 3, ..one.clone() }.media(), "720");
+        assert_eq!(Videos { as_pages: true, quality: 3, ..one }.media(), false);
+        for (name, quality) in QUALITIES {
+            let s: reidm_core::Settings = serde_json::from_value(serde_json::json!({ "default_dir": "/d", "connections": 8 })).unwrap();
+            assert!(quality.is_none_or(|q| pages::media_for(q, &s).is_ok()), "{name}");
+        }
+        let some = Videos::of("https://example.com/a.zip\nhttps://cdn.example/master.m3u8\nhttps://vimeo.com/1234");
+        assert_eq!(some.found, 2);
+        assert_eq!(Videos { as_pages: true, ..Videos::of("https://example.com/a.zip") }.media(), serde_json::Value::Null, "no video, nothing said");
+        let from_list = Videos::of("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc");
+        assert!(from_list.found == 1 && from_list.playlist.is_some());
     }
 }

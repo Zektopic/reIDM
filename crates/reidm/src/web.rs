@@ -416,9 +416,8 @@ struct AddBody {
     /// Into this queue, waiting for it (1 is *Download Later*).
     #[serde(default)]
     queue: Option<u32>,
-    /// Fetch the video on the page `url` through yt-dlp, in this format.
     #[serde(default)]
-    media: Option<Media>,
+    media: Option<AskMedia>,
     /// A torrent: `url` is a magnet link or a `.torrent` address — or empty, with the
     /// `.torrent` file itself in `data`.
     #[serde(default)]
@@ -426,6 +425,40 @@ struct AddBody {
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
+}
+
+/// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
+/// it is one at all.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum AskMedia {
+    /// `false`: save what the address itself answers with, a video's page or not. `true`: it is a
+    /// video, whatever it looks like, in the quality set in Options.
+    Is(bool),
+    /// A quality by its name: see [`reidm_core::pages::media_for`].
+    Quality(String),
+    So(Media),
+}
+
+impl AskMedia {
+    /// What yt-dlp is asked for; `None` when the address is not to be taken for a video.
+    fn media(self, mgr: &Manager) -> anyhow::Result<Option<Media>> {
+        Ok(match self {
+            AskMedia::Is(false) => None,
+            AskMedia::Is(true) => Some(reidm_core::pages::default_media(&mgr.settings())),
+            AskMedia::Quality(q) => Some(reidm_core::pages::media_for(&q, &mgr.settings())?),
+            AskMedia::So(m) => Some(m),
+        })
+    }
+}
+
+/// `req`, as somebody pasted or picked it, with what they said of its video. Without a word on it, a
+/// video's page or a stream is fetched as the video.
+fn with_video(mgr: &Manager, req: Request, asked: Option<AskMedia>) -> anyhow::Result<Request> {
+    Ok(match asked {
+        None => mgr.pasted(req),
+        Some(a) => Request { media: a.media(mgr)?, ..req },
+    })
 }
 
 #[derive(Deserialize)]
@@ -470,10 +503,14 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         cookie: b.cookie,
         user_agent: b.user_agent,
         dir: b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from),
-        media: b.media,
+        media: None,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
+    };
+    let req = match with_video(&app.mgr, req, b.media) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     };
     let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
     if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
@@ -1262,9 +1299,8 @@ struct ExtAdd {
     expect_size: Option<u64>,
     #[serde(default)]
     later: bool,
-    /// A video the extension found on the page `url`, for yt-dlp to fetch in this format.
     #[serde(default)]
-    media: Option<Media>,
+    media: Option<AskMedia>,
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
@@ -1337,10 +1373,17 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         cookie: b.cookie.filter(|c| !c.is_empty()),
         user_agent: b.user_agent.filter(|u| !u.is_empty()),
         dir: None,
-        media: b.media,
+        media: None,
         torrent: None,
         checksum: b.checksum,
         authorization: None,
+    };
+    // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
+    // so is the new address of one that is waiting for it.
+    let file = b.media.is_none() && (b.verify || b.refresh_id.is_some());
+    let req = match with_video(&app.mgr, req, if file { Some(AskMedia::Is(false)) } else { b.media }) {
+        Ok(r) => r,
+        Err(e) => return ext_refusal(e),
     };
     let refreshed = |id: u64| (StatusCode::OK, serde_json::json!({ "ok": true, "id": id, "outcome": "refreshed" }));
 
@@ -1426,12 +1469,9 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             referer: i.referer.filter(|r| !r.is_empty()),
             cookie: i.cookie.filter(|c| !c.is_empty()),
             user_agent: b.user_agent.clone().filter(|u| !u.is_empty()),
-            dir: None,
-            media: None,
-            torrent: None,
-            checksum: None,
-            authorization: None,
+            ..Default::default()
         })
+        .map(|r| app.mgr.pasted(r))
         .collect();
     let (mgr, later) = (app.mgr.clone(), b.later);
     let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
@@ -1465,6 +1505,10 @@ struct BatchBody {
     /// Into this queue, waiting for it (1 is *Download Later*).
     #[serde(default)]
     queue: Option<u32>,
+    /// How to fetch the videos among them, or `false` to save their pages. The other addresses are
+    /// files either way.
+    #[serde(default)]
+    media: Option<AskMedia>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1477,6 +1521,10 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
     }
     let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     let single = b.urls.len() == 1;
+    let asked = match b.media.map(|m| m.media(&app.mgr)).transpose() {
+        Ok(m) => m,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
     let reqs: Vec<Request> = b
         .urls
         .into_iter()
@@ -1488,6 +1536,14 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             referer: b.referer.clone(),
             filename: if single { b.filename.clone() } else { None },
             ..Default::default()
+        })
+        .map(|r| match &asked {
+            Some(None) => r,
+            None => app.mgr.pasted(r),
+            Some(Some(m)) => {
+                let r = app.mgr.pasted(r);
+                Request { media: r.media.is_some().then(|| m.clone()), ..r }
+            }
         })
         .collect();
     let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
@@ -2259,6 +2315,7 @@ async fn take_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, J
             dir: dir.clone(),
             ..Default::default()
         })
+        .map(|r| app.mgr.pasted(r))
         .collect();
     let (mgr, later) = (app.mgr.clone(), b.later);
     let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
@@ -2502,6 +2559,46 @@ mod tests {
         fn post(&self, path: &str, body: serde_json::Value) -> reqwest::RequestBuilder {
             reqwest::Client::new().post(format!("{}{path}", self.base)).header("X-Reidm-Token", &self.token).json(&body)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pasted_video_page_is_the_video_but_a_browsers_download_is_the_file() {
+        const PAGE: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let s = server("video-pages", 0).await;
+        // What the list says of the download the call added: its format, and the name asked for.
+        let added = |v: serde_json::Value| {
+            let id = v["id"].as_u64().or(v["results"][0]["id"].as_u64()).unwrap_or_else(|| panic!("not added: {v}"));
+            let it = s.mgr.get(id).unwrap();
+            s.mgr.remove(id, true);
+            (it.request.media.map(|m| m.format), it.request.filename)
+        };
+        let post = |path: &'static str, body: serde_json::Value| {
+            let r = s.post(path, body);
+            async move { r.send().await.unwrap().json::<serde_json::Value>().await.unwrap() }
+        };
+        let best = Some(reidm_core::media::BEST.to_string());
+        for (path, body, format, name) in [
+            // Add URL, the clipboard, `reidm add`, a list, the popup and the right-click menu, the grabber.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true }), best.clone(), None),
+            ("/api/downloads", serde_json::json!({ "url": "https://cdn.example/film/master.m3u8?t=1", "later": true }), best.clone(), None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true }), best.clone(), None),
+            ("/ext/add", serde_json::json!({ "url": PAGE, "filename": "watch", "later": true }), best.clone(), None),
+            ("/ext/add-batch", serde_json::json!({ "items": [{ "url": PAGE }], "later": true }), best.clone(), None),
+            // Said otherwise.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": false }), None, None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "filename": "the page.html" }), None, Some("the page.html")),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true, "media": false }), None, None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true, "media": { "format": "bestaudio" } }), Some("bestaudio".into()), None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": ["https://example.com/a.zip"], "later": true, "media": "720" }), None, None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": "mp3" }), Some("bestaudio/best".into()), None),
+            ("/api/downloads", serde_json::json!({ "url": "https://example.com/a-lecture", "later": true, "media": true }), best.clone(), None),
+        ] {
+            let got = added(post(path, body.clone()).await);
+            assert_eq!((got.0, got.1.as_deref()), (format, name), "{path} {body}");
+        }
+        // The browser is getting a file from there (an answer reIDM can check against): that file.
+        let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
+        assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -74,11 +74,16 @@ enum Cmd {
         /// Add to this queue (its name or number, as `reidm queue list` shows) without starting.
         #[arg(long, value_name = "QUEUE")]
         queue: Option<String>,
-        /// The addresses are pages with a video (YouTube and the many other sites yt-dlp
-        /// supports): fetch the video through yt-dlp, which reIDM downloads on first use.
+        /// The addresses are pages with a video: fetch the video through yt-dlp, which reIDM
+        /// downloads on first use. Not needed for a video's page on YouTube, Vimeo, TikTok and the
+        /// like, or for a stream (.m3u8, .mpd), which reIDM knows by their addresses; any other of
+        /// the many sites yt-dlp supports needs it.
         /// FORMAT is a yt-dlp format selector; without one, the best video with its sound.
-        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "bestvideo*+bestaudio/best")]
+        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = reidm_core::media::BEST)]
         video: Option<String>,
+        /// Save what the addresses themselves answer with, though they are a video's page or a stream.
+        #[arg(long, conflicts_with = "video")]
+        no_video: bool,
         /// The checksum the finished file should have, like `sha256:9f86d0…` (md5, sha1, sha256
         /// or sha512). Checked once it is downloaded; a file that differs is kept, and the
         /// download fails saying so. A single address only.
@@ -1252,7 +1257,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum) } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum), .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
             let sum = reidm_core::Checksum::parse(&sum)?;
@@ -1275,7 +1280,7 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1294,7 +1299,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, checksum: None } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1323,6 +1328,9 @@ async fn main() -> Result<()> {
             }
             if let Some(o) = output {
                 body["filename"] = serde_json::Value::String(o);
+            }
+            if no_video {
+                body["media"] = false.into();
             }
             let mut v = api_post("/api/downloads/batch", body).await?;
             if let Some(r) = v["results"].as_array_mut() {

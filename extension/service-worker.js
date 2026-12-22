@@ -791,6 +791,16 @@ function announce(r, name) {
   } else toast('Downloading in reIDM', what, `reidm-${r.id}`);
 }
 
+/** Tell the user what came of something they asked for by hand. */
+function tellResult(r, name) {
+  if (!r || r.cancelled) return r;
+  if (r.ok) {
+    flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
+    announce(r, r.name || name);
+  } else notify('reIDM could not take it', r.error || 'unknown error');
+  return r;
+}
+
 /** Note on a hand-off's result what the user was asked about an armed refresh, for `announce`
  *  and *Just now*. */
 function noteOffer(r, armed, choice) {
@@ -929,7 +939,8 @@ function advance() {
     filename: r.filename,
     size: r.size,
     sizeNote: r.sizeNote,
-    dir: folderFor(r.filename),
+    dir: folderFor(r.filename || r.like),
+    named: r.named || null,
     waiting: dialog.queue.length,
     fallback: FALLBACK_TEXT[r.fallback] || FALLBACK_TEXT.none,
     program: !!r.program,
@@ -1096,7 +1107,9 @@ function askUser(req) {
  * while reIDM waits for a new address (`refresh`): the user armed that a moment ago in reIDM,
  * and whether this link is the one they meant is theirs to say, not a guess.
  * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, store?, nameFromServer?,
- *          fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
+ *          named?, like?, fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
+ * Without a `filename`, `named` says where its name will come from, and `like` is a name of its type,
+ * for the folder.
  * Resolves to `{action, filename, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
 async function maybeAsk(req) {
@@ -1212,6 +1225,8 @@ async function captureMagnet(msg, sender) {
 async function addLink(url, ctx, { from, filename } = {}) {
   await settingsReady;
   if (!isHttp(url)) return { ok: false, error: 'that is not an http or https link' };
+  // Asked for as it is, a video's page would be saved as a web page, and a stream as its playlist.
+  if (reidmVideoPage(url) || isStream(url)) return downloadVideoPage(url, null, { ytdlp: BEST }, { ...ctx, url: from });
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = filename || nameFromUrl(url) || undefined;
   const armed = await refreshArmed(url);
@@ -1745,29 +1760,34 @@ async function reidmResolves() {
   return { ok: true };
 }
 
-/** A video that only yt-dlp can resolve — a YouTube page, or an HLS stream elsewhere: hand
- *  reIDM the address and a format, and yt-dlp fetches and joins the pieces. */
+/** A video that only yt-dlp can resolve — a page on YouTube, a stream elsewhere: hand reIDM the
+ *  address and a format, and yt-dlp fetches and joins the pieces. Without a `title` the video is named
+ *  after its own, which yt-dlp finds out. */
 async function downloadVideoPage(page, title, f, ctx) {
   await settingsReady;
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const can = await reidmResolves();
   if (!can.ok) return can;
-  const proposed = f && (f.itag != null || f.quality) ? formatFilename(title, f, page) : `${String(title || 'video').replace(/[/\\?%*:|"<>]/g, '_').slice(0, 120)}.mp4`;
+  const quality = !!f && (f.itag != null || !!f.quality);
+  const proposed = title ? (quality ? formatFilename(title, f, page) : `${title.replace(/[/\\?%*:|"<>]/g, '_').slice(0, 120)}.mp4`) : undefined;
   const choice = await maybeAsk({
     url: page,
     from: ctx.url,
     filename: proposed,
+    named: 'the video’s title',
+    like: 'video.mp4',
     size: f && f.size > 0 ? f.size : null,
     sizeNote: 'known once the download starts',
     probe: false,
     fallback: 'none',
   });
+  const name = choice.filename || proposed;
+  const label = name || `the video from ${hostOf(page)}`;
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: true, cancelled: true };
-    recordResult(page, proposed, r);
+    recordResult(page, label, r);
     return r;
   }
-  const name = choice.filename || proposed;
   const r = await deliver(choice, async () => send({
     url: page,
     filename: name,
@@ -1778,12 +1798,8 @@ async function downloadVideoPage(page, title, f, ctx) {
     user_agent: navigator.userAgent,
     media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f) },
   }));
-  recordResult(page, name, r);
-  if (r.ok) {
-    flashBadge('✓', '#2ea053', 2500);
-    announce(r, name);
-  } else notify('reIDM could not take the video', r.error || 'unknown error');
-  return r;
+  recordResult(page, label, r);
+  return { ...r, name: label };
 }
 
 /** The best picture and sound there is, joined: for a stream nothing more is known of. */
@@ -1851,11 +1867,7 @@ async function downloadFormat(msg, sender) {
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
-  if (r.ok) {
-    flashBadge('✓', '#2ea053', 2500);
-    announce(r, name);
-  } else notify('reIDM could not take the video', r.error || 'unknown error');
-  return r;
+  return { ...r, name };
 }
 
 /** The popup's "Download selected": handled here rather than in the popup, because the popup
@@ -1877,7 +1889,7 @@ async function queueMedia(items, tabId, incognito = false) {
   const failed = results.filter((r) => !r.ok && !r.cancelled);
   if (done) flashBadge('✓', '#2ea053', 2500);
   if (done && results.length > 1) toast('Downloading in reIDM', `${done} download${done === 1 ? '' : 's'} added`);
-  else if (done === 1) announce(results.find((r) => r.ok && !r.cancelled), list.length === 1 ? nameFromUrl(list[0].url) : null);
+  else if (done === 1) tellResult(results.find((r) => r.ok && !r.cancelled), list.length === 1 ? nameFromUrl(list[0].url) : null);
   if (failed.length) notify('reIDM could not take it', failed[0].error || 'unknown error');
   return { ok: !failed.length, done, cancelled: results.filter((r) => r.cancelled).length, errors: failed.map((r) => r.error || 'failed'), results };
 }
@@ -1975,10 +1987,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return r;
       })());
     case 'download-format':
-      return answer(reply, downloadFormat(msg, sender));
+      return answer(reply, downloadFormat(msg, sender).then((r) => tellResult(r)));
     case 'download-video':
       // The video on a YouTube page, in the best quality.
-      return answer(reply, tabContext(tabId).then((ctx) => downloadVideoPage(msg.page, short(msg.title), null, ctx)));
+      return answer(reply, tabContext(tabId).then((ctx) => downloadVideoPage(msg.page, short(msg.title), null, ctx)).then((r) => tellResult(r)));
     case 'ping':
       return answer(reply, ping(msg.port).then((info) => ({ ok: !!info, info })));
     case 'launch':
@@ -2031,17 +2043,12 @@ async function openGrabber(tabId, select, incognito = false) {
   return { ok: true };
 }
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+async function onMenu(info, tab) {
   const ctx = await tabContext(tab);
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
     const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
     if (!url) return;
-    const r = await addLink(url, ctx, { from: ctx.url });
-    if (r.cancelled) return;
-    if (r.ok) {
-      flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
-      announce(r, nameFromUrl(url));
-    } else notify('reIDM could not take it', r.error || 'unknown error');
+    tellResult(await addLink(url, ctx, { from: ctx.url }), nameFromUrl(url));
     return;
   }
 
@@ -2050,7 +2057,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const r = await openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
     if (!r.ok) notify('the grabber did not open', r.error);
   }
-});
+}
+chrome.contextMenus.onClicked.addListener(onMenu);
 
 // ── keeping in touch ────────────────────────────────────────────────────
 
@@ -2074,4 +2082,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };

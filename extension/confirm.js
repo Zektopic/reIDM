@@ -82,6 +82,7 @@ port.onMessage.addListener((m) => {
     $('from').textContent = m.from || '';
     $('from').hidden = $('fromK').hidden = !m.from;
     $('name').value = m.filename || '';
+    $('name').placeholder = m.named || '';
     delete $('name').dataset.edited;
     $('dir').textContent = m.dir || "reIDM's download folder";
     $('dir').title = m.dir || '';

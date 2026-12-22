@@ -181,7 +181,7 @@ Click the reIDM icon in the toolbar to see:
   it carries on after the popup closes. A stream arrives as a video in its best quality, named after
   the page;
 - **Grab resources…** — the resource grabber for the current page;
-- a box to paste any link.
+- a box to paste any link. A [video's page or a stream](USER_GUIDE.md#adding-downloads) gives the video.
 
 The badge counts the media found on the tab you are looking at — each tab its own. It briefly
 shows ✓ when a download was handed over, = when reIDM already had the file, and ! when the browser
@@ -191,7 +191,7 @@ kept one.
 
 | On | Entry |
 |---|---|
-| a link | **Download with reIDM** |
+| a link | **Download with reIDM** — a link to a video's page (YouTube, Vimeo, TikTok, X, …) gives the video |
 | an image, video or audio | **Download this media with reIDM** |
 | selected text that is a URL | **Download the selected link with reIDM** |
 | the page | **Download all links on this page with reIDM…** — opens the grabber with the links to files (video, audio, documents, archives, programs) ticked; press *Download* to hand them over |

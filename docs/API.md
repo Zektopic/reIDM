@@ -225,6 +225,15 @@ and reIDM fetches it through yt-dlp in that format (a
 `+/[]<>=!*_.,-:^$~?`, at most 200 characters). Without `filename`, yt-dlp names the file after
 the video's title. The same page in two formats is two downloads.
 
+`media` may also be (from 0.31):
+
+| `media` | |
+|---|---|
+| left out | the page of one video on a site reIDM knows by its addresses (`VIDEO_PAGES` in `reidm-core/src/pages.rs`), or a manifest (`.m3u8`, `.mpd`), is fetched as the video, in the quality set in Options. Not with a `checksum`, nor when `filename` ends in `.html`, `.htm`, `.m3u8` or `.mpd` |
+| `false` | save what `url` itself answers with |
+| `true` | `url` is a page with a video, whatever its address looks like: in the quality set in Options |
+| `"720"` | that, at most 720p. Also `"best"`, and for the sound alone `"mp3"` (or `"audio"`), `"m4a"`, `"opus"`, `"flac"` |
+
 ```json
 { "id": 7, "outcome": "new" }
 ```
@@ -252,7 +261,7 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 ```
 
 `filename` is honoured only when the batch holds a single address; `queue` works as for one
-address.
+address. `media` is for the videos among them: how to fetch those, or `false` to save their pages.
 
 ```json
 {
@@ -794,7 +803,8 @@ web page instead, so the extension checks this first.
 ```
 
 `media` works as in [`POST /api/downloads`](#post-apidownloads); `verify` is then ignored, since
-yt-dlp finds the video's address when the download runs.
+yt-dlp finds the video's address when the download runs. With `verify` or `refresh_id` and no `media`,
+`url` is a file, whatever it looks like: the browser is getting it.
 
 With `verify`, reIDM fetches the first byte before accepting, so that the extension can hand a
 download back to the browser when reIDM can't fetch it; `refuse_html` also refuses an address

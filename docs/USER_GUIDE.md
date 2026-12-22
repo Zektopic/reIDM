@@ -114,6 +114,12 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
 - Paste one address or many, one per line.
 - *Save as* names the file (single address only); leave it blank to use the server's name.
 - *Save to* picks the folder for this download.
+- **A video's page** — on YouTube, Vimeo, TikTok, Instagram, Facebook, X, Reddit, Twitch, SoundCloud and a
+  few more — or a stream (`.m3u8`, `.mpd`) is downloaded as the video. Untick *This is a video* to save
+  what the address itself answers with, and pick a quality beside it. The address of a playlist offers
+  *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
+  and `reidm add`; never for a download the browser started. For a video on another site,
+  use the button over it, or `reidm add --video`.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512

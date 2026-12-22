@@ -19,9 +19,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The longest an agent may wait for one download in one call.
 const WAIT_MAX: u64 = 1800;
-/// Sites whose pages are videos for yt-dlp: a link there is a video unless the agent says
-/// otherwise.
-const VIDEO_SITES: [&str; 12] = ["youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "twitch.tv", "tiktok.com", "x.com", "twitter.com", "instagram.com", "facebook.com", "reddit.com", "soundcloud.com"];
 
 fn tools() -> Value {
     let ids = json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Download numbers, as list_downloads shows them." });
@@ -38,7 +35,7 @@ fn tools() -> Value {
                     "filename": { "type": "string", "description": "File name, for a single link." },
                     "later": { "type": "boolean", "description": "Add to Download Later instead of starting now." },
                     "queue": { "type": "string", "description": "Add to this queue (its name, as reIDM shows it) instead of starting now; it starts with that queue's schedule." },
-                    "quality": { "type": "string", "description": "For video pages: \"best\", \"audio\" (sound only, MP3), or a height such as \"720\". Video sites get \"best\" when left out." },
+                    "quality": { "type": "string", "description": "For video pages: \"best\", \"audio\" (sound only, MP3), or a height such as \"720\". Left out, a link to a video's page (YouTube, Vimeo, TikTok, X and the like) or to a stream still gives the video, in the quality set in reIDM." },
                     "referer": { "type": "string", "description": "The page the links come from, for servers that check it." }
                 },
                 "required": ["urls"]
@@ -269,24 +266,6 @@ fn summary(d: &Value, speed: Option<f64>) -> Value {
     })
 }
 
-fn video_site(url: &str) -> bool {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").trim_start_matches("m.").to_ascii_lowercase())).is_some_and(|h| VIDEO_SITES.iter().any(|s| h == *s || h.ends_with(&format!(".{s}"))))
-}
-
-/// What to ask yt-dlp for, from the agent's `quality`.
-fn media(quality: Option<&str>, url: &str) -> Result<Option<Value>, String> {
-    match quality.map(|q| q.trim().to_ascii_lowercase()) {
-        None if video_site(url) => Ok(Some(json!({ "format": "bestvideo*+bestaudio/best" }))),
-        None => Ok(None),
-        Some(q) if q == "best" => Ok(Some(json!({ "format": "bestvideo*+bestaudio/best" }))),
-        Some(q) if q == "audio" => Ok(Some(json!({ "format": "bestaudio/best", "audio": "mp3" }))),
-        Some(q) => match q.trim_end_matches('p').parse::<u32>() {
-            Ok(h) if (100..=8640).contains(&h) => Ok(Some(json!({ "format": format!("bestvideo[height<={h}]+bestaudio/best[height<={h}]/best") }))),
-            _ => Err(format!("quality is \"best\", \"audio\" or a height such as \"720\", not {q:?}")),
-        },
-    }
-}
-
 impl<A: Api> Server<A> {
     pub fn new(api: A) -> Server<A> {
         Server { api, rates: Rates::default() }
@@ -344,7 +323,6 @@ impl<A: Api> Server<A> {
                 let mut lines = Vec::new();
                 let mut data = Vec::new();
                 for url in &urls {
-                    let media = media(args["quality"].as_str(), url)?;
                     let body = json!({
                         "url": url,
                         "dir": args["folder"].as_str(),
@@ -352,7 +330,9 @@ impl<A: Api> Server<A> {
                         "later": args["later"].as_bool().unwrap_or(false),
                         "queue": queue,
                         "referer": args["referer"].as_str(),
-                        "media": media,
+                        // A quality by its name; without one the service sees for itself whether a
+                        // link is a video's.
+                        "media": args["quality"].as_str(),
                     });
                     match self.api.post("/api/downloads", body).await {
                         Ok(v) => {
@@ -693,14 +673,14 @@ mod tests {
         assert!(text.contains("#7 https://h/a.zip — added") && text.contains("gopher://h/x — not added"), "{text}");
         let calls = f.calls.lock().unwrap().clone();
         assert!(calls[0].1["media"].is_null(), "a file goes to the engine");
-        assert_eq!(calls[1].1["media"]["format"], "bestvideo*+bestaudio/best", "a video site's page to yt-dlp");
+        assert!(calls[1].1["media"].is_null(), "and the service sees for itself that this is a video");
         assert_eq!(calls[0].1["dir"], "/tmp/x");
         // Every link refused: the tool says it failed.
         let r = call(&f, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["gopher://h/x"] } } })).await;
         assert_eq!(r["result"]["isError"], true);
-        assert_eq!(media(Some("audio"), "https://h/").unwrap().unwrap()["audio"], "mp3");
-        assert!(media(Some("720p"), "https://h/").unwrap().unwrap()["format"].as_str().unwrap().contains("height<=720"));
-        assert!(media(Some("huge"), "https://h/").is_err());
+        let quality = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "add_download", "arguments": { "urls": ["https://h/lecture"], "quality": "720" } } });
+        call(&f, quality).await;
+        assert_eq!(f.calls.lock().unwrap().last().unwrap().1["media"], "720");
     }
 
     #[tokio::test]
@@ -737,6 +717,5 @@ mod tests {
         assert_eq!(r.note(1, 0, t), None);
         assert_eq!(r.note(1, 2048, t + Duration::from_secs(2)), Some(1024.0));
         assert_eq!(r.note(1, 4096, t + Duration::from_secs(60)), None, "too long ago to say");
-        assert!(video_site("https://m.youtube.com/watch?v=x") && !video_site("https://example.com/v.mp4"));
     }
 }

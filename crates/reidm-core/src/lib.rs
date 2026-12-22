@@ -21,6 +21,7 @@ pub mod listfile;
 pub mod lists;
 pub mod media;
 pub mod network;
+pub mod pages;
 pub mod power;
 pub mod queue;
 pub mod schedule;

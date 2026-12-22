@@ -55,7 +55,8 @@
 //      programs with a disguised name ask, "Never on this site" covers what a page starts elsewhere,
 //      and a dialog that vanishes doesn't block the next one.
 //  17. videos: a quality of an HLS stream whose sound is apart, and of a DASH video, is asked for by
-//      its manifest, so that it comes whole; a stream ticked in the popup is a video, not a playlist.
+//      its manifest, so that it comes whole; a stream ticked in the popup is a video, not a playlist;
+//      a video's page pasted into the popup or right-clicked is the video, not a web page.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -1374,6 +1375,7 @@ const ids = async () => new Set((await reidmItems()).map((i) => i.id));
 async function videoChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
   await streamChecks();
+  await pastedChecks();
 }
 
 /** The sound of a stream, and its picture, are asked for together. */
@@ -1403,6 +1405,40 @@ async function streamChecks() {
   const got = asVideo(await added(before));
   check('popup: a ticked stream is a video, named after the page', !!got && got.url === '/hls/split.m3u8' && got.format === 'bestvideo*+bestaudio/best' && /^A film/.test(got.name), JSON.stringify({ got, listed }));
   await pop.close();
+}
+
+/** A link to a video's page, or to a stream, handed over by hand. */
+async function pastedChecks() {
+  const VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  await openPage(`${onRoot()}/`);
+  const pop = await popupOver('/');
+  let before = await ids();
+  await pop.run(`document.getElementById('url').value = '${VIDEO}'; document.getElementById('addUrl').click(); true`);
+  let got = await added(before);
+  check('popup: a pasted video page is the video, named by yt-dlp', !!got && got.request.url === VIDEO && /^bestvideo/.test((got.request.media || {}).format || '') && !got.request.filename, JSON.stringify(got && got.request));
+  await deleteItem(got);
+  await pop.close();
+
+  const menu = (link) => inWorker(`chrome.tabs.query({}).then((t) => reidm.onMenu({ menuItemId: 'reidm-link', linkUrl: '${link}' }, t.find((x) => x.url === '${onRoot()}/'))).then(() => true)`);
+  before = await ids();
+  await menu(`${onRoot()}/hls/split.m3u8?menu`);
+  got = await added(before);
+  check('right-click on a stream’s link: the video, not its playlist', !!got && /^bestvideo/.test((got.request.media || {}).format || '') && got.request.referer === `${onRoot()}/`, JSON.stringify(got && got.request));
+  await deleteItem(got);
+
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  before = await ids();
+  menu(VIDEO);
+  const d = await dialog();
+  const v = d && (await dialogShowing(d, /watch\?v=dQw4w9WgXcQ/));
+  const named = d && (await d.run(`({ name: document.getElementById('name').value, hint: document.getElementById('name').placeholder, dir: document.getElementById('dir').textContent })`));
+  check('right-click on a video’s link: the dialog leaves its name to the video, in the folder for videos', !!v && named.name === '' && /title/.test(named.hint) && /Video$/.test(named.dir), JSON.stringify(named));
+  if (d) await press(d, 'later');
+  got = await added(before);
+  check('and reIDM has it, for later', !!got && got.status.state === 'Paused' && !!got.request.media && !got.request.filename, JSON.stringify(got && got.request));
+  await deleteItem(got);
+  await noDialog();
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
 }
 
 /** Check 16, with the dialog off unless a check says otherwise. */
