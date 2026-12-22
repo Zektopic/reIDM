@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::notify::{self, OnFinish};
+use crate::taskbar;
 use crate::tray::{self, Tray};
 
 impl App {
@@ -14,6 +15,9 @@ impl App {
         if let Some(s) = self.poller.rx.try_iter().last() {
             self.snap = s;
             self.note_completions();
+            if let Some(b) = &mut self.taskbar {
+                b.show(taskbar::progress(&running(&self.snap)));
+            }
         }
         for r in self.cmd.replies() {
             r(self);
@@ -115,8 +119,7 @@ impl App {
 
     /// What is downloading, in the window's title: on the taskbar and in Alt+Tab.
     fn show_title(&mut self, ctx: &egui::Context) {
-        let running: Vec<&Item> = self.snap.items.iter().filter(|i| i.status == Status::Running).map(|i| i.as_ref()).collect();
-        let title = window_title(&running);
+        let title = window_title(&running(&self.snap));
         if title != self.title {
             self.title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -282,11 +285,13 @@ impl App {
     }
 }
 
+fn running(snap: &Snapshot) -> Vec<&Item> {
+    snap.items.iter().filter(|i| i.status == Status::Running).map(|i| i.as_ref()).collect()
+}
+
 /// `37% ubuntu.iso - reIDM`, `3 downloading, 41% - reIDM`, or the name alone.
 fn window_title(running: &[&Item]) -> String {
-    // Of those whose size is known; whole percents, so the title changes a hundred times at most.
-    let (done, size) = running.iter().filter_map(|i| i.size.map(|s| (i.downloaded.min(s), s))).fold((0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
-    let part = (size > 0).then(|| format!("{}%", (done as f64 * 100.0 / size as f64) as u64));
+    let part = if let taskbar::Progress::Percent(n) = taskbar::progress(running) { Some(format!("{n}%")) } else { None };
     match (running, part) {
         ([], _) => "reIDM".into(),
         ([one], Some(p)) => format!("{p} {} - reIDM", one.file_name()),

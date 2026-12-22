@@ -93,6 +93,10 @@ hide its window: the icon goes with it. *Tasks › Exit* always closes the windo
 downloading. Opening reIDM while its window is open or in the notification area brings that window
 back rather than opening a second one.
 
+**How far the downloads are** shows in the window's title, and on reIDM's button in the Windows
+taskbar and the docks of Ubuntu, KDE and other Linux desktops that show a program's progress (with
+reIDM installed from the `.deb`).
+
 If the service stops while the window is open (*Background service not running*, top right),
 **Start it again** beside it does; downloads carry on from where they were with *Resume*.
 

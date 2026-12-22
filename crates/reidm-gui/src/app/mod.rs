@@ -143,6 +143,8 @@ pub struct App {
     /// The window can't be hidden: Wayland has no way to, and ignores being asked.
     stays_put: bool,
     was_minimized: bool,
+    /// The window's button in the taskbar or dock, which shows the progress as well.
+    taskbar: Option<crate::taskbar::Taskbar>,
     /// The title last given to the window.
     title: String,
     /// Whether the desktop is dark, asked for on Linux, where the window system doesn't say.
@@ -238,6 +240,7 @@ impl App {
         crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
         let mut app = Self::with(&cc.egui_ctx, prefs, Poller::start(Some(cc.egui_ctx.clone())));
         app.stays_put = on_wayland(cc);
+        app.taskbar = crate::taskbar::Taskbar::of(cc);
         app.asked_to_open(opened);
         app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
         app
@@ -294,6 +297,7 @@ impl App {
             hidden: false,
             stays_put: false,
             was_minimized: false,
+            taskbar: None,
             title: "reIDM".into(),
             desktop_dark: None,
             desktop_dark_rx: None,
