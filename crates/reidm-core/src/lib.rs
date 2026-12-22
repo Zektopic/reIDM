@@ -1953,7 +1953,9 @@ impl Manager {
         }
         if it.request.media.is_some() {
             // yt-dlp would otherwise find the finished file and its pieces and stop there.
-            fx.delete.push(it.path.clone());
+            if it.replace {
+                fx.delete.push(it.path.clone());
+            }
             fx.leftovers_of.push(it.path.clone());
             fx.delete_dirs.push(media::work_dir(&self.temp_dir(), it.id));
         }

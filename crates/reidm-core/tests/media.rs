@@ -211,6 +211,37 @@ async fn two_videos_of_one_name_are_two_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_took_a_videos_name_while_it_was_paused_is_left_alone() {
+    let (m, dl, tools, _dir) = setup("tookname", "slow");
+    let id = m.add(video(&dl, "18")).unwrap();
+    wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded > 0)).await;
+    m.pause(id);
+    let it = wait_for(&m, id, |s| *s == Status::Paused).await;
+    std::fs::write(&it.path, b"the user's own").unwrap();
+    std::fs::write(tools.join("mode"), "exists").unwrap();
+    // Carried on, and begun again from nothing.
+    for again in [false, true] {
+        if again {
+            std::fs::write(&it.path, b"the user's own").unwrap();
+            std::fs::write(tools.join("mode"), "slow").unwrap();
+            m.redownload(id).unwrap();
+            wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.status == Status::Running && i.downloaded > 0)).await;
+            m.pause(id);
+            let now = wait_for(&m, id, |s| *s == Status::Paused).await;
+            std::fs::write(&now.path, b"the user's own").unwrap();
+            std::fs::write(tools.join("mode"), "exists").unwrap();
+            m.restart(id).await.unwrap();
+        } else {
+            m.resume(id).unwrap();
+        }
+        let done = wait_for(&m, id, |s| *s == Status::Done).await;
+        assert_ne!(done.path, it.path, "the user's file is not the video");
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"video");
+        assert_eq!(std::fs::read(&it.path).unwrap(), b"the user's own");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failure_says_what_ytdlp_said() {
     let (m, dl, _, _dir) = setup("fail", "fail");
     let id = m.add(video(&dl, "18")).unwrap();

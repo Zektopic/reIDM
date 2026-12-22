@@ -1621,8 +1621,8 @@ impl Manager {
         let names: Vec<PathBuf> = std::iter::once(path.to_path_buf()).chain(becomes.map(|b| path.with_extension(b))).collect();
         let on_disk = names.iter().any(|n| n.file_name().is_some_and(|f| before.contains(f)));
         let mut db = self.0.db.lock().unwrap();
-        // One that an earlier run of this download was given is its own.
-        let own = db.items.get(&id).is_some_and(|it| names.contains(&it.path));
+        // Its own finished file, which this run is to find: moved there as reIDM was closed.
+        let own = db.items.get(&id).is_some_and(|it| it.owns_its_file() && names.contains(&it.path));
         if on_disk && !own || db.items.iter().any(|(k, it)| *k != id && names.contains(&it.path)) {
             return false;
         }
