@@ -121,7 +121,7 @@ Every download, in the order they were added. Cookies are never included.
 |---|---|
 | `id` | the download's number |
 | `request` | what is fetched: address, and the referrer, user agent, file name and folder it was added with |
-| `path` | where the finished file goes; while it runs, the data is in the temporary folder |
+| `path` | where the finished file goes; while it runs, the data is in the temporary folder, or on the drive it is for ([where](ARCHITECTURE.md#persistence)) |
 | `size` | total bytes, or `null` while unknown |
 | `downloaded` | bytes so far |
 | `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}`: what happened and what to do about it, for people to read; it never contains the address |
@@ -337,9 +337,9 @@ the download isn't finished, or is a torrent of several files.
 ### Not enough space
 
 Before a download starts, and every few seconds while it runs, reIDM checks that what it still has
-to write fits on its drives above `min_free_space_mib`: the temporary folder's drive for what is
+to write fits on its drives above `min_free_space_mib`: the drive its unfinished data is on for what is
 not yet written (space already reserved for the part file counts as written), and the download
-folder's drive for the whole file when it is on another drive (the finished file is copied
+folder's drive for the whole file when that is another drive (the finished file is copied
 there). When it doesn't fit, the download stops — keeping everything it has — as `Paused` with
 `waiting_for_space: true` and a `note` such as `not enough space on /home/me/Downloads: needs
 528.8 MiB more free space, 900.0 MiB free (reIDM keeps 200.0 MiB free; it carries on by itself
@@ -506,7 +506,7 @@ a new speed limit included, to transfers already running.
 | `schedule.days` | Monday = 0 … Sunday = 6; empty means every day |
 | `sort_by_category` | file downloads into their category's folder |
 | `category_dirs` | `{ "Video": "/full/path", … }` — replaces every choice: a category left out, or empty, goes back to its default (under the download folder). Paths must be absolute; they are created |
-| `temp_dir` | where unfinished downloads wait; `""` is the default (`parts` in the data folder) |
+| `temp_dir` | where unfinished downloads wait; `""` is the default: `parts` in the data folder, or for a download to another drive a hidden `.reidm-parts` on it |
 | `seed_ratio`, `upload_limit`, `torrent_port`, `torrent_dht`, `torrent_watch_dir`, `torrent_leave_out` | torrents (the port and DHT from the next time the torrent session starts); see [Torrents](#torrents) |
 | `performance` | `light`, `balanced` (the default), `maximum` or `custom`. A preset sets `connections`, `max_concurrent` and `write_buffer_kib` (and the peers per torrent, from the next torrent session) in the same change; any of those three given in the same request wins, and makes it `custom`, as does changing one later. A file from before presets whose numbers aren't a preset's reads as `custom` |
 | `write_buffer_kib` | what each connection collects before writing it, 64–4096 |
@@ -596,7 +596,7 @@ What the service is able to do right now.
 | `extension_dir` | the folder to load in the browser |
 | `refresh_armed` | the download waiting for a new address from the browser, if any |
 | `warnings` | problems to tell the user about — the list was damaged and restored from its backup, saving is failing, or a when-done action failed. The window shows them as a banner |
-| `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and the temporary folder's, for the status bar |
+| `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and, when it is another, the one unfinished downloads wait on; for the status bar |
 | `when_done` | as [`GET /api/when-done`](#get-apiwhen-done) |
 | `hold` | why downloads are waiting (a metered connection, a used-up data quota), or `null` (from 0.21) |
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |

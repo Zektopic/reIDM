@@ -1006,6 +1006,17 @@ fn part_path(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// What `it`'s unfinished data is called in the folder it is kept in: a file, or for a video a
+/// folder. `n` tells it from one already there (see [`Manager::begin_part`]).
+fn part_name(it: &Item, n: u32) -> String {
+    let id = if n == 0 { it.id.to_string() } else { format!("{}.{n}", it.id) };
+    if it.request.media.is_some() {
+        return format!("video-{id}");
+    }
+    let name = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{id}-{name}.reidm")
+}
+
 /// The ranges a fresh download starts with: one per connection when the server serves ranges
 /// of a file large enough to be worth splitting, otherwise a single one.
 fn initial_segments(size: Option<u64>, resumable: bool, connections: u64) -> Vec<Segment> {
@@ -1061,6 +1072,7 @@ fn is_fatal(e: &anyhow::Error) -> bool {
 /// A failed write to the part file, said in a way that tells the user what to do.
 fn write_error(e: std::io::Error, part: &Path) -> anyhow::Error {
     let what = match e.kind() {
+        std::io::ErrorKind::NotFound => "it isn't there: connect the drive it is on, then resume the download; if it was deleted, start the download again from the beginning",
         std::io::ErrorKind::StorageFull => "the disk is full: free some space, then resume the download; what it has so far is kept",
         std::io::ErrorKind::FileTooLarge => "the drive can't hold a file this large (FAT32 drives stop at 4 GB): choose a folder on another drive",
         _ => "check the disk, then resume the download; what it has so far is kept",
@@ -1206,7 +1218,8 @@ struct Prepared {
 struct Effects {
     pump: bool,
     delete: Vec<PathBuf>,
-    delete_dirs: Vec<PathBuf>,
+    /// The unfinished data of downloads that start again, or go.
+    parts: Vec<PathBuf>,
     /// Media downloads whose old pieces are to be found and deleted with their file. The scan
     /// reads the download folder, so it happens in `apply`, after the list is unlocked.
     leftovers_of: Vec<PathBuf>,
@@ -1507,19 +1520,93 @@ impl Manager {
         set.unwrap_or_else(|| self.data_dir().join("parts"))
     }
 
-    /// The part file of download `it`: the one it recorded, or for a download that has not
-    /// recorded one, in the temporary folder — unless a download begun before there was one
-    /// already has its part file beside the final file, where it carries on.
+    /// The unfinished data of download `it`, once there is some: its part file, or the folder
+    /// yt-dlp puts a video together in. Recorded since 0.8 (a video's since 0.31); one from
+    /// before is in the temporary folder, or beside the final file if older still, and carries
+    /// on there.
+    fn begun(&self, it: &Item) -> Option<PathBuf> {
+        if it.part.is_some() {
+            return it.part.clone();
+        }
+        [part_path(&it.path), self.temp_dir().join(part_name(it, 0))].into_iter().find(|p| p.exists())
+    }
+
+    /// The folder a download going to `dest` is put together in. With no temporary folder
+    /// chosen that is on the drive the download is for: in reIDM's data folder it would fill
+    /// the system's drive, and be written a second time when it is copied to its own.
+    fn unfinished_dir(&self, dest: &Path) -> PathBuf {
+        let (chosen, downloads) = {
+            let s = self.0.settings.lock().unwrap();
+            (s.temp_dir.clone(), s.default_dir.clone())
+        };
+        if let Some(d) = chosen {
+            return d;
+        }
+        let parts = self.data_dir().join("parts");
+        let drive = disk::volume(dest);
+        if drive.is_none() || drive == disk::volume(&parts) || disk::fills_with_zeros(dest) {
+            return parts;
+        }
+        // One folder for all that goes to the drive, where the download folder is on it.
+        let root = if disk::volume(&downloads) == drive { &downloads } else { dest };
+        root.join(disk::BESIDE)
+    }
+
+    /// Where the unfinished data of `it` is, or will be.
     fn part_for(&self, it: &Item) -> PathBuf {
-        if let Some(p) = &it.part {
-            return p.clone();
+        self.begun(it).unwrap_or_else(|| self.unfinished_dir(it.path.parent().unwrap_or(&it.path)).join(part_name(it, 0)))
+    }
+
+    /// Where the unfinished data of `item` goes from now on. Settled and recorded the first time
+    /// it runs, and made there and then: a folder beside the downloads may turn out not to take
+    /// it (a share that is read-only, another user's folder), and then it is in reIDM's own.
+    pub(crate) async fn begin_part(&self, item: &mut Item) -> Result<PathBuf> {
+        if let Some(p) = &item.part {
+            return Ok(p.clone());
         }
-        let beside = part_path(&it.path);
-        if beside.exists() {
-            return beside;
+        let (me, it) = (self.clone(), item.clone());
+        let part = tokio::task::spawn_blocking(move || {
+            let part = me.part_for(&it);
+            if !disk::is_beside(&part) {
+                return part;
+            }
+            // Another reIDM (another user's, a portable copy) may keep its parts in the same
+            // folder, under the same number and name: never one that is there already.
+            let made = (0..100).map(|n| part.with_file_name(part_name(&it, n))).find_map(|p| match disk::create_part(&p, it.request.media.is_some()) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                r => Some(r.map(|_| p)),
+            });
+            match made {
+                Some(Ok(p)) => p,
+                r => {
+                    if let Some(Err(e)) = r {
+                        tracing::info!("download {}: cannot put its unfinished data in {} ({e}), so it goes to reIDM's data folder", it.id, part.display());
+                    }
+                    disk::tidy(&part);
+                    me.data_dir().join("parts").join(part_name(&it, 0))
+                }
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+        item.part = Some(part.clone());
+        let mut db = self.0.db.lock().unwrap();
+        if let Some(slot) = db.items.get_mut(&item.id) {
+            slot.part = item.part.clone();
+        } else if let Some(l) = self.0.live.lock().unwrap().get(&item.id) {
+            // Removed a moment ago: what goes with it includes this.
+            if let Some((it, _)) = l.removed.lock().unwrap().as_mut() {
+                it.part = item.part.clone();
+            }
         }
-        let name = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.temp_dir().join(format!("{}-{name}.reidm", it.id))
+        Ok(part)
+    }
+
+    /// Delete a download's unfinished data, and the folder beside the downloads if that was the
+    /// last of it.
+    fn delete_part(part: &Path) {
+        let _ = if part.file_name().is_some_and(|n| n.to_string_lossy().starts_with("video-")) { std::fs::remove_dir_all(part) } else { std::fs::remove_file(part) };
+        disk::tidy(part);
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -1977,8 +2064,8 @@ impl Manager {
                 let _ = std::fs::remove_file(f);
             }
         }
-        for d in &fx.delete_dirs {
-            let _ = std::fs::remove_dir_all(d);
+        for p in &fx.parts {
+            Self::delete_part(p);
         }
         for (t, path) in fx.forget {
             // From nothing: the torrent engine forgets it, and its files go.
@@ -2092,7 +2179,7 @@ impl Manager {
 
     /// Make `it` a download that has not begun, and say what of its old one to delete.
     fn reset_item(&self, it: &mut Item, fx: &mut Effects) {
-        fx.delete.push(self.part_for(it));
+        fx.parts.extend(self.begun(it));
         // The file there now is this download's own (finished, or failed its checksum), so the
         // new one may take its place.
         it.replace = it.owns_its_file();
@@ -2119,7 +2206,6 @@ impl Manager {
                 fx.delete.push(it.path.clone());
             }
             fx.leftovers_of.push(it.path.clone());
-            fx.delete_dirs.push(media::work_dir(&self.temp_dir(), it.id));
         }
         fx.pump = true;
     }
@@ -2229,12 +2315,13 @@ impl Manager {
     fn purge_files(&self, it: &Item, how: Delete) {
         // The part file is reIDM's own scratch space, so it always goes; leaving it behind
         // would make every later download of the same name pick "name (1).zip".
-        let _ = std::fs::remove_file(self.part_for(it));
+        if let Some(p) = self.begun(it) {
+            Self::delete_part(&p);
+        }
         if it.request.media.is_some() {
             for f in media::leftovers(&it.path) {
                 let _ = std::fs::remove_file(f);
             }
-            let _ = std::fs::remove_dir_all(media::work_dir(&self.temp_dir(), it.id));
         }
         if let Some(t) = &it.torrent {
             // The torrent engine owns a torrent's files (one, or a folder of them).
@@ -3079,22 +3166,13 @@ impl Manager {
             }
         }
 
-        let part = self.part_for(&item);
-        if item.part.as_ref() != Some(&part) {
-            item.part = Some(part.clone());
-            if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
-                slot.part = Some(part.clone());
-            }
-        }
+        let part = self.begin_part(&mut item).await?;
         let file = {
             let (path, size, resumable) = (part.clone(), item.size, item.resumable);
             let progressed = item.segments.iter().any(|s| s.done > 0 || s.finished);
             let need = item.segments.iter().map(|s| s.start + s.done).max().unwrap_or(0);
             let (file, lost) = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, bool)> {
-                if let Some(d) = path.parent() {
-                    std::fs::create_dir_all(d)?;
-                }
-                let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+                let f = disk::open_part(&path, progressed)?;
                 // Progress is recorded only once it is on disk (see `checkpoint`), so the list
                 // is never ahead of a part file that is still there. This catches the one
                 // that is not: deleted, or truncated, between runs.
@@ -3358,6 +3436,8 @@ impl Manager {
         if src != part {
             let _ = tokio::fs::remove_file(part).await;
         }
+        let gone = part.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || disk::tidy(&gone)).await;
         if !self.placed(id, &placed, live) {
             return Ok(());
         }
@@ -3378,6 +3458,7 @@ impl Manager {
                 Some(it) => {
                     it.path = path.to_path_buf();
                     it.placed = true;
+                    it.part = None;
                     None
                 }
                 None => live.removed.lock().unwrap().as_ref().map(|(_, how)| *how),

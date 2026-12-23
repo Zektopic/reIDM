@@ -725,16 +725,16 @@ impl App {
         let mut pick_temp = None;
         let temp_default = reidm_core::default_data_dir().join("parts").to_string_lossy().into_owned();
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text(temp_default.as_str()).desired_width(400.0));
+            ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text("on the drive each download is for").desired_width(400.0));
             if ui.button(tr("Browse…")).clicked() {
                 let start = if f.temp.is_empty() { temp_default.clone() } else { f.temp.clone() };
                 pick_temp = Some(start);
             }
-            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
+            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the drive each download is for").clicked() {
                 f.temp.clear();
             }
         });
-        label(ui, p, "Unfinished downloads wait here and move to their folder when complete, so the download folder only ever holds finished files. On another drive, the move is a copy.");
+        label(ui, p, "Unfinished downloads wait here and move to their folder when complete, so the download folder only ever holds finished files. With none chosen, they wait in reIDM's data folder, or for another drive in a hidden folder there, and are never copied. From a folder chosen here to another drive, the move is a copy.");
         if let Some(start) = pick_temp {
             self.picker.open(&self.ctx, PickFor::TempDir, Ask::Folder { start });
         }

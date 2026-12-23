@@ -86,7 +86,7 @@ selection, or the row you drag.
 download; with several selected, how many and how big those are instead. It shows whether the browser extension is connected
 (*Browser: Chrome 153*; click it to set the extension up), the speed limit (click to change it),
 the total transfer rate, and the free space on the download folder's disk (hover for the
-temporary folder's too; it turns orange under 1 GB).
+drive unfinished downloads wait on, when that is another; it turns orange under 1 GB).
 
 **The notification area.** reIDM puts an icon there (the system tray on Windows, the menu bar on
 macOS, the panel on Linux desktops that show such icons). Closing the window hides it there —
@@ -830,7 +830,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Look up names through the SOCKS5 proxy · Torrents use the proxy · Videos use the proxy | on · off · on | with a manual proxy; torrents can only use a SOCKS5 one |
 | Minimising the window hides it in the notification area too | off | |
 | Say so when a download fails, as when one finishes | on | |
-| Temporary folder | `parts` in the [data folder](#where-reidm-keeps-things) | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. On another drive, that move is a copy |
+| Temporary folder | none | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. With none chosen that is `parts` in the [data folder](#where-reidm-keeps-things), and for downloads to another drive a hidden folder `.reidm-parts` there, so that they don't fill the system's drive and aren't copied at the end. From a folder chosen here to another drive, the move is a copy |
 
 ## Keyboard shortcuts
 
@@ -886,9 +886,13 @@ In the data folder:
 | `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
 | `parts/` | unfinished downloads (below) |
 
-An unfinished download is written to the temporary folder (`parts/` in the data folder, or the
-one set in Options › Advanced) as `<id>-<name>.reidm`, and moved to its folder when it completes;
-a video's pieces wait in `parts/video-<id>/`. Removing an unfinished download deletes them. A download
+An unfinished download is written to the temporary folder set in Options › Advanced, as
+`<id>-<name>.reidm`, and moved to its folder when it completes; a video's pieces wait in
+`video-<id>/` there. With no folder set, that is `parts/` in the data folder, or, for a download to
+another drive, a hidden folder `.reidm-parts` in the download folder on that drive, which goes when
+it is empty. (USB sticks and memory cards formatted as FAT or exFAT can't take a file in parts: for
+them it is `parts/`, and the finished file is copied.) A download begun stays where it is when you
+change this. Removing an unfinished download deletes its data. A download
 begun before reIDM 0.6 carries on beside its file, where it started.
 
 **The web view.** `reidm ui` opens the same list in a web browser at `http://127.0.0.1:61002/` —

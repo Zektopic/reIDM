@@ -346,9 +346,13 @@ reIDM starts empty and says so (`Manager::warnings`). A file that exists but can
 error instead, since saving an empty list over it would destroy it. `Manager::flush` writes
 what is pending at once and waits for it, for shutting down.
 
-The data being downloaded goes to `<id>-<file>.reidm` in the temporary folder (`parts/` in the
-data folder unless set); its location is recorded in the list, so changing the temporary folder
-does not orphan it. It is given its full size when the size is known: on Linux the space is
+The data being downloaded goes to `<id>-<file>.reidm` in the temporary folder. With none set that
+is `parts/` in the data folder, or for a download to another drive `.reidm-parts` in the download
+folder there (`Manager::unfinished_dir`): nothing is written twice, and the system's drive isn't
+filled. `parts/` is used all the same when that folder can't be made or written to, and on FAT and
+exFAT, which fill a file with zeros up to where it is written. The folder is removed when it is
+empty. Where a download's data is, is settled when it first runs and recorded in the list, so
+changing the temporary folder does not orphan it. It is given its full size when the size is known: on Linux the space is
 reserved (`fallocate`), so a disk too small for it says so at once; on Windows the file is made
 sparse first, or NTFS would fill everything below the first write with zeros before that write
 returns. When complete it is moved to its folder with a rename that refuses to replace anything:

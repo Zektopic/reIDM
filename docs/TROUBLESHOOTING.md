@@ -188,8 +188,8 @@ that drive with less free space than reIDM keeps (200 MiB; Options › Advanced 
 the disk has less free than*). Nothing
 it downloaded is lost. Free some space — or choose another download or temporary folder — and it
 carries on by itself within half a minute; *Resume* checks at once. Pausing it means it waits for
-you instead. When the download folder is on another drive than the temporary folder, that drive
-needs room for the whole file, which is copied there at the end.
+you instead. When you chose a temporary folder on another drive than the download folder, the
+download folder's drive needs room for the whole file too, which is copied there at the end.
 
 **"checksum mismatch: expected …, got …".** The file downloaded is not the one the checksum
 describes. It is kept where it was saved. Check that the expected value is the right one (the
@@ -236,6 +236,11 @@ rest wait. Raise it, or stop something.
 carry on where they started; newer ones wait in the temporary folder (Options › Advanced) and
 appear in the download folder only when complete. One that belongs to no download in the list is safe
 to delete.
+
+**A hidden folder `.reidm-parts` in the download folder.** Unfinished downloads for a drive other
+than the system's wait there, on the drive they are for. It goes with the last of them. If a
+download says that its data *isn't there: connect the drive it is on*, do that and press *Resume*;
+if the folder was deleted, *Restart from the beginning* fetches the file again.
 
 **A finished file isn't where I expected.** reIDM files downloads by type — `Video`,
 `Compressed`, `Programs`… under the download folder. Right-click › *Open containing folder* shows where one
