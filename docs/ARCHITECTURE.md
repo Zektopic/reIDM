@@ -212,6 +212,12 @@ certificates, built in, and the system's own, read when a client is built (FTPS 
 given the proxy in a private options file (never on its command line), and torrents' peer
 connections go through a SOCKS5 proxy when asked, from the next torrent session.
 
+**Site logins** (`signin.rs`, setting `sign_ins`) belong to a site: scheme, host and port together. The
+header is made for each run from the address as it is then and isn't stored with the download, so a new
+address or a debrid service's link doesn't take it along. The client takes it off when a request is sent on
+to another host or port, and doesn't follow a redirect from `https` to `http` on the same port, which it
+would otherwise answer with the password.
+
 **Space.** Before a download starts, and with each checkpoint while it runs (every 10 s for videos
 and torrents, whose writes reIDM doesn't see), `space.rs` checks that what is still to be written
 fits on its drives above `min_free_space_mib` — space already reserved for the part file counts as

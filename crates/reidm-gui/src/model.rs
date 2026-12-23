@@ -80,6 +80,13 @@ pub struct TorrentRow {
     pub skipped: usize,
 }
 
+/// A saved sign-in as the service shows it: never with its password.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct SignIn {
+    pub site: String,
+    pub user: String,
+}
+
 /// One row of the download list.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(from = "RowWire")]
@@ -473,6 +480,9 @@ pub struct Settings {
     pub min_free_space_mib: Option<u64>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// The sites a user name and password are saved for; `None` from a service that saves none.
+    #[serde(default)]
+    pub sign_ins: Option<Vec<SignIn>>,
     #[serde(default)]
     pub retry_failed: Option<bool>,
     #[serde(default)]

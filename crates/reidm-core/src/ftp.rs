@@ -6,7 +6,8 @@
 //! be continued onto the old one's bytes. `ftps://` is explicit FTPS (`AUTH TLS` on the control
 //! connection, `PROT P` on the data), checked against the certificates the web's connections are.
 //!
-//! The address's user name and password are used to sign in; without them, `anonymous`. FTP
+//! The address's user name and password are used to sign in, else those saved for the site
+//! (`signin.rs`); without them, `anonymous`. FTP
 //! goes directly to the server: the HTTP proxy in Options doesn't carry it.
 
 use super::*;
@@ -166,8 +167,7 @@ async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
 }
 
 /// Sign in and ask the file's size: what checking an FTP address before taking it means.
-pub(crate) async fn check(url: &str, within: Duration) -> Result<Option<u64>> {
-    let t = target(url)?;
+async fn check(t: Target, within: Duration) -> Result<Option<u64>> {
     let mut ftp = open(&t, within).await?;
     let size = match ftp.size(&t.path).await {
         Ok(s) => Some(s as u64),
@@ -180,8 +180,21 @@ pub(crate) async fn check(url: &str, within: Duration) -> Result<Option<u64>> {
 }
 
 impl Manager {
+    /// [`target`], with the password saved for the site where the address has none.
+    fn ftp_target(&self, url: &str) -> Result<Target> {
+        let mut t = target(url)?;
+        if let Some(s) = signin::find(&self.0.settings.lock().unwrap().sign_ins, url) {
+            (t.user, t.password) = (s.user.clone(), s.password.clone());
+        }
+        Ok(t)
+    }
+
+    pub(crate) async fn check_ftp(&self, url: &str, within: Duration) -> Result<Option<u64>> {
+        check(self.ftp_target(url)?, within).await
+    }
+
     pub(crate) async fn run_ftp(&self, id: u64, live: Live, mut item: Item) -> Result<bool> {
-        let t = target(&item.request.url)?;
+        let t = self.ftp_target(&item.request.url)?;
         let opts = self.settings();
         live.limiter.set_rate(item.speed_limit.unwrap_or(0));
         let Some(mut ftp) = self.patiently(id, &live, || open(&t, opts.connect_timeout())).await? else { return Ok(false) };

@@ -4,7 +4,7 @@
 //! Everything added after 0.7 has a serde default, so a settings file from any earlier version
 //! loads unchanged and gets the defaults for what it doesn't mention.
 
-use crate::{category::Category, schedule, yes};
+use crate::{category::Category, schedule, yes, SignIn};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -360,6 +360,9 @@ pub struct Settings {
     pub retry_failed: bool,
     #[serde(default)]
     pub proxy: Proxy,
+    /// User names and passwords for sites that ask for them.
+    #[serde(default)]
+    pub sign_ins: Vec<SignIn>,
     /// What reIDM calls itself to servers (`User-Agent`) where whoever handed over the link didn't
     /// say; empty for [`Settings::agent`]'s choice.
     #[serde(default)]
@@ -559,6 +562,7 @@ impl Settings {
             continue_at_start: true,
             retry_failed: true,
             proxy: Proxy::default(),
+            sign_ins: Vec::new(),
             user_agent: String::new(),
             browser_agent: String::new(),
             keep_awake: true,
@@ -665,7 +669,10 @@ impl Settings {
 
     /// Apply `patch`, after checking it. What the HTTP client is built from (the proxy and
     /// time limits) is compared, so the caller knows whether to build a new one.
-    pub(crate) fn apply(&mut self, patch: SettingsPatch) -> Result<Applied> {
+    pub(crate) fn apply(&mut self, mut patch: SettingsPatch) -> Result<Applied> {
+        if let Some(list) = &mut patch.sign_ins {
+            crate::signin::validate(list)?;
+        }
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
@@ -795,6 +802,9 @@ impl Settings {
             };
             p.host = p.host.trim().to_string();
             self.proxy = p;
+        }
+        if let Some(v) = patch.sign_ins {
+            self.sign_ins = v;
         }
         if let Some(v) = patch.user_agent {
             self.user_agent = v.trim().to_string();
@@ -952,6 +962,9 @@ pub struct SettingsPatch {
     /// The whole proxy; its `password` left out keeps the one there is.
     #[serde(default)]
     pub proxy: Option<Proxy>,
+    /// Every saved sign-in, all at once; one left out is forgotten.
+    #[serde(default)]
+    pub sign_ins: Option<Vec<SignIn>>,
     /// What reIDM calls itself to servers; empty for its own choice.
     #[serde(default)]
     pub user_agent: Option<String>,

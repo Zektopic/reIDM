@@ -132,8 +132,8 @@ The window's menus and buttons come in 13 languages; its longer explanations are
 - Files that a web form returns, and files a page makes itself, stay with the browser.
 - Video protected against copying (DRM) can't be downloaded. DASH streams outside YouTube arrive as
   picture without sound.
-- reIDM doesn't ask for a name and password when a server wants them. Put them in the address:
-  `https://name:password@example.com/file.zip`.
+- reIDM doesn't ask for a name and password at the moment a server wants them. The download fails and says
+  so; save them in **Options › Network › Site logins** and resume it.
 - 7z and RAR archives need 7-Zip. On macOS and Linux, videos above 360p need ffmpeg.
 
 Other open-source managers have things reIDM doesn't: an extension in a browser's store, an Android app,

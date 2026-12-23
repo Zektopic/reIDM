@@ -647,9 +647,9 @@ refuses to continue onto a file that has changed since.
 Over several connections, one that breaks or is refused is tried again as often as Options says
 (*Retries*). A server that goes quiet is given up on after the time it has to answer.
 
-To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
-(they are kept with the download, as part of its address). Without them reIDM signs in as
-`anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+To sign in, save the user name and password for the server in Options › Network › *Site logins*, or put them
+in the address: `ftp://me:password@ftp.example.org/file.iso` (they are kept with the download then, as part
+of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
 proxy in Options is for web addresses.
 
 ## aria2 RPC and Click'n'Load
@@ -728,6 +728,7 @@ or later.
 | Asking before each download | a reminder: this is set in the browser extension's options |
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
+| Site logins | a user name and password for each site that asks for them (HTTP Basic, as a NAS does) or FTP server. The site is its scheme, name and port, `https://nas.example.com`, and the password goes to that very site only: not where it sends a download on, and never over `http://` when it was given for `https://`. Never shown again. A sign-in page on a web site is something else: start such downloads in the browser |
 | **Torrents** tab: | |
 | When a torrent is complete, Upload limit, Watched folder, Files to leave out | see [Torrents](#torrents) |
 

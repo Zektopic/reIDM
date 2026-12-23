@@ -22,6 +22,7 @@ reidm <command> [options]
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`sign-in`](#sign-in) | yes | user names and passwords for sites that ask for them |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
 | [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
 | [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
@@ -325,6 +326,27 @@ reidm cookies                   # which sites get the browser's sign-in cookies
 reidm cookies only example.com example.org
 reidm cookies except tracker.example
 reidm cookies all|none
+```
+
+### `sign-in`
+
+```text
+reidm sign-in                       # the sites, and the user name for each
+reidm sign-in set SITE USER         # the password is read from standard input (or REIDM_SIGN_IN_PASSWORD)
+reidm sign-in remove SITE
+```
+
+For a server that asks for a user name and password (HTTP Basic, as a NAS or a course's server does) or
+an FTP server. `SITE` is `https://nas.example.com`, `http://192.168.1.5:8080` or `ftp://files.example.com`:
+scheme, name and port together, and a name alone means `https://`. The password goes to that very site
+and nowhere else, not to where it sends a download on, and one given for `https://` never over `http://`. An
+address with a password of its own keeps it. Passwords are never shown again. A sign-in page on a web
+site is something else: hand such downloads over from the browser.
+
+```text
+$ reidm sign-in set https://nas.example.com me
+password of me at https://nas.example.com: ••••••••
+https://nas.example.com: saved for me
 ```
 
 ### `debrid`

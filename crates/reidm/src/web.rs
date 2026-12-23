@@ -1659,6 +1659,10 @@ struct SettingsBody {
     retry_failed: Option<bool>,
     #[serde(default)]
     user_agent: Option<String>,
+    /// Every saved sign-in: one left out is forgotten. A `password` left out keeps the one saved for
+    /// that site and user, since passwords are never sent back.
+    #[serde(default)]
+    sign_ins: Option<Vec<SignInBody>>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -1716,6 +1720,30 @@ struct SettingsBody {
     data_quota_mib: Option<u64>,
     #[serde(default)]
     data_quota_per: Option<reidm_core::QuotaPer>,
+}
+
+#[derive(Deserialize)]
+struct SignInBody {
+    site: String,
+    user: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// The sign-ins as sent, each without a password given the one saved for it. Site and user must
+/// be the same: a password never goes along to another.
+fn with_saved_passwords(list: Vec<SignInBody>, saved: &[reidm_core::SignIn]) -> Result<Vec<reidm_core::SignIn>, String> {
+    list.into_iter()
+        .map(|b| {
+            let site = reidm_core::signin::site(&b.site).map_err(|e| format!("{e:#}"))?;
+            let user = b.user.trim().to_string();
+            let password = match b.password.filter(|p| !p.is_empty()) {
+                Some(p) => p,
+                None => saved.iter().find(|s| s.site == site && s.user == user).map(|s| s.password.clone()).ok_or(format!("give the password of {user} at {site}"))?,
+            };
+            Ok(reidm_core::SignIn { site, user, password })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -1894,6 +1922,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
     out["user_agent"] = s.user_agent.clone().into();
+    // Never the passwords: a sign-in that is here has one.
+    out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
@@ -1939,6 +1969,10 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         }
         None => None,
     };
+    let sign_ins = match b.sign_ins.map(|l| with_saved_passwords(l, &app.mgr.settings().sign_ins)).transpose() {
+        Ok(l) => l,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
     let patch = SettingsPatch {
         default_dir: dir,
         connections: b.connections,
@@ -1967,6 +2001,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         retry_failed: b.retry_failed,
         proxy: b.proxy,
         user_agent: b.user_agent,
+        sign_ins,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
@@ -2801,6 +2836,17 @@ mod tests {
 
     fn ext(s: &Server, body: serde_json::Value) -> reqwest::RequestBuilder {
         reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&body)
+    }
+
+    #[test]
+    fn a_saved_password_stays_with_its_site_and_user() {
+        let saved = [reidm_core::SignIn { site: "https://nas.lan".into(), user: "me".into(), password: "s3cret".into() }];
+        let one = |site: &str, user: &str, password: Option<&str>| with_saved_passwords(vec![SignInBody { site: site.into(), user: user.into(), password: password.map(str::to_string) }], &saved).map(|l| l[0].password.clone());
+        assert_eq!(one("nas.lan/", "me", None).as_deref(), Ok("s3cret"));
+        assert_eq!(one("nas.lan", "me", Some("new")).as_deref(), Ok("new"));
+        for (site, user) in [("http://nas.lan", "me"), ("https://evil.example", "me"), ("https://nas.lan:444", "me"), ("nas.lan", "other")] {
+            assert!(one(site, user, None).is_err_and(|e| e.contains("give the password") && !e.contains("s3cret")), "{user} at {site}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

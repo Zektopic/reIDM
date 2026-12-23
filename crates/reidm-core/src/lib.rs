@@ -28,6 +28,7 @@ pub mod queue;
 pub mod schedule;
 pub mod stats;
 mod settings;
+pub mod signin;
 mod space;
 mod store;
 pub mod torrent;
@@ -42,6 +43,7 @@ pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
+pub use signin::SignIn;
 pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
@@ -1075,6 +1077,17 @@ fn scheduler_mark(prev: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> ch
     }
 }
 
+/// Ten redirects at most. The client takes cookies and sign-ins off a request that is sent on to
+/// another host or port, which for `http` in place of `https` is another port. Not where both are
+/// said to be on one: nothing legitimate is, and it would read the password.
+fn redirects() -> reqwest::redirect::Policy {
+    let ten = reqwest::redirect::Policy::limited(10);
+    reqwest::redirect::Policy::custom(move |a| {
+        let open = a.previous().last().is_some_and(|p| p.scheme() == "https" && a.url().scheme() == "http" && p.port_or_known_default() == a.url().port_or_known_default());
+        if open { a.error("sent on from https to http on the same port") } else { ten.redirect(a) }
+    })
+}
+
 /// The client every request reIDM makes goes through, built from the settings.
 fn http_client(s: &Settings) -> Result<reqwest::Client> {
     let b = reqwest::Client::builder()
@@ -1086,7 +1099,7 @@ fn http_client(s: &Settings) -> Result<reqwest::Client> {
         // A connection that died silently is noticed instead of being reused.
         .tcp_keepalive(Duration::from_secs(30))
         .pool_idle_timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(redirects())
         // The bytes on disk must be the bytes the server stores. With transparent
         // decompression a misconfigured server's `.gz` would be saved decompressed, and a
         // compressed response to a range request cannot be decoded at all.
@@ -1646,7 +1659,7 @@ impl Manager {
         };
         // An FTP address: signing in and asking its size is the check.
         if ftp::is_ftp(&req.url) && req.media.is_none() {
-            let size = match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
+            let size = match tokio::time::timeout(PROBE_LIMIT, self.check_ftp(&req.url, PROBE_LIMIT)).await {
                 Ok(r) => r?,
                 Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
             };
@@ -1670,7 +1683,7 @@ impl Manager {
         if let Some(it) = fetching.filter(|i| as_expected(i.size).is_ok()) {
             return Ok(Checked::File(None, Listed::Is(it.id)));
         }
-        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(req))).await {
+        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &self.headers(req))).await {
             Ok(r) => r?,
             Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
         };
@@ -2638,7 +2651,7 @@ impl Manager {
             req.authorization = new.authorization;
         }
         self.cookie_policy(&mut req);
-        let p = self.probe(&req.url, &Self::headers(&req)).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
+        let p = self.probe(&req.url, &self.headers(&req)).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
         Self::same_file(&item, &p)?;
 
         // Its connections are still using the old address.
@@ -2822,8 +2835,13 @@ impl Manager {
         }
     }
 
-    fn headers(req: &Request) -> HeaderMap {
+    /// What `req` is asked with. The password saved for its site is added here, for its address as
+    /// it is now, and kept nowhere else: with a new address it stays behind.
+    fn headers(&self, req: &Request) -> HeaderMap {
         let mut h = HeaderMap::new();
+        if let Some(v) = signin::header(&self.0.settings.lock().unwrap().sign_ins, req) {
+            h.insert(header::AUTHORIZATION, v);
+        }
         let mut put = |k: header::HeaderName, v: &Option<String>| {
             if let Some(Ok(hv)) = v.as_deref().map(HeaderValue::from_str) {
                 h.insert(k, hv);
@@ -2969,7 +2987,7 @@ impl Manager {
                 debrid_req = Some(item.request.clone());
             }
         }
-        let headers = Self::headers(&item.request);
+        let headers = self.headers(&item.request);
 
         // What is known of the file from when it was added is about the host's own link, which
         // may be a web page: with a debrid service in it, the address is looked at again.
@@ -4199,9 +4217,12 @@ mod tests {
 
     #[test]
     fn the_referer_ends_before_the_fragment() {
-        let sent = |r: &str| Manager::headers(&Request { referer: Some(r.into()), ..Default::default() }).get(header::REFERER).map(|v| v.to_str().unwrap().to_string());
+        let dir = std::env::temp_dir().join(format!("reidm-referer-{}", std::process::id()));
+        let m = Manager::open(&dir, dir.join("dl"), 1).unwrap();
+        let sent = |r: &str| m.headers(&Request { referer: Some(r.into()), ..Default::default() }).get(header::REFERER).map(|v| v.to_str().unwrap().to_string());
         assert_eq!(sent("https://site.example/p?x=1#access_token=secret").as_deref(), Some("https://site.example/p?x=1"));
         assert_eq!(sent("https://site.example/").as_deref(), Some("https://site.example/"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

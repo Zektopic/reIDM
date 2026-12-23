@@ -173,6 +173,27 @@ impl ProxyForm {
     }
 }
 
+/// One of the site logins as edited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignInForm {
+    pub site: String,
+    pub user: String,
+    /// As typed; empty keeps the one saved.
+    pub password: String,
+    /// The site and user the service has a password for. It is no other's.
+    saved: Option<(String, String)>,
+}
+
+impl SignInForm {
+    fn blank(&self) -> bool {
+        [&self.site, &self.user, &self.password].iter().all(|s| s.trim().is_empty())
+    }
+
+    pub fn has_saved(&self) -> bool {
+        self.saved.as_ref().is_some_and(|(s, u)| s == self.site.trim() && u == self.user.trim())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionsForm {
     pub dir: String,
@@ -207,6 +228,7 @@ pub struct OptionsForm {
     pub connect_timeout: Option<u32>,
     pub min_free_mib: Option<u64>,
     pub user_agent: Option<String>,
+    pub sign_ins: Option<Vec<SignInForm>>,
     pub retry_failed: Option<bool>,
     pub continue_at_start: Option<bool>,
     pub keep_awake: Option<bool>,
@@ -275,6 +297,7 @@ impl OptionsForm {
             connect_timeout: s.connect_timeout_secs,
             min_free_mib: s.min_free_space_mib,
             user_agent: s.user_agent.clone(),
+            sign_ins: s.sign_ins.as_ref().map(|l| l.iter().map(|a| SignInForm { site: a.site.clone(), user: a.user.clone(), password: String::new(), saved: Some((a.site.clone(), a.user.clone())) }).collect()),
             retry_failed: s.retry_failed,
             continue_at_start: s.continue_at_start,
             keep_awake: s.keep_awake,
@@ -334,7 +357,9 @@ impl OptionsForm {
 
     /// What stops Save, in words for the user.
     pub fn problem(&self) -> Option<&'static str> {
-        self.proxy.as_ref().and_then(ProxyForm::problem)
+        let half = |s: &SignInForm| !s.blank() && (s.site.trim().is_empty() || s.user.trim().is_empty() || s.password.is_empty() && !s.has_saved());
+        let logins = self.sign_ins.iter().flatten().any(half).then_some("A site login needs the site, a user name and a password (again, when the site or the name changes).");
+        self.proxy.as_ref().and_then(ProxyForm::problem).or(logins)
     }
 
     /// The settings patch for `POST /api/settings`: the fields that differ from `base`, the
@@ -385,6 +410,20 @@ impl OptionsForm {
         put("continue_at_start", self.continue_at_start.is_some() && self.continue_at_start != base.continue_at_start, self.continue_at_start.into());
         put("retry_failed", self.retry_failed.is_some() && self.retry_failed != base.retry_failed, self.retry_failed.into());
         put("user_agent", self.user_agent.is_some() && trim(&self.user_agent) != trim(&base.user_agent), trim(&self.user_agent).unwrap_or_default().into());
+        if let Some(list) = self.sign_ins.as_ref().filter(|_| self.sign_ins != base.sign_ins) {
+            let list: Vec<Value> = list
+                .iter()
+                .filter(|s| !s.blank())
+                .map(|s| {
+                    let mut v = serde_json::json!({ "site": s.site.trim(), "user": s.user.trim() });
+                    if !s.password.is_empty() {
+                        v["password"] = s.password.clone().into();
+                    }
+                    v
+                })
+                .collect();
+            put("sign_ins", true, list.into());
+        }
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
         put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
@@ -985,6 +1024,29 @@ pub(crate) mod tests {
         let mut f = base.clone();
         f.leave_out = Some("  *.nfo\n".into());
         assert!(f.changes(&base).is_empty());
+    }
+
+    #[test]
+    fn a_site_login_is_sent_without_the_password_the_service_has() {
+        let mut s = loaded_08();
+        assert_eq!(OptionsForm::from_settings(&s).sign_ins, None, "a service that saves none");
+        s.sign_ins = Some(vec![crate::model::SignIn { site: "https://nas.lan".into(), user: "me".into() }]);
+        let base = OptionsForm::from_settings(&s);
+        let mut f = base.clone();
+        f.sign_ins.as_mut().unwrap().push(SignInForm::default());
+        assert_eq!(f.problem(), None, "an empty line is nothing");
+        f.sign_ins.as_mut().unwrap()[1] = SignInForm { site: " ftp://files.lan ".into(), user: "anna".into(), ..Default::default() };
+        assert!(f.problem().is_some(), "without a password");
+        f.sign_ins.as_mut().unwrap()[1].password = "x".into();
+        assert_eq!(f.problem(), None);
+        let c = f.changes(&base);
+        assert_eq!(serde_json::Value::Object(c), json!({ "sign_ins": [{ "site": "https://nas.lan", "user": "me" }, { "site": "ftp://files.lan", "user": "anna", "password": "x" }] }));
+        // The saved password belongs to its site: another one needs its own.
+        let mut f = base.clone();
+        f.sign_ins.as_mut().unwrap()[0].site = "https://evil.example".into();
+        assert!(!f.sign_ins.as_ref().unwrap()[0].has_saved() && f.problem().is_some());
+        f.sign_ins = Some(vec![]);
+        assert_eq!(serde_json::Value::Object(f.changes(&base)), json!({ "sign_ins": [] }), "forgotten");
     }
 
     #[test]

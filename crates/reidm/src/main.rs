@@ -260,6 +260,17 @@ enum Cmd {
         /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
         target: Option<String>,
     },
+    /// User names and passwords for sites that ask for them (HTTP Basic, FTP): list them, `set` a
+    /// site's (the password is read from standard input, or REIDM_SIGN_IN_PASSWORD), or `remove` it.
+    SignIn {
+        /// `list` (the default), `set` or `remove`.
+        action: Option<String>,
+        /// The site, scheme and port included: `https://nas.example.com`, `ftp://files.lan:2121`. A
+        /// name alone means `https://`.
+        site: Option<String>,
+        /// For `set`: the user name.
+        user: Option<String>,
+    },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
     Gallery {
@@ -475,6 +486,55 @@ async fn api_call(method: reqwest::Method, path: &str, body: Option<serde_json::
 async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
     let text = api_call(reqwest::Method::POST, path, Some(body), Duration::from_secs(120)).await?;
     serde_json::from_str(&text).context("decoding the daemon's reply")
+}
+
+async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    // As the settings take them back: the passwords left out are kept.
+    let mut list = v["sign_ins"].as_array().cloned().context("this service saves no sign-ins; restart it to use the one you have installed")?;
+    let site = || reidm_core::signin::site(site.context("which site? For example https://nas.example.com")?);
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no sign-ins saved: `reidm sign-in set https://nas.example.com USER`");
+            }
+            for s in &list {
+                println!("{:<40} {}", s["site"].as_str().unwrap_or(""), s["user"].as_str().unwrap_or(""));
+            }
+        }
+        "set" => {
+            let (site, user) = (site()?, user.context("the user name? reidm sign-in set SITE USER")?);
+            if site.starts_with("http://") || site.starts_with("ftp://") {
+                eprintln!("{site} is not encrypted: everybody on the way can read the password. On a network of your own that may be fine.");
+            }
+            // Never an argument: other users can read a command line.
+            let password = match std::env::var("REIDM_SIGN_IN_PASSWORD").ok().filter(|t| !t.is_empty()) {
+                Some(p) => p,
+                None => {
+                    eprint!("password of {user} at {site}: ");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            list.retain(|s| s["site"] != site.as_str());
+            list.push(serde_json::json!({ "site": site, "user": user, "password": password }));
+            api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
+            println!("{site}: saved for {user}");
+        }
+        "remove" | "delete" | "rm" => {
+            let site = site()?;
+            let had = list.len();
+            list.retain(|s| s["site"] != site.as_str());
+            if list.len() == had {
+                bail!("there is no sign-in for {site}; `reidm sign-in` lists them");
+            }
+            api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
+            println!("{site}: removed");
+        }
+        other => bail!("{other:?}: use list, set or remove"),
+    }
+    Ok(())
 }
 
 async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
@@ -1642,6 +1702,7 @@ async fn main() -> Result<()> {
                 println!("downloads are waiting: {h}");
             }
         }
+        Cmd::SignIn { action, site, user } => sign_in_command(action.as_deref().unwrap_or("list"), site.as_deref(), user.as_deref()).await?,
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
         Cmd::Gallery { url, list, only, later, queue, dir } => {
             let queue = queue_number(queue.as_deref()).await?;

@@ -55,6 +55,23 @@ async fn a_file_is_fetched_over_ftp_byte_for_byte() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_password_saved_for_the_server_signs_in() {
+    let s = Arc::new(Server::default());
+    s.files.lock().unwrap().insert("/f.bin".into(), (body(9_000, 3), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("saved");
+    let sign_ins = vec![reidm_core::SignIn { site: format!("ftp://127.0.0.1:{port}"), user: "me".into(), password: "secret".into() }];
+    m.update_settings(SettingsPatch { sign_ins: Some(sign_ins), ..Default::default() }).unwrap();
+    // Without a name in the address, and with only the name, as an exported list has it.
+    for url in [format!("ftp://127.0.0.1:{port}/f.bin"), format!("ftp://me@127.0.0.1:{port}/f.bin")] {
+        let id = m.add_checked(Request { url, ..Default::default() }, AddOptions::default()).await.unwrap().id;
+        assert_eq!(until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.status, Status::Done);
+        m.remove(id, true);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_broken_transfer_resumes_where_it_stopped() {
     let s = Arc::new(Server::default());
     let data = body(900_000, 7);

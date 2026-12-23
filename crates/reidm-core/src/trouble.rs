@@ -18,6 +18,8 @@ pub(crate) enum Trouble {
         after: Option<Duration>,
         /// It wants a browser that runs its page's scripts (Cloudflare says so in a header).
         challenge: bool,
+        /// It asks for a user name and password of the kind reIDM can give (HTTP Basic).
+        password: bool,
     },
     /// Asked for a part, the server sends the whole file, or says that it has no such part.
     NoParts,
@@ -124,7 +126,8 @@ pub(crate) fn accepted(r: reqwest::Response) -> Result<reqwest::Response, Troubl
         return Ok(r);
     }
     let challenge = r.headers().get("cf-mitigated").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"challenge"));
-    Err(Trouble::Refused { status, after: retry_after(r.headers()), challenge })
+    let password = r.headers().get_all(header::WWW_AUTHENTICATE).iter().any(|v| v.as_bytes().get(..5).is_some_and(|k| k.eq_ignore_ascii_case(b"basic")));
+    Err(Trouble::Refused { status, after: retry_after(r.headers()), challenge, password })
 }
 
 impl Trouble {
@@ -169,10 +172,11 @@ impl Trouble {
         const LATER: &str = "try again later";
         const SILENT: &str = "check that the computer is online; the site may be down, or a VPN, proxy or security program is in the way";
         match self {
-            Trouble::Refused { status, challenge, .. } => {
+            Trouble::Refused { status, challenge, password, .. } => {
                 let code = status.as_u16();
                 let (what, todo) = match code {
                     _ if *challenge => ("the site gives this file to a browser only", "download it there"),
+                    401 if *password => ("the site wants a user name and password", "save the right ones for it in Options › Network or with reidm sign-in, and resume the download"),
                     401 | 403 | 410 if begun => ("the link has expired", FRESH),
                     404 if begun => ("the file is not at this address any more", FRESH),
                     401 => ("the site wants you signed in", "sign in there with the browser, and click the download link again"),
@@ -274,7 +278,7 @@ mod tests {
     use super::*;
 
     fn refused(code: u16, challenge: bool) -> Trouble {
-        Trouble::Refused { status: StatusCode::from_u16(code).unwrap(), after: None, challenge }
+        Trouble::Refused { status: StatusCode::from_u16(code).unwrap(), after: None, challenge, password: false }
     }
 
     #[test]

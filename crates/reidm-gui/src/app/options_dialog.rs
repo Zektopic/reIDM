@@ -509,6 +509,30 @@ impl App {
                 }
             });
         });
+        let Some(list) = &mut self.options.form.sign_ins else { return };
+        section(ui, "Site logins");
+        let mut forget = None;
+        if !list.is_empty() {
+            egui::Grid::new("sign-ins").num_columns(4).spacing(Vec2::new(8.0, 6.0)).show(ui, |ui| {
+                for (i, s) in list.iter_mut().enumerate() {
+                    ui.add_sized(Vec2::new(240.0, 22.0), egui::TextEdit::singleline(&mut s.site).hint_text("https://nas.example.com"));
+                    ui.add_sized(Vec2::new(120.0, 22.0), egui::TextEdit::singleline(&mut s.user).hint_text("user name"));
+                    let hint = if s.has_saved() { "saved" } else { "password" };
+                    ui.add_sized(Vec2::new(130.0, 22.0), egui::TextEdit::singleline(&mut s.password).password(true).hint_text(hint));
+                    if ui.button("Forget it").clicked() {
+                        forget = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(i) = forget {
+            list.remove(i);
+        }
+        if ui.button("Add a site…").clicked() {
+            list.push(Default::default());
+        }
+        caption(ui, p, "For a server that asks for a user name and password, as a NAS does, and for FTP. Each password goes to that very site only, and one given for https:// never over http://. A sign-in page is something else: start such downloads in the browser.");
     }
 
     /// Options › Torrents: how long to share, and how fast.

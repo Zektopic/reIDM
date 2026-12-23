@@ -511,6 +511,7 @@ a new speed limit included, to transfers already running.
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
+| `sign_ins` | user names and passwords for sites that ask for them (HTTP Basic, FTP), all at once (from 0.31): `[{ "site": "https://nas.example.com", "user": "me", "password": "…" }]`, one for each site (scheme, name and port). `password` left out keeps the one saved for that site and user; the answer never includes passwords |
 | `user_agent` | what reIDM calls itself to servers when the request doesn't say (from 0.31). `""`: as the browser that last checked in with reIDM's extension, else `Mozilla/5.0 (compatible; reIDM/…)` |
 | `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
