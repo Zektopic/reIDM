@@ -774,6 +774,9 @@ struct Inner {
     /// Why downloads are held (a metered connection, a data quota used up): nothing starts while
     /// there is a reason.
     hold: Mutex<Option<String>>,
+    /// yt-dlp met a certificate it doesn't know: it is told to trust the computer's own from
+    /// then on.
+    tools_trust_computer: AtomicBool,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -1354,6 +1357,7 @@ impl Manager {
             stats,
             hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
+            tools_trust_computer: AtomicBool::default(),
             #[cfg(test)]
             faults: Arc::default(),
         })))

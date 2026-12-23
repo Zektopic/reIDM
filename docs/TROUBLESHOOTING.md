@@ -148,6 +148,7 @@ Properties:
 | It says | What to do |
 |---|---|
 | *Requested format is not available* | that format isn't offered any more; pick another quality. The list's choices fall back to the nearest quality by themselves, so this comes from a hand-written `reidm add --video` format |
+| *CERTIFICATE_VERIFY_FAILED* (a video) | the same as the certificate above, met by yt-dlp. reIDM has already tried again with the certificates of this computer |
 | *Sign in to confirm you're not a bot* | open the video in the browser while signed in to YouTube and start it from there: your cookies go with it |
 | *…need ffmpeg to be joined* | install ffmpeg (`sudo apt install ffmpeg`, `brew install ffmpeg`), or pick a format with sound (360p and below usually have it). On Windows reIDM fetches ffmpeg itself |
 | *could not get yt-dlp* | reIDM couldn't reach GitHub to fetch it. Check the connection, or install yt-dlp yourself and put it on the `PATH`. After a failure reIDM waits two minutes before trying again, so a queue of videos doesn't each wait on the same failed connection |

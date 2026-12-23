@@ -65,6 +65,7 @@ impl Drop for AutoCleanDir {
 const FAKE_YTDLP: &str = r#"#!/bin/sh
 # Stand-in for yt-dlp. Records its arguments; `mode` beside it says how to behave.
 here=$(dirname "$0")
+pwd > "$here/ran-in.txt"
 printf '%s\n' "$@" > "$here/args.txt"
 # Every run's arguments, one run per line.
 echo "$*" >> "$here/runs.txt"
@@ -92,6 +93,12 @@ case "$(cat "$here/mode" 2>/dev/null)" in
           fi ;;
   # A file already there is taken for the finished download, as the real one does.
   exists) if [ -e "$file" ]; then echo "REIDM-NAME $file"; echo "REIDM-FILE $file"; exit 0; fi ;;
+  # YouTube refuses the signed-in viewer what it gives to anybody; `said` holds its words.
+  signedout) [ -n "$cookies" ] && { echo "ERROR: [youtube] abc: $(cat "$here/said")" >&2; exit 1; } ;;
+  # Something between looks into HTTPS with a certificate only the computer knows.
+  inspected) if [ "$SSL_CERT_FILE" != "$here/roots.pem" ] || ! grep -q "BEGIN CERTIFICATE" "$SSL_CERT_FILE"; then
+               echo "ERROR: [generic] Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed" >&2; exit 1
+             fi ;;
   forbidden) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
   # Subtitles alone: two languages beside where the video would have gone, and no file line.
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
@@ -565,4 +572,40 @@ async fn videos_and_music_carry_their_title_and_cover() {
     let id = m.add(get("f", "bestaudio", None)).unwrap();
     wait_for(&m, id, |s| *s == Status::Done).await;
     assert!(!runs(&tools).pop().unwrap().contains("--embed-"));
+}
+
+/// YouTube wants proofs of a signed-in viewer that yt-dlp can't give, and refused videos that it
+/// gives to anybody; resuming sent the same cookies again.
+#[tokio::test]
+async fn a_youtube_video_refused_to_the_signed_in_viewer_is_tried_without_the_sign_in() {
+    for said in ["The page needs to be reloaded.", "Requested format is not available. Use --list-formats", "unable to download video data: HTTP Error 403: Forbidden"] {
+        let (m, dl, tools, _dir) = setup("signedout", "signedout");
+        std::fs::write(tools.join("said"), said).unwrap();
+        let id = m.add(Request { cookie: Some("SID=secret".into()), ..video(&dl, "18") }).unwrap();
+        let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+        assert_eq!(it.status, Status::Done, "{said}");
+        let runs = runs(&tools);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[0].contains("--cookies") && !runs[1].contains("--cookies"), "{runs:?}");
+    }
+    // Out of reach without the sign-in: said at once, and not asked for twice.
+    let (m, dl, tools, _dir) = setup("members", "signedout");
+    std::fs::write(tools.join("said"), "Join this channel to get access to members-only content like this video").unwrap();
+    let id = m.add(Request { cookie: Some("SID=secret".into()), ..video(&dl, "18") }).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert!(matches!(&it.status, Status::Failed(w) if w.contains("members-only")), "{:?}", it.status);
+    assert_eq!(runs(&tools).len(), 1);
+}
+
+/// Behind an antivirus that looks into HTTPS, yt-dlp's own list of certificates isn't enough.
+#[tokio::test]
+async fn ytdlp_trusts_the_computers_certificates_when_its_own_are_not_enough() {
+    let (m, dl, tools, _dir) = setup("inspected", "inspected");
+    let id = m.add(video(&dl, "18")).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done);
+    let first = runs(&tools);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first[1].contains("no-certifi") && !first[1].contains("no-check"), "{first:?}");
+    assert_eq!(std::path::PathBuf::from(std::fs::read_to_string(tools.join("ran-in.txt")).unwrap().trim()), tools.canonicalize().unwrap(), "not wherever reIDM was started");
 }

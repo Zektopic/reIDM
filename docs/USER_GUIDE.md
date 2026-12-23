@@ -233,6 +233,8 @@ cookies over with each video it sends. For a video added another way — a playl
 address — Options › Advanced › *Cookies file for video sites* takes the full path of a
 `cookies.txt` (the Netscape format that browser add-ons export). yt-dlp gets a private copy each
 time, so it never changes your file. Keep that file private: it signs you in.
+YouTube sometimes refuses a video to a signed-in viewer that it shows to anybody; reIDM then asks once
+more without your sign-in.
 
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
