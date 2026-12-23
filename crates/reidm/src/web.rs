@@ -3843,11 +3843,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn exit_when_done_tells_the_window_then_stops() {
-        let s = server("exit", 0).await;
+        let mut s = server("exit", 0).await;
+        // Time for one question on a busy machine: making the client reads the system's certificates.
+        s.app.exit_grace = Duration::from_secs(3);
         s.app.begin_exit();
         let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
         assert_eq!(st["exiting"], true);
-        for _ in 0..100 {
+        for _ in 0..500 {
             if !s.dir.join("api-token").exists() {
                 return;
             }
