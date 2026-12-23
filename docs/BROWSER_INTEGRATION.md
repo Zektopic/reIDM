@@ -214,6 +214,11 @@ tracks last. It understands YouTube's player data, HLS master playlists and DASH
 player inside a web component is found too when its shadow root is open; a closed one is invisible
 to every extension.
 
+**The button in the way?** Its cross hides it on that video, and offers *Not on this site* for a moment
+after; the popup brings it back. It is only an icon on a small video, and never there in full screen. The
+extension's Options › *The button over a video* make it always an icon, or turn it off; the popup and the
+right-click menu still offer what was found.
+
 **Best** and **MP3** in that list are the video of the page itself, and its sound alone, whether or not
 the player gave anything away: reIDM hands the page's address to yt-dlp, which knows
 [many sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md). They come first on
@@ -320,6 +325,8 @@ most people need are at the top; the rest are under **Advanced**.
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
 | Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |
 | reIDM port | 61002 | Only change it if you run reIDM on another port. |
+| The button over a video | *Download with reIDM* | Or *Only a small icon*, whose words come under the pointer, or *No button*. |
+| No button on these sites | — | One host per line; subdomains are included. The button's *Not on this site* adds to it. |
 | Look for video and audio | on | Media detection, the popup's list and the quality picker. Off: no page is watched — the extension's page hook isn't loaded and the video button doesn't appear. |
 | Never capture or list addresses starting with | `blob:`, `data:`, … | Address prefixes the extension ignores entirely. |
 

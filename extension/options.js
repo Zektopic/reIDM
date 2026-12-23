@@ -11,6 +11,9 @@ const lines = (id) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
+/** Sites, one a line, as a pasted address or by name. */
+const hosts = (id) => lines(id).map((h) => h.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '')).filter(Boolean);
+
 function setStatus(text, cls = '') {
   $('status').textContent = text;
   $('status').className = cls;
@@ -22,6 +25,8 @@ function show(s) {
   $('minSizeKB').value = s.minSizeKB;
   $('fileTypes').value = s.fileTypes;
   $('skipHosts').value = (s.skipHosts || []).join('\n');
+  $('videoButton').value = s.videoButton;
+  $('buttonHideHosts').value = (s.buttonHideHosts || []).join('\n');
   $('ignore').value = (s.ignore || []).join('\n');
   syncEnabled();
 }
@@ -81,7 +86,9 @@ $('save').addEventListener('click', async () => {
     captureAll: $('captureAll').checked,
     fileTypes,
     minSizeKB: Math.max(0, Number($('minSizeKB').value) || 0),
-    skipHosts: lines('skipHosts').map((h) => h.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '')).filter(Boolean),
+    skipHosts: hosts('skipHosts'),
+    videoButton: $('videoButton').value,
+    buttonHideHosts: hosts('buttonHideHosts'),
     captureIncognito: $('captureIncognito').checked,
     captureMagnets: $('captureMagnets').checked,
     launchReidm: $('launchReidm').checked,
@@ -97,8 +104,8 @@ $('save').addEventListener('click', async () => {
 });
 
 $('reset').addEventListener('click', async () => {
-  if (!confirm('Put every setting back to its default? Your list of sites to leave alone is kept.')) return;
-  const { skipHosts, ...rest } = DEFAULTS;
+  if (!confirm('Put every setting back to its default? Your lists of sites are kept.')) return;
+  const { skipHosts, buttonHideHosts, ...rest } = DEFAULTS;
   await chrome.storage.sync.set(rest);
   dirty = false;
   await load();

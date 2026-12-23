@@ -58,7 +58,9 @@
 //      its manifest, so that it comes whole; a stream ticked in the popup is a video, not a playlist;
 //      a video's page pasted into the popup or right-clicked is the video, not a web page;
 //      where a page gives nothing away, the button and the popup offer the video by its page, in a
-//      feed by its post, and never by an address a page made up.
+//      feed by its post, and never by an address a page made up;
+//      the button can be closed for a video and for a site, is an icon on a small video or by choice,
+//      goes in full screen, and can be off.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -334,6 +336,7 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
   const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
     '/closed': CLOSED, '/feed': FEED, '/clip/7': CLOSED, '/framed': `<!doctype html><title>framed</title><iframe src="${OTHER}/clip/7" width="700" height="420"></iframe>`,
+    '/small': CLOSED.replace('480px;height:270px', '320px;height:180px'),
     '/film/hls': FILM('/hls/split.m3u8'), '/film/dash': FILM('/dash/film.mpd') }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -1390,6 +1393,7 @@ async function videoChecks() {
   await streamChecks();
   await pastedChecks();
   await pageVideoChecks();
+  await buttonChecks();
 }
 
 /** The sound of a stream, and its picture, are asked for together. */
@@ -1514,6 +1518,102 @@ async function pageVideoChecks() {
   });
   check('popup: a video framed by another site is offered by its own page', !!framed && framed.some((r) => r[0] && r[1] === 'Closed' && /^localhost/.test(r[2])), JSON.stringify(framed));
   await inWorker(`(globalThis.REIDM_VIDEO_PAGES = globalThis.realList), true`);
+}
+
+/** The button itself: how it looks, and how to be rid of it. */
+async function buttonChecks() {
+  const set = (o) => inWorker(`chrome.storage.sync.set(${JSON.stringify(o)}).then(() => new Promise(r => setTimeout(r, 400))).then(() => true)`);
+  /** What of it can be seen: its box, its caption's, the cross's, the line after closing, the list. */
+  const seen = () => inContentScript(`(() => {
+    const h = [...document.documentElement.children].find((e) => e.__wrap);
+    if (!h) return {};
+    const box = (e) => { const r = e && e.getBoundingClientRect(); return r && r.width ? { x: r.x + r.width / 2, y: r.y + r.height / 2, w: Math.round(r.width) } : null; };
+    const w = h.__wrap;
+    return { btn: box(w.querySelector('.btn')), words: box(w.querySelector('.btn b')), x: box(w.querySelector('.x')), never: box(w.querySelector('.parting span')), panel: box(w.querySelector('.panel')),
+      rows: w.querySelectorAll('.row').length, label: w.querySelector('.btn').getAttribute('aria-label') };
+  })()`);
+  const shows = (what, ok) => waitFor(what, async () => { const s = await seen(); return s && ok(s) ? s : null; }, 6000);
+  const pointer = async (p, press) => {
+    const { x, y } = p || { x: 5, y: 5 };
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, page);
+    for (const type of press ? ['mousePressed', 'mouseReleased'] : []) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, page);
+    await sleep(200);
+  };
+  const key = async (k) => {
+    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, ArrowDown: 40, Enter: 13 }[k] }, page);
+    await sleep(200);
+  };
+  const open = async (where) => {
+    await openPage(`${onRoot()}${where}`);
+    await evalPage('play(0)');
+  };
+
+  await open('/closed');
+  let s = await shows('the button', (v) => v.btn);
+  check('the button: its words at rest, its cross only under the pointer', !!s && !!s.words && !s.x && s.label === 'Download with reIDM', JSON.stringify(s));
+  if (!s) return;
+  await pointer(s.btn, true);
+  s = await seen();
+  check('a click opens its list, with the page’s own video', !!s.panel && s.rows === 2, JSON.stringify(s));
+  await key('ArrowDown');
+  const at = await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); return h.__wrap.getRootNode().activeElement?.textContent || ''; })()`);
+  await key('Escape');
+  check('the list works by the keyboard: the arrows move, Escape folds it', /^Best/.test(at) && !(await seen()).panel, at);
+  await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); h.__wrap.querySelector('.x').click(); return true; })()`);
+  check('a script can’t press the cross', !!(await seen()).btn);
+  await pointer((await seen()).x, true);
+  s = await seen();
+  check('the cross: the button goes, and "Not on this site" is offered', !s.btn && !!s.never, JSON.stringify(s));
+  await sleep(6500);
+  check('for a moment only', !(await seen()).never);
+  await evalPage('play(0)');
+  await sleep(300);
+  check('it stays away while the same video plays on', !(await seen()).btn);
+  await evalPage(`history.pushState({}, '', '/closed?next'); new Promise((r) => setTimeout(() => r(play(0)), 300))`);
+  check('and is back for the next one', !!(await shows('the button again', (v) => v.btn)));
+
+  // Full screen: with the whole document in it, as some players do, the button would be on top.
+  await cdp.send('Runtime.evaluate', { expression: 'document.documentElement.requestFullscreen().then(() => 1)', userGesture: true, awaitPromise: true }, page);
+  await sleep(800);
+  const full = [await evalPage('!!document.fullscreenElement'), !!(await seen()).btn];
+  await evalPage('document.exitFullscreen().then(() => 1)');
+  check('full screen: no button, and it is back after', full[0] && !full[1] && !!(await shows('the button after', (v) => v.btn)), JSON.stringify(full));
+
+  // Never on this site.
+  await pointer((await seen()).btn);
+  await pointer((await seen()).x, true);
+  await pointer((await seen()).never, true);
+  await waitFor('the setting', () => inWorker(`chrome.storage.sync.get('buttonHideHosts').then((o) => (o.buttonHideHosts || []).includes('127.0.0.1'))`), 4000);
+  await open('/closed');
+  await sleep(1500);
+  check('"Not on this site": it is gone there for good', !(await seen()).btn);
+  await openPage(`${OTHER}/closed`);
+  await evalPage('play(0)');
+  check('and still there on another', !!(await shows('the button elsewhere', (v) => v.btn)));
+  await open('/closed');
+  const pop = await popupOver('/closed');
+  const way = await pop.run(`({ line: !document.getElementById('noButton').hidden, rows: document.querySelectorAll('#mediaList .row').length })`);
+  await pop.run(`document.getElementById('showButton').click(), new Promise((r) => setTimeout(r, 500))`);
+  await pop.close();
+  check('the popup brings it back', way.line && !!(await shows('the button back', (v) => v.btn)), JSON.stringify(way));
+
+  // Its size, and none.
+  await pointer(null);
+  await set({ videoButton: 'icon' });
+  s = await shows('the icon', (v) => v.btn && !v.words);
+  check('only an icon, by choice', !!s && s.btn.w < 32 && s.label === 'Download with reIDM', JSON.stringify(s));
+  if (s) await pointer(s.btn);
+  check('its words come under the pointer', !!(await seen()).words);
+  await set({ videoButton: 'full' });
+  await open('/small');
+  check('only an icon on a small video', !!(await shows('the icon', (v) => v.btn && !v.words)));
+  await set({ videoButton: 'off' });
+  check('off: no button', !!(await shows('none', (v) => !v.btn)));
+  await openPage(`${onRoot()}/film/hls`);
+  await sleep(1500);
+  const list = await inWorker(`chrome.tabs.query({}).then((t) => t.find((x) => x.url.endsWith('/film/hls')).id).then((id) => chrome.storage.session.get('reidm-media:' + id)).then((o) => (Object.values(o)[0] || []).length)`);
+  check('off: the popup’s list is still filled', list > 0 && !(await seen()).btn, `${list} listed`);
+  await set({ videoButton: 'full' });
 }
 
 /** Check 16, with the dialog off unless a check says otherwise. */

@@ -34,6 +34,11 @@ globalThis.REIDM_DEFAULTS = Object.freeze({
   askBeforeDownload: true,
   // Watch for video and audio: the network listeners, the page hook and the video button.
   sniffMedia: true,
+  // The button over a video: 'full', 'icon' (its words only under the pointer), or 'off'. The popup and
+  // the menu still offer what was found.
+  videoButton: 'full',
+  // Sites without it (and their subdomains): its *Not on this site*.
+  buttonHideHosts: [],
   ignore: ['blob:', 'data:', 'chrome:', 'chrome-extension://', 'about:', 'file://', 'filesystem:'],
 });
 

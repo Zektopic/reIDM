@@ -138,6 +138,18 @@ $('sitePause').addEventListener('change', async (e) => {
   say(e.target.checked ? `Paused on ${host} until the browser closes.` : `reIDM takes downloads from ${host} again.`);
 });
 
+/** The button over a video was closed with *Not on this site*: the way back. */
+async function loadButton() {
+  const host = tab ? hostOf(tab.url) : '';
+  const s = await chrome.storage.sync.get({ buttonHideHosts: [] });
+  $('noButton').hidden = !host || !s.buttonHideHosts.some((e) => entryCovers(e, host));
+}
+$('showButton').addEventListener('click', async () => {
+  const s = await chrome.storage.sync.get({ buttonHideHosts: [] });
+  await chrome.storage.sync.set({ buttonHideHosts: s.buttonHideHosts.filter((e) => !entryCovers(e, hostOf(tab.url))) });
+  loadButton();
+});
+
 // ── recent hand-offs ─────────────────────────────────────────────────────
 
 async function renderRecent() {
@@ -251,6 +263,7 @@ const isYouTubeVideo = (u) => /^https?:\/\/(www\.|m\.|music\.)?youtube\.com\/(wa
 (async () => {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   loadToggles();
+  loadButton();
   renderRecent();
   const up = await refreshStatus();
   if (!up) say('reIDM is not running: downloads go to the browser meanwhile. Press Start reIDM to start it.');

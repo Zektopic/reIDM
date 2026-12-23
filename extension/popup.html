@@ -46,6 +46,7 @@
   .msg { margin-top: 8px; font-size: 12px; color: var(--mut); min-height: 16px; }
   .msg.err { color: var(--err); } .msg.ok { color: var(--ok); }
   #mediaList { max-height: 190px; overflow: auto; }
+  [hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -71,6 +72,7 @@
   <section>
     <h2>Media on this page <span class="sp"></span><button class="link" id="clear" title="Forget what was found on this page">Clear</button></h2>
     <div id="mediaList"></div>
+    <div id="noButton" class="empty" hidden>No button over videos here. <button class="link" id="showButton">Show it again</button></div>
     <div class="actions">
       <button class="primary" id="downloadSelected">Download selected</button>
       <button id="grab" title="Every link, image, video and file on the page, with filters">Grab resources…</button>

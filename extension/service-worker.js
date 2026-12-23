@@ -1906,7 +1906,7 @@ async function queueMedia(items, tabId, incognito = false) {
 
 /** What a content script — and so, in the worst case, a compromised page — may ask for.
  *  Everything else is for the extension's own pages: the popup, the grabber, the options. */
-const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated']);
+const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated', 'hide-button']);
 
 /** Answer with the handler's result, or with its error: the sender always hears back. */
 const answer = (reply, p) => {
@@ -1961,6 +1961,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       reply({ ok: true });
       return false;
+    case 'hide-button': {
+      // *Not on this site*: the site of the page, though the button may be in a frame of another.
+      const host = sender.tab && hostOf(sender.tab.url);
+      if (!host) return false;
+      return answer(reply, settingsReady.then(async () => {
+        await chrome.storage.sync.set({ buttonHideHosts: [...new Set([...(settings.buttonHideHosts || []), host])] });
+        return { ok: true };
+      }));
+    }
     case 'capture-link':
       return answer(reply, captureLink(msg, sender));
     case 'bypass':
