@@ -209,3 +209,41 @@ async fn getting_further_starts_the_count_again() {
     }
     assert_eq!(ended(&m, id).await.status, Status::Done);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_refused_at_the_same_moment_do_not_all_leave() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    // Each of these downloads has two connections. Both ask, and are told "busy" at the same moment,
+    // once; each may think that the other goes on.
+    let data = vec![4; 2 << 20];
+    type Pairs = Mutex<HashMap<String, (usize, Arc<std::sync::Barrier>)>>;
+    let pairs: Pairs = Mutex::default();
+    let srv = http(move |a, _, s| {
+        if a.range() == Some((0, Some(0))) {
+            return ranged(a, s, &data);
+        }
+        let (n, both) = {
+            let mut p = pairs.lock().unwrap();
+            let e = p.entry(a.path.clone()).or_insert_with(|| (0, Arc::new(std::sync::Barrier::new(2))));
+            e.0 += 1;
+            (e.0, e.1.clone())
+        };
+        if n <= 2 {
+            both.wait();
+            return reply(s, "503 Service Unavailable", "", b"");
+        }
+        ranged(a, s, &data)
+    });
+    let (m, _d) = manager("together");
+    m.update_settings(SettingsPatch { connections: Some(2), max_concurrent: Some(40), ..Default::default() }).unwrap();
+    let ids: Vec<u64> = (0..40).map(|i| m.add(Request { url: srv.url(&format!("/{i}.bin")), ..Default::default() }).unwrap()).collect();
+    let mut failed = Vec::new();
+    for id in ids {
+        if let Status::Failed(e) = ended(&m, id).await.status {
+            failed.push(e);
+        }
+    }
+    assert!(failed.is_empty(), "{} of 40 gave up at once: {}", failed.len(), failed[0]);
+    assert!(m.host_limits().is_empty(), "both were refused, so it wasn't their number: {:?}", m.host_limits());
+}

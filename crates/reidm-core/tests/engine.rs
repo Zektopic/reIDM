@@ -1350,6 +1350,7 @@ async fn a_pasted_link_is_asked_for_with_a_name() {
     // As the browser that uses reIDM's extension, once it is known; also after a restart.
     m.browser_agent("Mozilla/5.0 (X11) Chrome/150").unwrap();
     m.browser_agent("curl/8").unwrap();
+    m.browser_agent("Mozilla/5.0 (a second browser)").unwrap();
     assert_eq!(asked(&m, None), "Mozilla/5.0 (X11) Chrome/150");
     let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
     assert_eq!(asked(&m, None), "Mozilla/5.0 (X11) Chrome/150");
