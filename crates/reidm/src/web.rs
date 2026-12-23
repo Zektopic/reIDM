@@ -2007,6 +2007,8 @@ struct SettingsBody {
     #[serde(default)]
     keep_statistics: Option<bool>,
     #[serde(default)]
+    forget_finished_after_days: Option<u32>,
+    #[serde(default)]
     performance: Option<Performance>,
     #[serde(default)]
     write_buffer_kib: Option<usize>,
@@ -2057,6 +2059,8 @@ struct SettingsBody {
     video_subtitles: Option<String>,
     #[serde(default)]
     video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    video_embed_subtitles: Option<bool>,
     #[serde(default)]
     video_sponsorblock: Option<bool>,
     #[serde(default)]
@@ -2302,6 +2306,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
+    out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2323,6 +2328,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["archive_passwords"] = s.archive_passwords.len().into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
+    out["forget_finished_after_days"] = s.forget_finished_after_days.into();
     out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
@@ -2400,6 +2406,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         keep_server_date: b.keep_server_date,
         mark_downloads: b.mark_downloads,
         keep_statistics: b.keep_statistics,
+        forget_finished_after_days: b.forget_finished_after_days,
         performance: b.performance,
         write_buffer_kib: b.write_buffer_kib,
         retries: b.retries,
@@ -2423,6 +2430,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         click_n_load: b.click_n_load,
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
+        video_embed_subtitles: b.video_embed_subtitles,
         video_sponsorblock: b.video_sponsorblock,
         video_default: b.video_default,
         video_metadata: b.video_metadata,
@@ -2658,6 +2666,30 @@ async fn pick_lookup(State(app): State<App>, h: HeaderMap, Path(token): Path<Str
 // ── what reIDM learnt about servers ─────────────────────────────────────
 
 /// How many connections each server allows, as learnt from its refusals.
+/// The programs videos and galleries are fetched with: whose copy, which version, and how the last
+/// look for a newer one went.
+async fn tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // Before the list: an update that ends in between is then asked about once more.
+    let updating = app.mgr.video_tools_updating();
+    Json(serde_json::json!({ "updating": updating, "tools": app.mgr.video_tools().await })).into_response()
+}
+
+/// Get the newest of them. Answers at once: `GET /api/tools` says when it is done, and how it went.
+async fn update_tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    // Marked as at work before the answer, so that whoever asks next sees it.
+    if let Some(work) = mgr.update_video_tools() {
+        tokio::spawn(work);
+    }
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "updating": true }))).into_response()
+}
+
 async fn host_limits(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
@@ -2872,6 +2904,8 @@ pub fn router(app: App) -> Router {
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))
         .route("/api/window/show", post(show_window))
+        .route("/api/tools", get(tools))
+        .route("/api/tools/update", post(update_tools))
         .route("/api/hosts", get(host_limits).delete(forget_hosts))
         .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))

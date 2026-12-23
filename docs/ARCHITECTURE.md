@@ -110,7 +110,8 @@ sends the selection to `/ext/add-batch`.
 missing, so the extension sends `/ext/add` the *page* and a yt-dlp format selector (`media`)
 instead of a file address. The engine runs such a download through yt-dlp instead of its own
 connections (`media.rs`): it fetches yt-dlp (and Deno, and on Windows ffmpeg) into `tools/`,
-checked against each release's published SHA-256, and runs it with a progress template it can
+checked against each release's published SHA-256 and tried before it takes an older copy's place (`tools.rs` lists them
+and updates them on request), and runs it with a progress template it can
 parse, a cookies file made from the browser's cookies, and the page after `--`. yt-dlp reports
 the file name before downloading and the final path after merging; progress goes into the same
 fields as any download's. Stopping kills yt-dlp's whole process tree (its process group on Unix,
@@ -412,8 +413,13 @@ What this does and doesn't protect against:
 - **Downloads go where you said.** Server-supplied file names are sanitised — path separators,
   `..`, reserved Windows names and control characters are removed — so a server can't place a
   file outside the download folder.
-- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs
-  anything by itself.
+- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs one by itself.
+  When asked (`update.rs`), the window fetches the installer over HTTPS from `Zektopic/reIDM`'s releases only, into
+  `update/` in the data folder (readable by the user alone), and checks it against the SHA-256 that GitHub's API gives
+  for the file. A second press checks it once more and opens it: Setup on Windows, the disk image on macOS, the system's own
+  package installer for the `.deb`; reIDM never asks for administrator rights itself. This guards against a file damaged or
+  swapped on its way, or changed on the disk. It doesn't guard against somebody who can publish releases of the
+  repository, since the digest comes from the same place as the file: that needs signed installers, which reIDM hasn't.
 
 ## Source map
 

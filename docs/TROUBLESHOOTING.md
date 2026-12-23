@@ -62,6 +62,8 @@ reIDM through its native-messaging helper, `com.zektopic.reidm`.
   | Windows | registry `HKCU\Software\<Google\Chrome \| Microsoft\Edge \| BraveSoftware\Brave-Browser \| Vivaldi>\NativeMessagingHosts\com.zektopic.reidm` → a `.json` file (Opera reads Chrome's key) |
   | macOS | `~/Library/Application Support/<Google/Chrome \| Microsoft Edge \| BraveSoftware/Brave-Browser \| Chromium \| Vivaldi \| com.operasoftware.Opera>/NativeMessagingHosts/com.zektopic.reidm.json` |
   | Linux | `~/.config/<google-chrome \| chromium \| microsoft-edge \| BraveSoftware/Brave-Browser \| vivaldi \| opera>/NativeMessagingHosts/com.zektopic.reidm.json` (the `.deb` also installs it system-wide under `/etc/opt/chrome`, `/etc/chromium` and `/etc/opt/edge`) |
+  | Beta and developer versions | the same, in their own folders beside these (`google-chrome-beta`, `microsoft-edge-dev`, `Google/Chrome Beta` …) |
+  | Firefox, LibreWolf, Waterfox | Linux: `~/<.mozilla \| .librewolf \| .waterfox>/native-messaging-hosts/`; macOS: `~/Library/Application Support/<Mozilla \| LibreWolf \| Waterfox>/NativeMessagingHosts/`; Windows: registry `HKCU\Software\Mozilla\NativeMessagingHosts` |
 
   The `.json` file's `path` must point at an existing `reidm-host`, and its `allowed_origins`
   must list `chrome-extension://pgeonmdaagbiccimgojpafdjcipcfnlc/`.
@@ -154,8 +156,8 @@ Properties:
 | *Video unavailable*, *Private video* | the video can't be watched from your account or country, so it can't be downloaded either |
 
 When YouTube changes something, yt-dlp usually follows within days. reIDM checks for a newer
-yt-dlp once a day (an hour after a check that failed); to force it, delete the `tools` folder in
-the [data folder](USER_GUIDE.md#where-reidm-keeps-things).
+yt-dlp once a day (an hour after a check that failed). To have it look now: Options › Downloads › *Videos* › **Update now**,
+or `reidm tools --update`. Both show the versions, and why a fetch failed.
 
 A long video download can outlive the addresses YouTube gave for it (they expire after about six
 hours), or lose its connection partway. reIDM then runs yt-dlp again by itself: it reads the

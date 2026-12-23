@@ -576,6 +576,8 @@ pub struct Settings {
     #[serde(default)]
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
+    pub video_embed_subtitles: Option<bool>,
+    #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     #[serde(default)]
     pub video_cookie_file: Option<String>,
@@ -609,6 +611,8 @@ pub struct Settings {
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
+    #[serde(default)]
+    pub forget_finished_after_days: Option<u32>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,

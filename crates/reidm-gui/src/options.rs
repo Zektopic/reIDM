@@ -294,12 +294,14 @@ pub struct OptionsForm {
     pub click_n_load: Option<bool>,
     pub video_subtitles: Option<String>,
     pub video_auto_subtitles: Option<bool>,
+    pub video_embed_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
     pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
     pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     pub keep_statistics: Option<bool>,
+    pub forget_finished_after_days: Option<u32>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
     pub pause_when_metered: Option<bool>,
@@ -407,12 +409,14 @@ impl OptionsForm {
             click_n_load: s.click_n_load,
             video_subtitles: s.video_subtitles.clone(),
             video_auto_subtitles: s.video_auto_subtitles,
+            video_embed_subtitles: s.video_embed_subtitles,
             video_sponsorblock: s.video_sponsorblock,
             video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
             keep_server_date: s.keep_server_date,
             mark_downloads: s.mark_downloads,
             keep_statistics: s.keep_statistics,
+            forget_finished_after_days: s.forget_finished_after_days,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
             pause_when_metered: s.pause_when_metered,
@@ -561,6 +565,7 @@ impl OptionsForm {
         put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
         put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
+        put("video_embed_subtitles", self.video_embed_subtitles.is_some() && self.video_embed_subtitles != base.video_embed_subtitles, self.video_embed_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
         put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
@@ -568,6 +573,7 @@ impl OptionsForm {
         put("keep_server_date", self.keep_server_date.is_some() && self.keep_server_date != base.keep_server_date, self.keep_server_date.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("keep_statistics", self.keep_statistics.is_some() && self.keep_statistics != base.keep_statistics, self.keep_statistics.into());
+        put("forget_finished_after_days", self.forget_finished_after_days.is_some() && self.forget_finished_after_days != base.forget_finished_after_days, self.forget_finished_after_days.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
@@ -766,6 +772,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Num { min: 0, max: 1_048_576, default: 200 },
         get: |f| f.min_free_mib.map(AdvValue::Num),
         set: |f, v| f.min_free_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "forget_finished_after_days",
+        label: "Take finished downloads off the list after",
+        unit: "days (0 = never)",
+        hint: "Only the entries in the list: the files stay. Torrents still sharing, and downloads that failed, stay in the list too. An address added again after that is downloaded again, since reIDM no longer knows it.",
+        kind: Kind::Num { min: 0, max: 3650, default: 0 },
+        get: |f| f.forget_finished_after_days.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.forget_finished_after_days = Some(num(v) as u32),
         applies: always,
     },
     Advanced {
@@ -979,6 +995,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
     },
     Advanced {
+        key: "video_embed_subtitles",
+        label: "… inside the video, not beside it",
+        unit: "",
+        hint: "One file, with a named track for each language. MKV takes every kind of subtitles, MP4 text only. Subtitles that don't go in, and those of sound alone, are saved beside it. Needs ffmpeg.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_embed_subtitles.map(AdvValue::Flag),
+        set: |f, v| f.video_embed_subtitles = Some(flag(v)),
+        applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
         key: "video_cookie_file",
         label: "Cookies file for video sites",
         unit: "",
@@ -1148,10 +1174,10 @@ pub(crate) mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "user_agent": "", "continue_at_start": true, "retry_failed": true, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
-            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_embed_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
-            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
+            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true, "forget_finished_after_days": 0,
             "extract_then_trash": false, "archive_passwords": 2,
             "allowed_certificates": [{ "host": "nas.lan", "sha256": "ab", "added": 1 }],
             "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],

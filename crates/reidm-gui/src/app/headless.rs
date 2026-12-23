@@ -671,3 +671,64 @@ fn a_refused_certificate_is_shown_before_it_can_be_allowed() {
     w.settle();
     assert!(w.shows("Allow this certificate for nas.lan") && w.shows(&["ab"; 16].join(":")));
 }
+
+#[test]
+fn a_new_version_is_fetched_and_opened_only_when_asked_and_only_when_it_can_be_checked() {
+    use reidm_core::update::Way;
+    let mut w = Window::new(four());
+    // One file for whichever system this runs on.
+    let name = if cfg!(windows) { "reIDM-setup-99.0.0.exe" } else if cfg!(target_os = "macos") { "reIDM-99.0.0-universal.dmg" } else { "reidm_99.0.0_amd64.deb" };
+    let found = |digest: Option<String>| -> reidm_core::update::Release {
+        serde_json::from_value(serde_json::json!({ "tag_name": "v99.0.0", "html_url": "https://example.invalid/r", "assets": [
+            { "name": name, "browser_download_url": format!("https://example.invalid/{name}"), "size": 1000, "digest": digest } ] })).unwrap()
+    };
+    let offer = |way, digest: Option<String>, installer| UpdateOffer { version: "99.0.0".into(), release: Some(found(digest)), way, installer, dismissed: false, checking: false, error: None };
+    let sum = || Some(format!("sha256:{}", "0".repeat(64)));
+
+    w.app.update = Some(offer(Way::Installer, None, Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("reIDM 99.0.0 is available") && w.shows("can't check this release's installer") && !w.shows("Download ("));
+    w.app.update = Some(offer(Way::ByHand("Do it so."), sum(), Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("Do it so.") && !w.shows("Download (") && w.shows("Release notes"));
+
+    // The button fetches: from an address that isn't this project's, which is refused, and said.
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::NotAsked));
+    w.settle();
+    w.click(w.at("Download (1.0 KB)"));
+    w.wait_for("not where this project's releases are");
+
+    // Fetched, and changed since: not opened.
+    let path = std::env::temp_dir().join(format!("reidm-installer-{}", std::process::id()));
+    std::fs::write(&path, "something else").unwrap();
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::Ready(path.clone())));
+    w.settle();
+    assert!(w.shows("Downloaded and checked."));
+    w.app.open_installer();
+    w.settle();
+    assert!(w.shows("has changed since"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn options_shows_the_video_tools_and_updates_them() {
+    let mut w = Window::new(four());
+    w.app.open_options();
+    let tool = |name: &str, own: bool| serde_json::json!({ "name": name, "purpose": "", "own": own, "path": "/x", "version": "2026.12.12", "checked": 1_790_000_000, "error": own.then_some("GitHub did not answer") });
+    w.settle();
+    w.app.options.videos = serde_json::from_value(serde_json::json!({ "video_default": { "height": 0, "codec": "Any", "container": "" }, "video_metadata": true })).ok();
+    w.app.options.tools.answer = serde_json::from_value(serde_json::json!({ "updating": false, "tools": [tool("yt-dlp", true), tool("ffmpeg", false)] })).ok();
+    w.app.options.tab = options_dialog::OptTab::Downloads;
+    w.settle();
+    // Further down than the dialog is tall.
+    w.frame(vec![Event::PointerMoved(w.at("Speed"))]);
+    w.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -400.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
+    for _ in 0..10 {
+        w.settle();
+    }
+    assert!(w.shows("yt-dlp 2026.12.12 · looked for a newer one") && w.shows("ffmpeg 2026.12.12 · this computer's own"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(w.shows("yt-dlp: GitHub did not answer"));
+    assert!(!w.shows("Getting the newest versions"));
+    w.click(w.at("Update now"));
+    assert!(w.shows("Getting the newest versions"));
+}

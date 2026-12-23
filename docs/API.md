@@ -291,6 +291,7 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
 | `POST /api/certificate` | the certificate that a server is refused for: `{ "url": "https://nas.lan/x" }` or `{ "id": 12 }` → `{ "host", "sha256", "why", "changed" }`; `changed` when another is allowed for it. `400` when nothing is wrong with it. Allowing it is the setting `allowed_certificates` (from 0.32) |
 | `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). `done` has `"trashed": true` when the archive went to the Trash afterwards |
+| `POST /api/downloads/{id}/stop-moving` | give up a move to another folder (see `relocate` below); the file stays where it was (from 0.32) |
 | `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
 | `DELETE /api/downloads/{id}?purge=true&for_good=true` | remove it and delete its file outright |
@@ -567,11 +568,13 @@ a new speed limit included, to transfers already running.
 | `archive_passwords` | how many passwords for archives are saved, never which (from 0.32). To change them send `archive_passwords_add`, a list of passwords to add to them, or `archive_passwords_forget: true`, which drops those there are first |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `forget_finished_after_days` | take finished downloads off the list this many days after they finished, `0` (the default) never; at most 3650. The files stay. A torrent still sharing stays, and a download that failed, or whose extraction did (from 0.32) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
 | `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |
 | `video_metadata` | put the title, artist and chapters into videos and music, and the cover into music (on); needs ffmpeg, and is left out without it (from 0.31) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
+| `video_embed_subtitles` | put those subtitles into the video instead of beside it (off); needs ffmpeg, and sound alone keeps them beside it (from 0.32) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
@@ -588,7 +591,7 @@ Windows, its proxy script included, or of macOS), `none` (directly, whatever the
 names (`*.lan` or `.lan`: the domain and everything under it), addresses and networks reached
 directly; `only` (from 0.32) the only sites to use it for, each with its subdomains, or `[]` for all;
 `remote_dns` lets a SOCKS5 proxy look names up; `torrents` sends torrents' peer
-connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp for every video, `only` or not
+connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp too, with `bypass` and `only` asked of the page's site
 (in a private options file, so the password is never on a command line). Leave `password` out to
 keep the one there is; `""` removes it. A proxy that can't work is refused with the reason, and
 nothing changes. Page scans (`/api/grab`) use it too.
@@ -747,9 +750,27 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 | `container` | `mkv`, `mp4` or `webm`: the video joined into that container, and remuxed into it when it comes in one piece (with ffmpeg) |
 | `subtitles` | languages for this video (`"en, de"`), instead of the `video_subtitles` setting |
 | `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
+| `audio_lang` | the language of the sound, for a video dubbed in several: `de`, `pt-BR`. `de` also takes `de-DE`. Tried before every choice in `format`, all of which stay as they are for a video without it (from 0.32) |
 | `name` | the file's name: text with `{title}`, `{channel}`, `{date}` and `{id}`. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
+
+#### `GET /api/tools`, `POST /api/tools/update`
+
+The programs videos and galleries are fetched with (from 0.32):
+
+```json
+{ "updating": false, "tools": [
+  { "name": "yt-dlp", "purpose": "finds the videos", "own": true, "path": "/home/me/.local/share/reIDM/tools/yt-dlp",
+    "version": "2026.12.12", "checked": 1798000000, "error": null } ] }
+```
+
+`own` is `true` for reIDM's own copy, `false` for one installed on the computer; `path` and `version` are `null` where there is
+none. `checked` is when reIDM last looked for a newer one, `error` why that failed. The first answer can take some
+seconds, as each program is asked for its version.
+
+`POST /api/tools/update` (`{}`) gets the newest of reIDM's own copies, and yt-dlp if there is none. It answers `202` at once;
+`updating` in the list says when it is done.
 
 ## Torrents
 

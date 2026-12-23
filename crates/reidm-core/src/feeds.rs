@@ -645,7 +645,9 @@ mod tests {
             std::fs::write(tools.join(name), body).unwrap();
             std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::write(tools.join("yt-dlp.version"), "test").unwrap();
+        for stamp in ["yt-dlp.version", "deno.version"] {
+            std::fs::write(tools.join(stamp), "test").unwrap();
+        }
         let m = Manager::open(&dir, dir.join("dl"), 2).unwrap();
         assert_eq!(m.feed_source("https://www.youtube.com/@some.body/videos").await.unwrap().as_deref(), Some("https://www.youtube.com/feeds/videos.xml?channel_id=UCabc"));
         assert_eq!(m.feed_source("https://www.youtube.com/channel/UCxyz").await.unwrap().as_deref(), Some("https://www.youtube.com/feeds/videos.xml?channel_id=UCxyz"));

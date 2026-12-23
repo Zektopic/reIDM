@@ -69,3 +69,45 @@ assets = [
   ["../../CHANGELOG.md", "usr/share/doc/reidm/CHANGELOG.md", "644"],
   ["../../README.md", "usr/share/doc/reidm/README.md", "644"],
 ]
+
+# The RPM for Fedora, openSUSE and their relatives: `cargo generate-rpm -p crates/reidm`. The same files as in
+# the .deb above.
+[package.metadata.generate-rpm]
+name = "reidm"
+license = "MIT"
+summary = "Download manager: segmented, resumable, with a browser extension of its own"
+assets = [
+  { source = "target/release/reidm", dest = "/usr/bin/reidm", mode = "755" },
+  { source = "target/release/reidm-host", dest = "/usr/bin/reidm-host", mode = "755" },
+  { source = "target/release/reidm-gui", dest = "/usr/bin/reidm-gui", mode = "755" },
+  { source = "../../packaging/linux/reidm.desktop", dest = "/usr/share/applications/reidm.desktop", mode = "644" },
+  { source = "../../packaging/linux/in.zektopic.reidm.metainfo.xml", dest = "/usr/share/metainfo/in.zektopic.reidm.metainfo.xml", mode = "644" },
+  { source = "../../packaging/icon/reidm-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/reidm.png", mode = "644" },
+  { source = "../../packaging/icon/reidm-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/reidm.png", mode = "644" },
+  { source = "../../packaging/linux/reidm.service", dest = "/usr/lib/systemd/user/reidm.service", mode = "644" },
+  { source = "../../extension/*.js", dest = "/usr/share/reidm/extension/", mode = "644" },
+  { source = "../../extension/*.html", dest = "/usr/share/reidm/extension/", mode = "644" },
+  { source = "../../extension/*.json", dest = "/usr/share/reidm/extension/", mode = "644" },
+  { source = "../../extension/*.md", dest = "/usr/share/reidm/extension/", mode = "644" },
+  { source = "../../extension/icons/*.png", dest = "/usr/share/reidm/extension/icons/", mode = "644" },
+  { source = "../../packaging/linux/com.zektopic.reidm.json", dest = "/etc/opt/chrome/native-messaging-hosts/com.zektopic.reidm.json", mode = "644", config = "noreplace" },
+  { source = "../../packaging/linux/com.zektopic.reidm.json", dest = "/etc/chromium/native-messaging-hosts/com.zektopic.reidm.json", mode = "644", config = "noreplace" },
+  { source = "../../packaging/linux/com.zektopic.reidm.json", dest = "/etc/opt/edge/native-messaging-hosts/com.zektopic.reidm.json", mode = "644", config = "noreplace" },
+  { source = "../../docs/*.md", dest = "/usr/share/doc/reidm/", mode = "644", doc = true },
+  { source = "../../CHANGELOG.md", dest = "/usr/share/doc/reidm/CHANGELOG.md", mode = "644", doc = true },
+  { source = "../../README.md", dest = "/usr/share/doc/reidm/README.md", mode = "644", doc = true },
+  { source = "../../LICENSE", dest = "/usr/share/licenses/reidm/LICENSE", mode = "644" },
+]
+
+# The window's libraries, loaded while it runs rather than linked, by the names in the libraries themselves:
+# the packages holding them are called differently in each distribution.
+[package.metadata.generate-rpm.requires]
+"libxkbcommon.so.0()(64bit)" = "*"
+"libGL.so.1()(64bit)" = "*"
+"libxcb.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libfontconfig.so.1()(64bit)" = "*"
+
+# Joins the separate video and audio of YouTube's higher qualities.
+[package.metadata.generate-rpm.recommends]
+"/usr/bin/ffmpeg" = "*"

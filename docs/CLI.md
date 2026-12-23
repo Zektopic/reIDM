@@ -35,10 +35,15 @@ reidm <command> [options]
 | [`ui`](#ui) | starts it | open the web view |
 | [`model`](#model) | yes | download an AI model from Hugging Face |
 | [`extract`](#extract) | yes | extract a finished archive |
+| [`move`](#move) | yes | move downloads to another folder, finished files too |
+| [`certificate`](#certificate) | yes | allow a self-signed or expired certificate for one server |
+| [`archive-passwords`](#archive-passwords) | yes | the passwords tried on archives |
+| [`options`](#options) | yes | list, show or set any option |
 | [`hosts`](#hosts) | yes | the servers' connection limits reIDM has learnt |
 | [`remote`](#remote) | yes | remote control from a phone |
 | [`aria2`](#aria2), [`click-n-load`](#click-n-load) | yes | answer aria2 programs, and Click'n'Load |
 | [`mcp`](#mcp) | starts it | serve reIDM to an AI agent |
+| [`tools`](#tools) | yes | the programs videos are fetched with, their versions, and `--update` |
 | [`update-check`](#update-check) | no | look for a newer release |
 | [`install-host`, `uninstall-host`](#install-host-uninstall-host) | no | register the browser helper |
 
@@ -710,7 +715,8 @@ reidm uninstall-host
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
 Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user (on Windows, Opera uses
-Chrome's registration). reIDM's extension uses it to start the service.
+Chrome's registration). On Linux and macOS also with LibreWolf, Waterfox and the beta and developer versions of
+Chrome, Edge, Brave, Opera and Vivaldi, where they are installed. reIDM's extension uses it to start the service.
 
 It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
 Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
@@ -744,6 +750,17 @@ printed address here.
 The address ends in a code that lets one browser tab in, once, within two minutes. That tab stays
 in until it is closed or the service restarts; the bare address shows a page that asks you to run
 `reidm ui`. Without the code, every user of the computer could use your list.
+
+### `tools`
+
+```sh
+reidm tools
+reidm tools --update
+```
+
+The programs videos and galleries are fetched with (yt-dlp, Deno, ffmpeg, gallery-dl): the version of each, whether it
+is reIDM's own copy or this computer's, and why the last look for a newer one failed. `--update` gets the newest of
+reIDM's own copies now, and yt-dlp if there is none yet; the exit status is 1 if one of them failed.
 
 ### `update-check`
 

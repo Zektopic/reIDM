@@ -15,6 +15,7 @@ pub mod debrid;
 mod disk;
 pub mod extract;
 pub mod feeds;
+mod forget;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -41,6 +42,7 @@ pub mod signin;
 mod space;
 mod store;
 mod sysproxy;
+pub mod tools;
 pub mod torrent;
 mod trouble;
 pub mod update;
@@ -1990,6 +1992,9 @@ impl Manager {
             if m.audio.as_deref().is_some_and(|a| !media::AUDIO_FORMATS.contains(&a)) {
                 bail!("not an audio format reIDM converts to: {:?}", m.audio);
             }
+            if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
+                bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
+            }
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
         // The caller's name first (the browser's choice), then the server's, then the URL's.
@@ -2794,6 +2799,7 @@ impl Manager {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let now = chrono::Local::now().naive_local();
                 let s = me.settings();
+                me.forget_finished();
                 // *Download Later*'s schedule, then each named queue's.
                 let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
                 // Feeds whose time has come, each checked on its own.

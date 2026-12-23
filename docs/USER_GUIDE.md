@@ -207,6 +207,8 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
+- **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
+  keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
   padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
   A name another file has already gets the video's id and format added.
@@ -218,15 +220,26 @@ the playlist inside `Video` (or `Music`, for sound only).
 quality and it appears in the list, named after the video. reIDM fetches them with yt-dlp, which
 it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube)). They stop and
 resume like any download; *Refresh download address* doesn't apply to them, because yt-dlp finds
-the address afresh each time. Properties shows the format that was asked for.
+the address afresh each time. Properties shows the format that was asked for. A video **dubbed in several languages** has
+a **Sound** list above its qualities, the original first; what you pick goes with whichever quality you take.
 
-**For every video**, Options › Advanced has three more: *Save videos' subtitles in these
+**For every video**, Options › Advanced has four more: *Save videos' subtitles in these
 languages* (language codes such as `en, de, pt-BR`; the subtitle files go beside the video),
-*… and automatic subtitles where there are none* (YouTube's machine captions), and *Cut sponsor
+*… and automatic subtitles where there are none* (YouTube's machine captions),
+*… inside the video, not beside it* (one file with a track for each language, which players list by name; needs
+ffmpeg. MKV takes every kind, MP4 and WebM only text ones. What doesn't go in, and the subtitles of sound alone, stays
+beside it), and *Cut sponsor
 segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-promotion and
 "like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
+
+**The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
+yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
+reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, Deno and (on Windows) ffmpeg once a
+month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
+when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
+place only once it runs here. One installed on this computer is updated with the computer.
 
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
@@ -511,7 +524,8 @@ down: Downloads › *When done* (see [The window](#the-window)), or `reidm when-
 
 reIDM's window follows the system's language when it is one of these, or the one picked in
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
-日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
+日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and 繁體中文 (also for a system set to
+Hong Kong or Macau). The menus, toolbar, sidebar,
 columns, statuses, the right-click menu, the notification-area icon's menu, the status bar and the common buttons are translated;
 the longer explanations in dialogs are in English for now. Options › General has the same choice.
 Letters the window's own font lacks, in these languages and in file names of any other, are drawn
@@ -718,6 +732,24 @@ Docker — is in [Server and remote control](SERVER.md).
 separate reIDM app for phones — the phone is the remote control, and the downloads happen on the
 computer or server running reIDM.
 
+## New versions
+
+When reIDM's window opens it asks GitHub whether there is a newer release (Options › General turns that off; *Help › About
+reIDM › Check for updates* asks at any time), and a bar at the top says so. From there:
+
+1. **Download** fetches the installer for your system from reIDM's releases into reIDM's own folder and checks it against the
+   SHA-256 that GitHub gives for it. A file that doesn't match is deleted. Nothing is installed yet.
+2. The button then says what comes next. **Windows:** *Close reIDM and install* starts the installer, which closes reIDM,
+   replaces it and starts it again. **macOS:** *Open the disk image*; quit reIDM and drag the new one to Applications.
+   **Debian, Ubuntu:** *Open in the system's installer*, which asks for your password; reIDM itself never does.
+
+A portable copy, one from the plain Linux archive, the RPM or your distribution's packages is told how to update by hand
+instead. So is a release whose file has no SHA-256 at GitHub.
+
+**What the check is worth.** It catches a file that was damaged or swapped on its way to you. It can't tell a release that
+somebody published after breaking into the project's GitHub account, because the SHA-256 comes from the same place: only
+signed installers could, and reIDM's aren't signed.
+
 ## Portable reIDM
 
 A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps
@@ -848,7 +880,7 @@ or later.
 | Browser | whether the extension is connected, and *Set up…* |
 | A download in the browser starts reIDM again after I quit it | on. Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser |
 | Updates | *Check now*, and *Look for a new version when reIDM opens* (on). Off, reIDM asks GitHub nothing until you press *Check now* |
-| Language | the system's, or one of the [thirteen](#languages) |
+| Language | the system's, or one of the [fourteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
@@ -884,6 +916,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Take finished downloads off the list after | 0 (never) | days since they finished. Only the entries go, not the files; torrents still sharing and downloads that failed stay. An address added again afterwards is downloaded again |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
@@ -901,7 +934,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
 | Extract archives when they finish · … and move them to the Trash afterwards | off · off | see [Archives](#archives), as for the next row |
 | … and save this password for archives · … and forget the archive passwords saved so far | none | |
-| Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
+| Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
@@ -965,6 +998,7 @@ In the data folder:
 | `torrents/` | the torrent engine's records: what each torrent has, so a restart doesn't check every piece again, the peers it knows (`dht.json`), and the `.torrent` files added from disk (`files/`) |
 | `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
 | `parts/` | unfinished downloads (below) |
+| `update/` | a new version's installer, from *Download* in the bar at the top until it is installed |
 
 An unfinished download is written to the temporary folder set in Options › Advanced, as
 `<id>-<name>.reidm`, and moved to its folder when it completes; a video's pieces wait in

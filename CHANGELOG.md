@@ -1,5 +1,58 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **Move downloads to another folder**: right-click › *Move to folder…*, or `reidm move 12 13 --to FOLDER`.
+  Finished files move too, never over a file that is there; to another drive they are copied, compared and
+  only then deleted where they were. *Stop moving* leaves them. An unfinished download goes to the new folder
+  when it is done.
+* **Archives with a password**: save the passwords you use (Options › Advanced, or `reidm archive-passwords
+  add`) and archives open with the one that fits, encrypted ZIPs too; when none does, Properties asks. Needs
+  7-Zip.
+* **Extracted archives can go to the Trash** (*… and move them to the Trash afterwards*, off by default): only
+  once everything in them came out, all volumes of a split archive with it.
+* 7-Zip is also found where PeaZip, or Homebrew on a Mac, puts it.
+* **`reidm options`** lists, shows and sets any option from a terminal.
+* **Mirrors and Metalink**: give a file's other addresses too (*Add URL › More options*, `--mirror`, or a
+  `.meta4`/`.metalink` file dropped on the window), and the next server takes over when one gives up. With a
+  checksum it goes on where the other stopped; without one it starts again rather than join two files that
+  may differ. aria2's `addMetalink` and further addresses in `addUri` work too.
+* **A folder of their own for torrents** (Options › Torrents), and **extra trackers** for torrents whose own
+  find nobody. Private torrents are never announced to them.
+* **Two torrents added at the same moment could end up as one**: the second took the first one's place in the
+  torrent engine, and the first said *Looking for peers* for ever. They are handed over one at a time now.
+* **Stop sharing a torrent after some hours**, or once nobody took anything of it for some minutes (Options ›
+  Advanced), as well as at its ratio.
+* **A switch that turns torrents off** (Options › Torrents): the torrent engine doesn't run, nothing listens or
+  is shared, and magnet links are refused with a word of why.
+* **Torrents nobody is sharing come from the web** where they name a site that has the files, as every
+  Internet Archive torrent does: after a minute without anything, the missing pieces are fetched from there,
+  each checked against the torrent.
+* **A proxy for some sites only**: *Only for* in Options › Network. Everything else goes directly. A video goes by
+  its page's site.
+* **"Use the computer's proxy settings" works on Windows and macOS**: only the environment variables were
+  read there, and the system's own setting was passed over. On Windows a proxy script (PAC) that the settings
+  name is followed too, through Windows itself. Where a script can't be followed, Options and Troubleshooting
+  say so and what to do.
+* **Debrid-Link accounts**, beside Real-Debrid, AllDebrid, Premiumize and TorBox.
+* **A server of your own with a self-signed or expired certificate** can be allowed: the failed download's
+  Properties shows the certificate's fingerprint, and allows that one certificate for that one server. A
+  different certificate later is refused again. (`reidm certificate` in a terminal.)
+* **Pick the sound's language of a dubbed video:** a *Sound* list above the qualities on YouTube, the original first, and a
+  *Sound language* for playlists. Before, every dub was the same row, and the original came whichever you took.
+* **Subtitles inside the video**, as named tracks, instead of files beside it (Options › Advanced; needs ffmpeg).
+* **The video tools and their versions** in Options › Downloads › *Videos* and with `reidm tools`, with **Update now** for when a
+  site's videos stop working. Deno and ffmpeg are looked at once a month now, not fetched once and kept for ever; a new
+  copy of any tool takes the old one's place only once it runs.
+* **Update from the bar that announces a new version:** *Download* fetches the installer, checked against the SHA-256 GitHub gives, and a
+  second button opens it. Never by itself; portable copies and other packages are told what to do.
+* **Take finished downloads off the list after some days** (Options › Advanced; off). The files stay.
+* **The window in 繁體中文**, also for systems set to Hong Kong or Macau.
+* **LibreWolf, Waterfox and beta browsers** can start reIDM: the helper is registered with them where they are installed (Linux, macOS).
+* **An RPM for Fedora and openSUSE, and a plain archive for every other Linux** with an `install.sh` that needs no administrator
+  rights. Each release has `SHA256SUMS`.
+
 ## 0.31.0
 
 **If you use 0.24.0 or older, update now:** a right-click on a download froze the window for good, and

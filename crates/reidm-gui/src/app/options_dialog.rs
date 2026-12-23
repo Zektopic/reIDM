@@ -24,7 +24,7 @@ pub(super) enum OptTab {
 
 pub(super) struct OptionsDialog {
     pub(super) open: bool,
-    tab: OptTab,
+    pub(super) tab: OptTab,
     /// The service's settings as edited.
     pub(super) form: OptionsForm,
     /// The settings Options was opened with, to send only what changed; `None` until they have
@@ -37,8 +37,10 @@ pub(super) struct OptionsDialog {
     autostart: Option<bool>,
     autostart_before: Option<bool>,
     /// The videos' settings, as edited and as found; `None` until they have loaded.
-    videos: Option<Videos>,
+    pub(super) videos: Option<Videos>,
     videos_before: Option<Videos>,
+    /// What videos are fetched with; asked for when the Downloads tab is looked at.
+    pub(super) tools: super::tools::ToolsShown,
     /// The same for opening magnet links, `.torrent` files and `reidm://` links.
     links: Option<bool>,
     links_before: Option<bool>,
@@ -56,6 +58,7 @@ impl Default for OptionsDialog {
             autostart_before: None,
             videos: None,
             videos_before: None,
+            tools: Default::default(),
             links: None,
             links_before: None,
         }
@@ -129,6 +132,7 @@ impl App {
         o.autostart = crate::autostart::enabled();
         o.autostart_before = o.autostart;
         (o.videos, o.videos_before) = (None, None);
+        o.tools = Default::default();
         o.links = crate::links::enabled();
         o.links_before = o.links;
         o.tab = OptTab::General;
@@ -576,6 +580,7 @@ impl App {
             videos_row(ui, v);
             caption(ui, p, "For links you paste, the browser's popup and right-click menu, and feeds. Where a video has no such format it comes in the nearest. A quality picked from a list is the one you get.");
             ui.checkbox(&mut v.metadata, "Put the title and chapters into videos and music, and the cover into music");
+            self.options.tools.show(ui, p, &self.client);
         }
 
         section(ui, "File hosts");
@@ -656,7 +661,7 @@ impl App {
                         ui.end_row();
                     }
                 });
-                label(ui, p, "Not for: servers to reach directly, one per line. Only for: the only sites to use the proxy for, with their subdomains; videos have a switch of their own under Advanced. The password is kept by the service and never shown again.");
+                label(ui, p, "Not for: servers to reach directly, one per line. Only for: the only sites to use the proxy for, with their subdomains; a video goes by its page's site. The password is kept by the service and never shown again.");
                 if px.kind != ProxyKind::Socks5 {
                     label(ui, p, "Torrents can only use a SOCKS5 proxy; with this one they connect directly.");
                 }

@@ -66,6 +66,20 @@
     return { video, audio };
   }
 
+  /** The language of a dubbed video's sound, as yt-dlp calls it, and its name. `null` where there is one
+   *  sound only. */
+  function soundOf(track) {
+    const id = track && /^([a-z0-9-]{1,17})(?:\.(\d+))?$/i.exec(track.id || '');
+    if (!id) return null;
+    const langName = String(track.displayName || id[1]).slice(0, 60);
+    return {
+      lang: /descriptive/i.test(langName) ? `${id[1]}-desc` : id[1],
+      langName,
+      // YouTube starts the viewer's own language, which can be a dub: "original" is said in the name.
+      langFirst: /original/i.test(langName) || id[2] === '4' ? 2 : track.audioIsDefault ? 1 : 0,
+    };
+  }
+
   /** YouTube's `streamingData` -> the flat list a picker can render. */
   function formatsFromYouTube(data) {
     const sd = data && data.streamingData;
@@ -97,6 +111,7 @@
         // reimplement. The picker still lists the format and says so.
         url: f.url || null,
         fps: f.fps || null,
+        ...(hasAudio && soundOf(f.audioTrack)),
       });
     };
     for (const f of sd.formats || []) push(f, false);

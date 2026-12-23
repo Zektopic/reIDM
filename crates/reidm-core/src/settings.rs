@@ -227,18 +227,23 @@ impl Proxy {
         self.address(if self.remote_dns { "socks5h" } else { "socks5" })
     }
 
-    /// What yt-dlp is told with `--proxy`, for every video alike (a site's videos come from servers
-    /// of many names, so `only` can't be asked of them): the proxy, `""` for "connect directly", or nothing
-    /// (it then follows the system, as reIDM does).
-    pub fn for_videos(&self) -> Option<String> {
+    /// What yt-dlp is told with `--proxy` for the videos of `page`: the proxy, `""` for "connect directly",
+    /// or nothing (it then follows the system, as reIDM does). `only` is asked of the page alone: its videos
+    /// come from servers of other names, which nobody would think of listing.
+    pub fn for_videos(&self, page: &str) -> Option<String> {
         if !self.videos {
             return None;
         }
         match self.mode {
             ProxyMode::System => None,
             ProxyMode::None => Some(String::new()),
+            ProxyMode::Manual if self.passes_by_page(page) => Some(String::new()),
             ProxyMode::Manual => self.url(),
         }
+    }
+
+    fn passes_by_page(&self, page: &str) -> bool {
+        url::Url::parse(page.trim()).ok().and_then(|u| u.host_str().map(|h| self.passes_by(h))).unwrap_or(false)
     }
 
     /// The SOCKS5 proxy for torrents' peer connections, when torrents are to use it. librqbit
@@ -385,6 +390,9 @@ pub struct Settings {
     /// is kept; the data quota counts from when reIDM started.
     #[serde(default = "yes")]
     pub keep_statistics: bool,
+    /// Take finished downloads off the list this many days after they finished; 0 never. The files stay.
+    #[serde(default)]
+    pub forget_finished_after_days: u32,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -462,6 +470,9 @@ pub struct Settings {
     /// With `video_subtitles`: the site's automatic subtitles too, where there are no others.
     #[serde(default)]
     pub video_auto_subtitles: bool,
+    /// Put `video_subtitles` into the video, instead of beside it (needs ffmpeg).
+    #[serde(default)]
+    pub video_embed_subtitles: bool,
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
@@ -650,6 +661,7 @@ impl Settings {
             keep_server_date: false,
             mark_downloads: true,
             keep_statistics: true,
+            forget_finished_after_days: 0,
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -674,6 +686,7 @@ impl Settings {
             click_n_load: false,
             video_subtitles: String::new(),
             video_auto_subtitles: false,
+            video_embed_subtitles: false,
             video_sponsorblock: false,
             video_default: VideoDefault::default(),
             video_metadata: true,
@@ -930,6 +943,9 @@ impl Settings {
         if let Some(v) = patch.keep_statistics {
             self.keep_statistics = v;
         }
+        if let Some(v) = patch.forget_finished_after_days {
+            self.forget_finished_after_days = v.min(3650);
+        }
         if let Some(v) = patch.torrent_leave_out {
             self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
         }
@@ -1003,6 +1019,9 @@ impl Settings {
         }
         if let Some(v) = patch.video_auto_subtitles {
             self.video_auto_subtitles = v;
+        }
+        if let Some(v) = patch.video_embed_subtitles {
+            self.video_embed_subtitles = v;
         }
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
@@ -1138,6 +1157,8 @@ pub struct SettingsPatch {
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
+    #[serde(default)]
+    pub forget_finished_after_days: Option<u32>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]
@@ -1190,6 +1211,8 @@ pub struct SettingsPatch {
     pub video_subtitles: Option<String>,
     #[serde(default)]
     pub video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    pub video_embed_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     /// The whole of it.
@@ -1328,7 +1351,11 @@ mod tests {
     fn each_kind_of_proxy_becomes_the_right_address_for_each_user() {
         let p = Proxy { mode: ProxyMode::Manual, kind: ProxyKind::Http, host: "10.0.0.1".into(), port: 3128, ..Default::default() };
         assert_eq!(p.url().unwrap(), "http://10.0.0.1:3128");
-        assert_eq!(p.for_videos().unwrap(), "http://10.0.0.1:3128");
+        let page = "https://www.videos.example/watch?v=1";
+        assert_eq!(p.for_videos(page).unwrap(), "http://10.0.0.1:3128");
+        let only = |site: &str| Proxy { only: vec![site.into()], ..p.clone() }.for_videos(page).unwrap();
+        assert_eq!((only("videos.example").as_str(), only("other.example").as_str()), ("http://10.0.0.1:3128", ""), "by the page's site");
+        assert_eq!(Proxy { bypass: vec!["*.videos.example".into()], ..p.clone() }.for_videos(page).as_deref(), Some(""));
         assert_eq!(p.for_torrents(), None, "torrents only go through SOCKS5");
         let v6 = Proxy { host: "::1".into(), kind: ProxyKind::Https, ..p.clone() };
         assert_eq!(v6.url().unwrap(), "https://[::1]:3128");
@@ -1336,9 +1363,9 @@ mod tests {
         assert_eq!(socks.url().unwrap(), "socks5://10.0.0.1:3128");
         assert_eq!(socks.for_torrents().unwrap(), "socks5://10.0.0.1:3128");
         let direct = Proxy { mode: ProxyMode::None, ..p.clone() };
-        assert_eq!(direct.for_videos().as_deref(), Some(""), "yt-dlp's way of saying no proxy");
-        assert_eq!(Proxy::default().for_videos(), None);
-        assert_eq!(Proxy { videos: false, ..p.clone() }.for_videos(), None);
+        assert_eq!(direct.for_videos(page).as_deref(), Some(""), "yt-dlp's way of saying no proxy");
+        assert_eq!(Proxy::default().for_videos(page), None);
+        assert_eq!(Proxy { videos: false, ..p.clone() }.for_videos(page), None);
         // Every mode makes a client.
         for mode in [ProxyMode::System, ProxyMode::None, ProxyMode::Manual] {
             let q = Proxy { mode, bypass: vec!["*.lan".into(), "10.0.0.0/8".into(), " ".into()], ..p.clone() };
