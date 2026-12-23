@@ -1775,7 +1775,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     from: ctx.url,
     filename: proposed,
     named: 'the video’s title',
-    like: 'video.mp4',
+    like: f && f.audio ? 'sound.mp3' : 'video.mp4',
     size: f && f.size > 0 ? f.size : null,
     sizeNote: 'known once the download starts',
     probe: false,
@@ -1796,7 +1796,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
     cookie: await cookieHeader(page, ctx.storeId, ctx.url),
     user_agent: navigator.userAgent,
-    media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f) },
+    media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f), audio: (f && f.audio) || undefined },
   }));
   recordResult(page, label, r);
   return { ...r, name: label };
@@ -1839,6 +1839,14 @@ async function downloadFormat(msg, sender) {
     // Only a YouTube frame may ask for a YouTube download, and only of a YouTube page.
     if (!isYouTube(frameUrl) || !isYouTube(msg.page)) return { ok: false, error: 'that page is not a YouTube video' };
     return downloadVideoPage(msg.page, title, f, ctx);
+  }
+  if (msg.source === 'page') {
+    // The page the button is on. Another address counts only as that of one of its videos: in a feed,
+    // the post's own. Named after the video, since the page is often called after its site.
+    const here = sender.frameId ? frameUrl : (sender.tab && sender.tab.url) || frameUrl;
+    const page = okUrl(msg.page) && reidmVideoPage(msg.page) && sameSite(msg.page, here) ? msg.page : here;
+    if (!okUrl(page)) return { ok: false, error: 'there is no address to look for a video at' };
+    return downloadVideoPage(page, null, f.audioOnly ? { audioOnly: true, ytdlp: 'bestaudio/best', audio: 'mp3' } : { ytdlp: BEST }, ctx);
   }
   const url = okUrl(msg.url) ? msg.url : null;
   // The frame that plays it is what its site expects to be asked from, not the page around it.
@@ -1924,6 +1932,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'media': {
       if (sender.tab && sender.tab.incognito) incognitoTabs.add(sender.tab.id);
       for (const m of (Array.isArray(msg.items) ? msg.items : []).slice(0, MAX_ITEMS_PER_MESSAGE)) {
+        // A framed player on a site reIDM knows, by the address the browser has for it.
+        if (m && m.kind === 'page' && sender.frameId && reidmVideoPage(sender.url)) record(tabId, sender.url, 'video', { title: short(m.title), ytdlp: true });
         if (!m || !REPORTED_KINDS.has(m.kind)) continue;
         record(tabId, m.url, m.kind, { formats: cleanFormats(m.formats) });
       }
@@ -2013,6 +2023,7 @@ const MENU = {
   link: 'reidm-link',
   page: 'reidm-page',
   media: 'reidm-media',
+  video: 'reidm-video',
   selection: 'reidm-selection',
   grab: 'reidm-grab',
 };
@@ -2021,6 +2032,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU.link, title: 'Download with reIDM', contexts: ['link'] });
     chrome.contextMenus.create({ id: MENU.media, title: 'Download this media with reIDM', contexts: ['video', 'audio', 'image'] });
+    chrome.contextMenus.create({ id: MENU.video, title: "Download this page's video with reIDM", contexts: ['page', 'frame', 'video'] });
     chrome.contextMenus.create({ id: MENU.page, title: 'Download all links on this page with reIDM…', contexts: ['page'] });
     chrome.contextMenus.create({ id: MENU.grab, title: 'Grab resources from this page with reIDM…', contexts: ['page', 'frame'] });
     chrome.contextMenus.create({ id: MENU.selection, title: 'Download the selected link with reIDM', contexts: ['selection'] });
@@ -2045,6 +2057,12 @@ async function openGrabber(tabId, select, incognito = false) {
 
 async function onMenu(info, tab) {
   const ctx = await tabContext(tab);
+  // A player that is fed by a script has no address of its own (`blob:`), but its page has.
+  if (info.menuItemId === MENU.video || (info.menuItemId === MENU.media && /^blob:/i.test(info.srcUrl || ''))) {
+    const page = reidmVideoPage(info.linkUrl) ? info.linkUrl : info.frameUrl || ctx.url;
+    tellResult(okUrl(page) ? await downloadVideoPage(page, null, { ytdlp: BEST }, ctx) : { ok: false, error: 'there is no video on this page to look for' });
+    return;
+  }
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
     const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
     if (!url) return;

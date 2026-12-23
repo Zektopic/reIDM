@@ -982,6 +982,9 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
     if msg.contains("Sign in to confirm") {
         return format!("{msg} (YouTube wants a signed-in browser: open the video while signed in to YouTube and try again)");
     }
+    if msg.contains("Unsupported URL") {
+        return "yt-dlp finds no video on this page; if one plays there, open the list of the reIDM button over it (or the extension's popup) and pick a stream".into();
+    }
     msg
 }
 
@@ -1988,6 +1991,7 @@ mod tests {
         let e = explain(&["ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to errors".into()], Some(1));
         assert!(e.contains("install ffmpeg"));
         assert_eq!(explain(&[], Some(2)), "yt-dlp stopped (exit code 2)");
+        assert!(explain(&["ERROR: Unsupported URL: https://example.com/a".into()], Some(1)).contains("pick a stream"));
     }
 
     #[test]

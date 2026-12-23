@@ -164,7 +164,8 @@ and a few more) and downloads the video. Any other address is saved as it is, wh
 ### Which sites work?
 
 YouTube, and the [sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
-On other sites, reIDM lists the videos and streams a page loads. Netflix, Spotify and others that
+On other sites, the button over a video lists the video and audio its page loads, and *Best* asks yt-dlp to
+look at the page. Netflix, Spotify and others that
 protect their video against copying don't work, in reIDM or any other tool.
 
 ### Why does the first video take so long?

@@ -179,12 +179,12 @@ function renderMedia() {
     const cb = el('input');
     cb.type = 'checkbox';
     cb.dataset.i = String(i);
-    // Nothing is ticked for the user unless there is only one thing, or it is the YouTube video.
-    cb.checked = media.length === 1 || !!it.ytdlp;
+    // Nothing is ticked for the user unless there is only one thing, or it is surely the video.
+    cb.checked = it.guess ? false : media.length === 1 || !!it.ytdlp;
     const kind = (it.kind || 'media').toLowerCase();
     const meta = el('span', 'meta');
     const bits = [it.mime, humanBytes(it.size), it.formats && it.formats.length ? `${it.formats.length} qualities` : null].filter(Boolean);
-    if (it.ytdlp) bits.push('best quality, through yt-dlp');
+    if (it.ytdlp) bits.push(it.guess ? 'its best quality, if yt-dlp knows this site' : 'best quality, through yt-dlp');
     meta.append(el('div', 'fn', it.title || baseName(it.url)), el('div', 'sub', [hostOf(it.url), ...bits].join(' · ')));
     meta.title = it.url;
     row.append(cb, el('span', `kind ${kind}`, kind), meta);
@@ -197,7 +197,7 @@ function renderMedia() {
 async function queue(urls, typed = false) {
   const items = urls.map((url) => {
     const video = media.find((m) => m.url === url && m.ytdlp);
-    return video ? { url, video: true, title: video.title } : { url, typed, filename: baseName(url) || undefined };
+    return video ? { url, video: true, title: video.name } : { url, typed, filename: baseName(url) || undefined };
   });
   say('Handing over to reIDM…');
   const r = await ask({ type: 'queue-media', tabId: tab ? tab.id : undefined, incognito: !!(tab && tab.incognito), items });
@@ -263,7 +263,13 @@ const isYouTubeVideo = (u) => /^https?:\/\/(www\.|m\.|music\.)?youtube\.com\/(wa
     // video itself instead, which reIDM fetches through yt-dlp.
     if (isYouTubeVideo(tab.url)) {
       media = media.filter((m) => !['media', 'stream'].includes(m.kind));
-      media.unshift({ url: tab.url, kind: 'video', title: (tab.title || '').replace(/ - YouTube$/, '') || null, ytdlp: true, at: Date.now() });
+      const title = (tab.title || '').replace(/ - YouTube$/, '') || null;
+      media.unshift({ url: tab.url, kind: 'video', title, name: title, ytdlp: true, at: Date.now() });
+    } else if (/^https?:/i.test(tab.url || '') && (media.length || reidmVideoPage(tab.url))) {
+      // Any other page with a video on it: yt-dlp may find it there, and surely on a site known for them.
+      // The video gives the file its name, as such a page is often called after its site.
+      const known = reidmVideoPage(tab.url);
+      media[known ? 'unshift' : 'push']({ url: tab.url, kind: 'video', title: "This page's video", ytdlp: true, guess: !known, at: Date.now() });
     }
   }
   renderMedia();

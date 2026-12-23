@@ -417,6 +417,8 @@
     document.addEventListener('playing', onPlaying, true);
     const begin = () => {
       if (!mediaOn) return;
+      // A player framed by another page: the popup there can offer its video.
+      if (window !== window.top && reidmVideoPage(location.href)) tell({ type: 'media', items: [{ kind: 'page', title: document.title }] }).catch(() => {});
       schedule(document);
       observer = new MutationObserver(onMutations);
       observer.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
@@ -469,18 +471,41 @@
   /** Small frames are adverts and previews; they get no button. */
   const frameTooSmall = () => window !== window.top && (window.innerWidth < 200 || window.innerHeight < 150);
 
-  function noteVideo(v) {
-    if (frameTooSmall()) return;
-    if (v === videoEl) return;
+  const bigEnough = (v) => {
     const r = v.getBoundingClientRect();
-    if (r.width < MIN_BOX.w || r.height < MIN_BOX.h) return;
+    return r.width >= MIN_BOX.w && r.height >= MIN_BOX.h;
+  };
+
+  /** A video on the page. The button goes to the one that plays; until one does, to the first. */
+  function noteVideo(v, plays) {
+    if (frameTooSmall() || v === videoEl || !bigEnough(v)) return;
+    if (!plays && videoEl && videoEl.isConnected && bigEnough(videoEl)) return;
     watchVideo(v);
     ensureUi();
   }
 
+  /**
+   * The page of the video `v` itself, on a site reIDM knows, or null. In a feed the address bar has the
+   * feed's, but the post around the player links to its own; and under an opened post there are more.
+   * The way up stops where another video joins in: a link out there is as likely that one's.
+   */
+  function pageOf(v) {
+    const linkIn = (el) => ([...el.querySelectorAll('a[href]')].find((a) => reidmVideoPage(a.href)) || {}).href;
+    const post = v && v.closest('article, [role="article"]');
+    const own = post && linkIn(post);
+    if (own) return own;
+    if (reidmVideoPage(location.href)) return location.href;
+    for (let el = v; el && el !== document.body; el = el.parentElement || (el.getRootNode() || {}).host) {
+      if (el.querySelectorAll('video').length > 1) break;
+      const link = linkIn(el);
+      if (link) return link;
+    }
+    return null;
+  }
+
   function onPlaying(e) {
     if (e.target && e.target.tagName === 'VIDEO') {
-      noteVideo(e.target);
+      noteVideo(e.target, true);
       position();
     }
   }
@@ -554,7 +579,9 @@
         ev.stopPropagation();
         panel.hidden = !panel.hidden;
         if (!panel.hidden) {
-          // The lists can change while the page plays; ask afresh when the user looks.
+          // The lists can change while the page plays; ask afresh when the user looks. The page's own
+          // video is there in any case.
+          render(combined());
           queryFormats();
           refreshFromWorker();
         }
@@ -646,15 +673,16 @@
     });
   }
 
-  function choose(row, f) {
+  /** `page`: not a format, but the video of this page, or of that one, found by yt-dlp. */
+  function choose(row, f, page) {
     row.style.opacity = '.5';
     tell({
       type: 'download-format',
       // The page URL is what a manager needs to resolve a ciphered/protected format;
       // the direct URL is a hint for the ones that are already usable.
-      page: pageMeta.page || location.href,
+      page: page || pageMeta.page || location.href,
       title: pageMeta.title || document.title || null,
-      source: pageMeta.source || null,
+      source: page ? 'page' : pageMeta.source || null,
       url: (f && f.url) || null,
       format: f
         ? {
@@ -700,7 +728,7 @@
     const unusable = (f) => !viaReidm && !f.url && !f.manifest;
     const anyUnusable = fs.some(unusable);
 
-    const rowFor = (label, metaText, sizeText, f, off) => {
+    const rowFor = (label, metaText, sizeText, f, off, page) => {
       const row = document.createElement('div');
       row.className = off ? 'row no' : 'row';
       const q = document.createElement('span');
@@ -723,7 +751,7 @@
         row.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          choose(row, f);
+          choose(row, f, page);
         });
       }
       panel.appendChild(row);
@@ -732,6 +760,16 @@
     // yt-dlp's own choice of the best, which needs no format list at all — and is all there is
     // when the page has not yet shown the player response for this video.
     if (viaReidm) rowFor('Best', 'best picture and sound, joined by reIDM', '', null, false);
+
+    // Elsewhere too yt-dlp may find the video by its page. On a site known for it that comes first: what
+    // such a site's player loads is often picture and sound apart. On any other it is worth a try.
+    const known = viaReidm ? null : pageOf(videoEl);
+    const thisPage = () => {
+      const from = known || location.href;
+      rowFor('Best', known ? 'this video, picture and sound' : 'the video on this page, if yt-dlp knows the site', '', null, false, from);
+      rowFor('MP3', 'its sound alone', '', { audioOnly: true }, false, from);
+    };
+    if (known) thisPage();
 
     for (const f of sortFormats(fs)) {
       const bits = [];
@@ -745,6 +783,8 @@
       else if (f.kind) bits.push(String(f.kind).replace(/-/g, ' '));
       rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, unusable(f));
     }
+
+    if (!viaReidm && !known) thisPage();
 
     if (anyUnusable) {
       const n = document.createElement('div');

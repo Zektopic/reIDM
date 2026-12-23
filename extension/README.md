@@ -114,6 +114,11 @@ after any change to the capture path.
   never reach the page. Any other quality of an HLS or DASH stream goes to reIDM's yt-dlp by the
   address of its *manifest* (`manifest` on each format, `manifestFormat()` in the worker), never by its
   own: that one often has the picture alone, or doesn't exist.
+- **A page's own video** (*Best* and *MP3* in the picker, *This page's video* in the popup and the
+  menu) is asked for by the page's address, for yt-dlp to look at. `reidmVideoPage()` in `defaults.js`
+  knows what a video's address looks like on the big sites, by the same list as reIDM; `pageOf()` in
+  `content.js` finds the post a video is in. The worker takes such an address from a page only when it
+  is on that page's own site; otherwise it uses the one the browser has for the tab or frame.
 - **YouTube's formats are resolved by reIDM, not here.** They carry a `signatureCipher` (or no
   address at all) that only the player's own obfuscated code unscrambles; an extension mustn't
   reimplement that. On YouTube the picker sends the page and a yt-dlp format selector instead

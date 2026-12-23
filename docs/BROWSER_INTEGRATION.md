@@ -179,7 +179,9 @@ Click the reIDM icon in the toolbar to see:
 - **Media on this page** — video and audio the extension has seen, with type and size.
   **Download selected** hands over what you tick, each through the *Download file info* dialog;
   it carries on after the popup closes. A stream arrives as a video in its best quality, named after
-  the page;
+  the page. *This page's video* is the page's address for yt-dlp to look at: ticked on the sites reIDM
+  knows, there to try on any other page with media. A player of such a site framed by another page,
+  such as an embedded YouTube video, has a row of its own;
 - **Grab resources…** — the resource grabber for the current page;
 - a box to paste any link. A [video's page or a stream](USER_GUIDE.md#adding-downloads) gives the video.
 
@@ -194,6 +196,7 @@ kept one.
 | a link | **Download with reIDM** — a link to a video's page (YouTube, Vimeo, TikTok, X, …) gives the video |
 | an image, video or audio | **Download this media with reIDM** |
 | selected text that is a URL | **Download the selected link with reIDM** |
+| the page, a frame or a video | **Download this page's video with reIDM** — through yt-dlp, in the best quality |
 | the page | **Download all links on this page with reIDM…** — opens the grabber with the links to files (video, audio, documents, archives, programs) ticked; press *Download* to hand them over |
 | the page or a frame | **Grab resources from this page with reIDM…** |
 
@@ -210,6 +213,15 @@ player actually offers — resolution, codec, frame rate, bitrate and size, best
 tracks last. It understands YouTube's player data, HLS master playlists and DASH manifests. A
 player inside a web component is found too when its shadow root is open; a closed one is invisible
 to every extension.
+
+**Best** and **MP3** in that list are the video of the page itself, and its sound alone, whether or not
+the player gave anything away: reIDM hands the page's address to yt-dlp, which knows
+[many sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md). They come first on
+Vimeo, TikTok, Instagram, Facebook, X, Reddit, Twitch, SoundCloud and a few more, whose players often load
+picture and sound apart, and last anywhere else, where they are worth a try. In a feed the video is the
+one in the post, as long as the post links to its own page. If yt-dlp finds nothing, the download says so;
+pick one of the streams listed instead. Your cookies for the site go with it, so yt-dlp sees what you see
+when signed in, and the site may count it as you. Not every site is known: Threads, for one, isn't.
 
 ### YouTube
 

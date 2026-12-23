@@ -56,7 +56,9 @@
 //      and a dialog that vanishes doesn't block the next one.
 //  17. videos: a quality of an HLS stream whose sound is apart, and of a DASH video, is asked for by
 //      its manifest, so that it comes whole; a stream ticked in the popup is a video, not a playlist;
-//      a video's page pasted into the popup or right-clicked is the video, not a web page.
+//      a video's page pasted into the popup or right-clicked is the video, not a web page;
+//      where a page gives nothing away, the button and the popup offer the video by its page, in a
+//      feed by its post, and never by an address a page made up.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -255,6 +257,16 @@ const MPD = `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" typ
 </Period></MPD>`;
 const FILM = (manifest) => `<!doctype html><title>A film</title><video style="display:block;width:640px;height:360px"></video>
 <script>fetch('${manifest}');</script>`;
+// A player that gives nothing away: its video is made by a script. And a feed of three posts with one
+// each, of which the second has no link of its own.
+const PLAYER = 'style="display:block;width:480px;height:270px;margin:40px" muted';
+const FEEDS = `<script>for (const v of document.querySelectorAll('video')) { v.src = URL.createObjectURL(new MediaSource()); }
+window.play = (i) => document.querySelectorAll('video')[i].dispatchEvent(new Event('playing'));</script>`;
+const CLOSED = `<!doctype html><title>Closed</title><a href="/about">about</a><video ${PLAYER}></video>${FEEDS}`;
+const FEED = `<!doctype html><title>Feed</title>
+<div class="post"><video ${PLAYER}></video><a href="/user/ann">ann</a> <a href="/post/41">2 h</a></div>
+<div class="post"><video ${PLAYER}></video><a href="/user/bob">bob</a></div>
+<article><video ${PLAYER}></video><a href="/post/43">4 h</a></article>${FEEDS}`;
 // A single-page video site: a relative manifest fetch, then another video after pushState (M21, M22).
 const hlsBody = (n) => '#EXTM3U\n' + Array.from({ length: n }, (_, i) => `#EXT-X-STREAM-INF:BANDWIDTH=${(i + 1) * 500000},RESOLUTION=${(i + 1) * 320}x${(i + 1) * 180}\nv${i}.m3u8\n`).join('');
 const SPA = `<!doctype html><title>spa</title><script>fetch('hls/a.m3u8');
@@ -321,6 +333,7 @@ const site = http.createServer((req, res) => {
   log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
   if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
   const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
+    '/closed': CLOSED, '/feed': FEED, '/clip/7': CLOSED, '/framed': `<!doctype html><title>framed</title><iframe src="${OTHER}/clip/7" width="700" height="420"></iframe>`,
     '/film/hls': FILM('/hls/split.m3u8'), '/film/dash': FILM('/dash/film.mpd') }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -1376,6 +1389,7 @@ async function videoChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
   await streamChecks();
   await pastedChecks();
+  await pageVideoChecks();
 }
 
 /** The sound of a stream, and its picture, are asked for together. */
@@ -1439,6 +1453,67 @@ async function pastedChecks() {
   await deleteItem(got);
   await noDialog();
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+}
+
+/** Videos that only their page leads to. */
+async function pageVideoChecks() {
+  await openPage(`${onRoot()}/closed`);
+  await evalPage('play(0)');
+  const rows = await openPicker();
+  check('a player that gives nothing away: its page’s video is offered, and its sound', JSON.stringify((rows || []).map((r) => r.slice(0, 7))) === '["Bestthe","MP3its "]', JSON.stringify(rows));
+  let before = await ids();
+  await pickRow(/^Best/);
+  let got = await added(before);
+  check('it is asked for by the page’s address, and named by yt-dlp', !!got && got.request.url === `${onRoot()}/closed` && got.request.media.format === 'bestvideo*+bestaudio/best' && !got.request.filename, JSON.stringify(got && got.request));
+  await deleteItem(got);
+  await openPicker();
+  before = await ids();
+  await pickRow(/^MP3/);
+  got = await added(before);
+  check('and its sound as an MP3', !!got && got.request.media.format === 'bestaudio/best' && got.request.media.audio === 'mp3', JSON.stringify(got && got.request.media));
+  await deleteItem(got);
+  // A script of the page can say anything in the content script's place.
+  before = await ids();
+  await inContentScript(`chrome.runtime.sendMessage({ type: 'download-format', source: 'page', page: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', format: {} })`);
+  got = await added(before);
+  check('another site’s address is not taken from the page', !!got && got.request.url === `${onRoot()}/closed`, got && got.request.url);
+  await deleteItem(got);
+
+  // On a site reIDM knows. This one stands in for it, so the list is another for a while.
+  const LIST = `globalThis.REIDM_VIDEO_PAGES = ['127.0.0.1/post/#', '127.0.0.1/closed', 'localhost/clip/#'], true`;
+  await inWorker(`(globalThis.realList = globalThis.REIDM_VIDEO_PAGES), ${LIST}`);
+  await openPage(`${onRoot()}/feed`);
+  await inContentScript(LIST);
+  for (const [i, want, what] of [[0, '/post/41', 'its own post'], [1, '/feed', 'no other post'], [2, '/post/43', 'the post it is in']]) {
+    await evalPage(`document.querySelectorAll('video')[${i}].scrollIntoView({ block: 'center' }), play(${i})`);
+    await sleep(500);
+    await openPicker();
+    before = await ids();
+    await pickRow(/^Best/);
+    got = await added(before);
+    check(`a feed: video ${i + 1} is asked for by ${what}`, !!got && got.request.url === `${onRoot()}${want}`, got && got.request.url);
+    await deleteItem(got);
+  }
+
+  // The popup: surely a video on a known page, worth a try elsewhere, and one framed by another site.
+  const listed = async (where, setUp) => {
+    await openPage(`${onRoot()}${where}`);
+    if (setUp) await setUp();
+    const pop = await popupOver(where);
+    const r = await pop.run(`[...document.querySelectorAll('#mediaList .row')].map((r) => [r.querySelector('input').checked, r.querySelector('.fn').textContent, r.querySelector('.sub').textContent])`);
+    await pop.close();
+    return r;
+  };
+  const tryIt = await listed('/film/hls');
+  check('popup: a page with media offers its video too, unticked', !!tryIt && tryIt.length === 2 && tryIt[1][0] === false && /This page's video/.test(tryIt[1][1]) && /if yt-dlp knows/.test(tryIt[1][2]), JSON.stringify(tryIt));
+  const framed = await listed('/framed', async () => {
+    const id = await inWorker(`chrome.tabs.query({}).then((t) => t.find((x) => x.url.endsWith('/framed')).id)`);
+    // The frame's script knew the real list when it started, so it is asked again.
+    await inWorker(`chrome.scripting.executeScript({ target: { tabId: ${id}, allFrames: true }, func: () => { if (window !== top) chrome.runtime.sendMessage({ type: 'media', items: [{ kind: 'page', title: document.title }] }); } }).then(() => true)`);
+    await sleep(500);
+  });
+  check('popup: a video framed by another site is offered by its own page', !!framed && framed.some((r) => r[0] && r[1] === 'Closed' && /^localhost/.test(r[2])), JSON.stringify(framed));
+  await inWorker(`(globalThis.REIDM_VIDEO_PAGES = globalThis.realList), true`);
 }
 
 /** Check 16, with the dialog off unless a check says otherwise. */
