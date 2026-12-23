@@ -431,6 +431,10 @@ impl App {
             }
         });
         caption(ui, p, "The extension hands the browser's downloads to reIDM.");
+        let mut starts = !self.prefs.quit_until_opened;
+        ui.checkbox(&mut starts, "A download in the browser starts reIDM again after I quit it");
+        self.prefs.quit_until_opened = !starts;
+        caption(ui, p, "Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser.");
 
         section(ui, "Updates");
         ui.horizontal(|ui| {
@@ -438,6 +442,7 @@ impl App {
                 asked.check_updates = true;
             }
         });
+        ui.checkbox(&mut self.prefs.look_for_updates, "Look for a new version when reIDM opens");
         caption(ui, p, "Asks GitHub for the newest release; nothing is downloaded or installed by itself.");
 
         section(ui, tr("Language"));
@@ -718,6 +723,15 @@ impl App {
         if self.tray_available == Some(true) {
             ui.add_enabled_ui(self.prefs.tray, |ui| {
                 ui.checkbox(&mut self.prefs.minimize_to_tray, "Minimising the window hides it in the notification area too");
+                ui.horizontal(|ui| {
+                    ui.label("Icon in the notification area");
+                    let shown = TrayLook::ALL.iter().find(|(l, _)| *l == self.prefs.tray_look).map_or("In colour", |(_, n)| n);
+                    egui::ComboBox::from_id_salt("tray-look").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        for (l, name) in TrayLook::ALL {
+                            ui.selectable_value(&mut self.prefs.tray_look, l, name);
+                        }
+                    });
+                });
             });
         }
         ui.checkbox(&mut self.prefs.notify_failures, "Say so when a download fails, as when one finishes");

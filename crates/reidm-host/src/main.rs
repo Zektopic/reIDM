@@ -122,6 +122,9 @@ async fn launcher() -> Result<()> {
     while let Some(buf) = read_frame(&mut inp).await? {
         let msg: serde_json::Value = serde_json::from_slice(&buf).unwrap_or_default();
         let reply = match msg["cmd"].as_str() {
+            // Quit until its user opens it: a button they press to start it does that, a download
+            // in the browser doesn't.
+            Some("launch") if msg["by_hand"] != true && quit_until_opened(port) => serde_json::json!({ "ok": false, "quit": true, "error": QUIT }),
             Some("launch") => match tokio::task::spawn_blocking(move || ensure_daemon(port)).await? {
                 Ok(started) => serde_json::json!({ "ok": true, "started": started, "version": env!("CARGO_PKG_VERSION") }),
                 Err(e) => serde_json::json!({ "ok": false, "error": format!("{e:#}") }),
@@ -133,6 +136,14 @@ async fn launcher() -> Result<()> {
     }
     Ok(())
 }
+
+/// Whether the user quit reIDM *until I open it*: the service leaves this file then, and removes it
+/// when it starts (`NOT_UNTIL_OPENED` in the `reidm` crate).
+pub(crate) fn quit_until_opened(port: u16) -> bool {
+    service::data_dir().join("not-until-opened").exists() && !service::port_open(port)
+}
+
+pub(crate) const QUIT: &str = "reIDM was quit until you open it";
 
 /// Start the daemon unless it answers on `port`. Returns whether it had to be started.
 pub(crate) fn ensure_daemon(port: u16) -> Result<bool> {

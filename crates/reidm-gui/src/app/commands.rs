@@ -210,9 +210,9 @@ impl App {
     pub(super) fn quit_completely(&mut self, ctx: &egui::Context) {
         self.prefs.close_explained = true;
         self.prefs.save();
-        let ctx = ctx.clone();
+        let (ctx, until_opened) = (ctx.clone(), self.prefs.quit_until_opened);
         self.cmd.run(move |c| {
-            let r = c.post("/api/shutdown", serde_json::json!({}));
+            let r = c.post("/api/shutdown", serde_json::json!({ "until_opened": until_opened }));
             reply(move |app: &mut App| match r {
                 Ok(_) => app.close_window(&ctx),
                 // Stopped already, which is what was asked for.

@@ -92,7 +92,9 @@ drive unfinished downloads wait on, when that is another; it turns orange under 
 macOS, the panel on Linux desktops that show such icons). Closing the window hides it there —
 downloads carry on — and clicking the icon brings it back; the first time, reIDM says so. The
 icon's menu has Show reIDM, Add URL…, Pause all, Resume all, the speed limiter, *When done*, and
-**Quit reIDM**, which stops the service too (it asks first if anything is downloading). Its
+**Quit reIDM**, which stops the service too (it asks first if anything is downloading). After that, the next
+download in the browser starts reIDM again; the question has a box, *Not until I open it*, that leaves it
+closed (so does Options › General). Its
 tooltip says how many downloads are running and how fast. Options › General turns the icon, and
 closing into it, off; Advanced settings can make minimising hide the window there too. On a Linux
 desktop with nowhere to show the icon (GNOME without the AppIndicator extension), there is none,
@@ -772,7 +774,8 @@ or later.
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |
-| Updates | *Check now*. reIDM also checks once shortly after it starts |
+| A download in the browser starts reIDM again after I quit it | on. Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser |
+| Updates | *Check now*, and *Look for a new version when reIDM opens* (on). Off, reIDM asks GitHub nothing until you press *Check now* |
 | Language | the system's, or one of the [thirteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
@@ -829,6 +832,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Answer Click'n'Load (port 9666) | off | |
 | Look up names through the SOCKS5 proxy · Torrents use the proxy · Videos use the proxy | on · off · on | with a manual proxy; torrents can only use a SOCKS5 one |
 | Minimising the window hides it in the notification area too | off | |
+| Icon in the notification area | in colour | or a plain arrow, white for a dark bar and black for a light one (on macOS in the menu bar's own colour) |
 | Say so when a download fails, as when one finishes | on | |
 | Temporary folder | none | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. With none chosen that is `parts` in the [data folder](#where-reidm-keeps-things), and for downloads to another drive a hidden folder `.reidm-parts` there, so that they don't fill the system's drive and aren't copied at the end. From a folder chosen here to another drive, the move is a copy |
 

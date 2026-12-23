@@ -61,8 +61,33 @@ async function refreshStatus() {
   $('dot').style.background = up ? 'var(--ok)' : 'var(--err)';
   $('statusText').textContent = up ? `running · ${r.info.version}` : 'not running';
   $('start').hidden = up;
+  older = up ? olderOne(r.info, chrome.runtime.getManifest().version) : null;
+  $('older').hidden = !older;
+  if (older) $('olderText').textContent = older.text;
+  $('update').textContent = older && older.extension ? 'Reload the extension' : 'Get the new reIDM';
   return up;
 }
+
+let older = null;
+
+/** Which of the two is older than the other expects, and what to do: `null` when they fit. reIDM says
+ *  since 0.31 which extension it comes with. */
+function olderOne(info, mine) {
+  const parts = (v) => String(v || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  const [a, b] = [parts(mine), parts(info.extension)];
+  const i = a.findIndex((n, k) => n !== (b[k] || 0));
+  if (i < 0) return null;
+  if (a[i] < (b[i] || 0)) return { extension: true, text: `This extension (${mine}) is older than the one reIDM ${info.version} comes with (${info.extension}).` };
+  return { extension: false, text: `reIDM ${info.version} is older than this extension (${mine}): some of it won't work.` };
+}
+
+// reIDM keeps the folder of an unpacked extension up to date, so loading it again is all it takes; a
+// store's extension is looked for in the store.
+$('update').addEventListener('click', () => {
+  if (!older.extension) chrome.tabs.create({ url: 'https://github.com/Zektopic/reIDM/releases/latest' });
+  else if (chrome.runtime.getManifest().update_url) chrome.runtime.requestUpdateCheck(() => void chrome.runtime.lastError);
+  else chrome.runtime.reload();
+});
 
 $('start').addEventListener('click', async () => {
   $('start').disabled = true;

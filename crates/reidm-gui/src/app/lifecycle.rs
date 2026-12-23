@@ -40,7 +40,9 @@ impl App {
         // looking. It is a single GET to api.github.com and reports nothing back to us.
         if !self.checked_on_start && self.snap.connected {
             self.checked_on_start = true;
-            self.check_for_updates();
+            if self.prefs.look_for_updates {
+                self.check_for_updates();
+            }
         }
         self.tray_logic(ctx);
         self.when_done_logic(ctx);
@@ -68,7 +70,7 @@ impl App {
         // The icon follows Options › General, at once.
         let want = self.prefs.tray && self.tray_available == Some(true);
         if want && self.tray.is_none() && !self.tray_failed {
-            match Tray::new(ctx) {
+            match Tray::new(ctx, self.prefs.tray_look) {
                 Ok(t) => self.tray = Some(t),
                 Err(e) => {
                     // Carry on without one; closing then closes, as with no tray at all.
@@ -76,7 +78,8 @@ impl App {
                     self.toast(format!("Could not show reIDM's icon in the notification area: {e}"));
                 }
             }
-        } else if !want && self.tray.is_some() {
+        } else if self.tray.as_ref().is_some_and(|t| !want || t.look != self.prefs.tray_look) {
+            // Another look is another icon, made at the next frame.
             self.tray = None;
             if self.hidden {
                 self.show_window(ctx);
@@ -166,14 +169,24 @@ impl App {
         }
     }
 
-    /// *Quit*: everything, the service too. Asks first when that stops downloads.
+    /// *Quit*: everything, the service too. Asks first when that stops downloads, and the first
+    /// time also says that the browser starts reIDM again, where it does.
     pub(super) fn ask_quit(&mut self, ctx: &egui::Context) {
         let running = self.vm.counts.running;
-        if running == 0 {
+        if running == 0 && !self.quit_unexplained() {
             return self.quit_completely(ctx);
         }
         self.show_window(ctx);
-        self.confirm = Some(Confirm::Quit(running));
+        self.confirm_quit();
+    }
+
+    pub(super) fn confirm_quit(&mut self) {
+        self.until_opened = self.prefs.quit_until_opened;
+        self.confirm = Some(Confirm::Quit(self.vm.counts.running));
+    }
+
+    pub(super) fn quit_unexplained(&self) -> bool {
+        !self.prefs.quit_explained && self.snap.service.extension.is_some()
     }
 
     /// Close the window itself, even with a tray to close into.

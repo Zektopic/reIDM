@@ -178,7 +178,8 @@ hook needs Firefox 128 or later (older versions fall back to the manifests `webR
 
 Click the reIDM icon in the toolbar to see:
 
-- whether reIDM is running (with **Start reIDM** if it isn't);
+- whether reIDM is running (with **Start reIDM** if it isn't), and, when the extension and reIDM are of
+  different versions, which of the two is older, with a button that loads or gets the newer;
 - **Take over browser downloads** — the master switch — **Never on *this site***, and **Pause here
   until the browser closes** (the site is taken over again the next time the browser starts);
 - **Just now** — the last downloads: *in reIDM*, *cancelled*, *browser kept it* (with the rule that
@@ -332,7 +333,7 @@ most people need are at the top; the rest are under **Advanced**.
 | Ask before each download | on | The *Download file info* dialog — name, folder, size; Start download, Download later, Cancel — for downloads the extension takes, clicked file links, the right-click menu, the popup and a video's qualities. Off: they start at once, except programs a page starts by itself, and links offered to [refresh a waiting download](#refreshing-an-expired-address). |
 | Take magnet links | on | A click on a magnet link becomes a torrent in reIDM. Off: it opens in whatever program your system has for them. |
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
-| Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |
+| Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. Not after you quit reIDM with *Not until I open it*. |
 | reIDM port | 61002 | Only change it if you run reIDM on another port. |
 | The button over a video | *Download with reIDM* | Or *Only a small icon*, whose words come under the pointer, or *No button*. |
 | No button on these sites | — | One host per line; subdomains are included. The button's *Not on this site* adds to it. |

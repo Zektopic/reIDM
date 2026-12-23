@@ -91,6 +91,9 @@ impl Service for Local {
     }
 
     fn ensure(&self) -> Result<bool, String> {
+        if crate::quit_until_opened(self.port) {
+            return Err(crate::QUIT.into());
+        }
         crate::ensure_daemon(self.port).map_err(|e| format!("{e:#}"))
     }
 

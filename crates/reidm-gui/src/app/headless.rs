@@ -583,3 +583,38 @@ fn an_expired_link_can_be_looked_for_on_its_page() {
     w.settle();
     assert!(w.shows("Open the download page"), "{:?}", w.texts);
 }
+
+#[test]
+fn quitting_says_once_that_the_browser_starts_reidm_again() {
+    let mut w = Window::new(four());
+    let mut s = w.app.snap.clone();
+    s.rev = 99;
+    s.service = Arc::new(crate::api::Service { extension: Some(Default::default()), ..(*s.service).clone() });
+    w.list.send(s).unwrap();
+    w.settle();
+    let ctx = w.ctx.clone();
+    w.app.ask_quit(&ctx);
+    w.settle();
+    assert!(w.shows("The next download in the browser starts reIDM again"));
+    let not = "Not until I open it: until then, downloads stay with the browser";
+    w.click(w.at(not));
+    w.click(w.at("Cancel"));
+    assert!(!w.app.prefs.quit_until_opened, "the box belongs to the answer");
+    w.app.ask_quit(&ctx);
+    w.settle();
+    w.click(w.at(not));
+    w.click(w.at("Quit"));
+    assert!(w.app.prefs.quit_until_opened && w.app.prefs.quit_explained);
+    assert!(w.app.confirm.is_none());
+    // Said once: nothing is running, so nothing is asked.
+    w.app.ask_quit(&ctx);
+    assert!(w.app.confirm.is_none());
+}
+
+#[test]
+fn no_look_for_a_new_version_when_it_is_off() {
+    let mut w = Window::new(four());
+    (w.app.checked_on_start, w.app.prefs.look_for_updates) = (false, false);
+    w.settle();
+    assert!(w.app.checked_on_start && w.app.update_rx.is_none() && w.app.update.is_none());
+}

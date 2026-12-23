@@ -53,8 +53,15 @@ impl App {
             ),
             Confirm::Quit(n) => (
                 "Quit reIDM",
-                format!("Quit reIDM while {} running?", if *n == 1 { "a download is".to_string() } else { format!("{n} downloads are") }),
-                "They stop now, and carry on from where they were the next time reIDM starts. Downloads from the browser won't be caught until then.".to_string(),
+                match n {
+                    0 => "Quit reIDM?".to_string(),
+                    1 => "Quit reIDM while a download is running?".to_string(),
+                    n => format!("Quit reIDM while {n} downloads are running?"),
+                },
+                format!(
+                    "{}The next download in the browser starts reIDM again, unless you tick the box below.",
+                    if *n > 0 { "What is running stops now, and carries on from there the next time reIDM starts. " } else { "" }
+                ),
             ),
             Confirm::ClearStatistics => ("Clear statistics", "Forget everything that was counted?".to_string(), "A data quota starts counting again from nothing, so downloads it holds back carry on. This can't be undone.".to_string()),
         };
@@ -62,6 +69,7 @@ impl App {
         let mut open = true;
         let mut choice: Option<&'static str> = None;
         let mut for_good = self.delete_for_good;
+        let mut until_opened = self.until_opened;
         window(title).open(&mut open).show(ctx, |ui| {
             ui.set_min_width(420.0);
             ui.label(RichText::new(&text).strong());
@@ -115,12 +123,17 @@ impl App {
                     choice = Some("cancel");
                 }
             });
+            if matches!(c, Confirm::Quit(_)) {
+                ui.add_space(4.0);
+                ui.checkbox(&mut until_opened, "Not until I open it: until then, downloads stay with the browser");
+            }
             if matches!(c, Confirm::Remove(_)) {
                 ui.add_space(4.0);
                 ui.checkbox(&mut for_good, "Delete for good, not to the Trash");
             }
         });
         self.delete_for_good = for_good;
+        self.until_opened = until_opened;
         if !open {
             choice = Some("cancel");
         }
@@ -141,7 +154,12 @@ impl App {
             }
             (Confirm::Close { tray }, "close") => self.closed_explained(ctx, tray),
             (Confirm::ClearStatistics, "clear-statistics") => self.clear_statistics(),
-            (Confirm::Close { .. } | Confirm::Quit(_), "quit") => self.quit_completely(ctx),
+            (Confirm::Close { .. }, "quit") if self.quit_unexplained() => self.confirm_quit(),
+            (Confirm::Close { .. }, "quit") => self.quit_completely(ctx),
+            (Confirm::Quit(_), "quit") => {
+                (self.prefs.quit_explained, self.prefs.quit_until_opened) = (true, until_opened);
+                self.quit_completely(ctx);
+            }
             _ => {}
         }
     }

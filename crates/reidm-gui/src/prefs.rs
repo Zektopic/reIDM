@@ -98,6 +98,25 @@ impl ThemeChoice {
     }
 }
 
+/// reIDM's icon in the notification area: its own, or one plain shape as the system's own icons
+/// there are. Which of the two shows depends on the bar's colour, which no desktop tells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayLook {
+    #[default]
+    Colour,
+    White,
+    Black,
+}
+
+impl TrayLook {
+    /// macOS colours a plain icon itself.
+    #[cfg(target_os = "macos")]
+    pub const ALL: [(TrayLook, &'static str); 2] = [(TrayLook::Colour, "In colour"), (TrayLook::White, "One colour, as the menu bar's")];
+    #[cfg(not(target_os = "macos"))]
+    pub const ALL: [(TrayLook, &'static str); 3] = [(TrayLook::Colour, "In colour"), (TrayLook::White, "White, for a dark bar"), (TrayLook::Black, "Black, for a light bar")];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
     /// The theme on screen: what `theme` comes to at the moment.
@@ -122,6 +141,17 @@ pub struct Prefs {
     /// Show an icon in the notification area.
     #[serde(default = "yes")]
     pub tray: bool,
+    #[serde(default)]
+    pub tray_look: TrayLook,
+    /// Ask GitHub for a newer reIDM once each time the window opens.
+    #[serde(default = "yes")]
+    pub look_for_updates: bool,
+    /// After *Quit reIDM*, a download in the browser doesn't start it again: opening it does.
+    #[serde(default)]
+    pub quit_until_opened: bool,
+    /// The user has been told, on quitting, that the browser starts reIDM again.
+    #[serde(default)]
+    pub quit_explained: bool,
     /// Closing the window hides it in the notification area.
     #[serde(default = "yes")]
     pub close_to_tray: bool,
@@ -199,6 +229,10 @@ impl Default for Prefs {
             close_explained: false,
             advanced_settings: false,
             tray: true,
+            tray_look: TrayLook::Colour,
+            look_for_updates: true,
+            quit_until_opened: false,
+            quit_explained: false,
             close_to_tray: true,
             minimize_to_tray: false,
             tray_notified: false,

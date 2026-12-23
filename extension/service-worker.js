@@ -159,6 +159,34 @@ function nameFromUrl(url) {
 
 const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() || null : null);
 
+/** A name that is only what a server keeps the file under: `videoplayback`, a checksum, a random id.
+ *  Random letters change between capitals, small letters and digits at every other step; words
+ *  written together do so at each word. */
+function idOnly(name) {
+  const stem = String(name || '').replace(/\.[a-z0-9]{1,16}$/i, '');
+  if (/^(videoplayback|[0-9a-f]{16,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(stem)) return true;
+  if (!/^[\w-]{20,}={0,2}$/.test(stem)) return false;
+  const kind = (c) => (/[a-z]/.test(c) ? 1 : /[A-Z]/.test(c) ? 2 : /\d/.test(c) ? 3 : 4);
+  let changes = 0;
+  for (let i = 1; i < stem.length; i++) if (kind(stem[i]) !== kind(stem[i - 1])) changes++;
+  return changes / (stem.length - 1) >= 0.5;
+}
+
+const originOf = (url) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+};
+
+/** The page a browser's download came from, as far as the browser tells: the tab in front, if it is
+ *  of the site that the download names. */
+async function pageOf(item) {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  return tab && !!tab.incognito === !!item.incognito && originOf(tab.url) && originOf(tab.url) === originOf(item.referrer) ? tab : null;
+}
+
 // ── talking to reIDM ────────────────────────────────────────────────────
 
 /** The last thing we know about reIDM. Whether it is up goes to `storage.local`, so that content
@@ -239,12 +267,16 @@ async function post(path, body, timeoutMs = ADD_TIMEOUT_MS) {
 /** Start reIDM through the native host. Resolves to whether it is now reachable. One launch
  *  at a time: a burst of downloads must not start a burst of daemons. */
 let launching = null;
-function launchReidm() {
-  if (!settings.launchReidm || !chrome.runtime.sendNativeMessage) return Promise.resolve(false);
-  if (!launching) {
+/** The user quit reIDM with *Not until I open it*, as the last start that was refused said. */
+let quitByUser = false;
+function launchReidm(byHand = false) {
+  if ((!settings.launchReidm && !byHand) || !chrome.runtime.sendNativeMessage) return Promise.resolve(false);
+  // Asked for by hand, one that has just been refused for want of that is no answer.
+  if (!launching || (byHand && quitByUser)) {
     launching = (async () => {
       try {
-        const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: 'launch' });
+        const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: 'launch', by_hand: byHand });
+        quitByUser = !!(r && r.quit);
         if (!(r && r.ok)) return false;
         return !!(await ping());
       } catch {
@@ -266,7 +298,11 @@ async function send(details) {
   // still take one that the browser has gone on with.
   const add = (ms) => post('/ext/add', body.verify ? { ...body, within_ms: ms - 1000 } : body, ms);
   let r = await add(ADD_TIMEOUT_MS);
-  if (!r.ok && r.unreachable && (await launchReidm())) r = await add(ADD_TIMEOUT_MS);
+  if (!r.ok && r.unreachable) {
+    if (await launchReidm()) r = await add(ADD_TIMEOUT_MS);
+    // As the user wanted it, so it is nothing to notify about.
+    else if (quitByUser) r = { ...r, quit: true, error: 'you quit reIDM until you open it' };
+  }
   // A timeout leaves open whether reIDM took the link. Asking once more settles it instead of
   // guessing — guessing "no" would have both reIDM and the browser download it. reIDM answers
   // the repeated `request_id` with what it made of the first; an older reIDM still answers an
@@ -639,7 +675,13 @@ async function takeOver(item, suggest) {
     // Firefox says which container the download is in; its cookies are another account's.
     const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
     // The browser's name for it, which has the server's say in it; else reIDM asks the server itself.
-    const chosen = baseName(item.filename) || undefined;
+    let chosen = baseName(item.filename) || undefined;
+    if (idOnly(chosen)) {
+      // The page's title says more, and is what the user was looking at.
+      const title = short(((await pageOf(item)) || {}).title);
+      const ext = extOf(chosen).toLowerCase();
+      if (title) chosen = fileTitle(title) + (ext ? `.${ext}` : '');
+    }
     let name = chosen || nameFromUrl(url);
     const details = {
       url,
@@ -706,7 +748,7 @@ async function takeOver(item, suggest) {
       announce(r, name);
       return;
     }
-    await leave(r.error || 'reIDM refused it', { choice });
+    await leave(r.error || 'reIDM refused it', { choice, quiet: !!r.quit });
   } catch (e) {
     console.warn('reIDM: hand-off failed', e);
     if (unwanted) release();
@@ -1769,6 +1811,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 /** File extensions a format's name may end in; anything else a page claims becomes .mp4. */
 const MEDIA_NAME_EXT = new Set(['mp4', 'm4v', 'webm', 'mkv', 'mov', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'wav', 'flv', 'ts']);
 
+/** A title as part of a file name. */
+const fileTitle = (title) => title.replace(/[/\\?%*:|"<>]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
+
 /** A safe-ish file name: "Title 1080p.mp4". reIDM sanitises it again on its side. */
 function formatFilename(title, format, url) {
   const ext = (() => {
@@ -1778,7 +1823,7 @@ function formatFilename(title, format, url) {
     const u = /\.([a-z0-9]{2,4})(?:\?|#|$)/i.exec(url || '');
     return u && MEDIA_NAME_EXT.has(u[1].toLowerCase()) ? u[1].toLowerCase() : 'mp4';
   })();
-  const base = (title || 'video').replace(/[/\\?%*:|"<>]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const base = fileTitle(title || 'video');
   const q = format.quality ? ` ${String(format.quality).replace(/[/\\?%*:|"<>]/g, '_')}` : '';
   const a = format.audioOnly ? ' (audio)' : '';
   return `${base}${q}${a}.${ext}`;
@@ -1947,7 +1992,9 @@ async function queueMedia(items, tabId, incognito = false) {
     const { kind, mime } = seen.get(it.url) || {};
     if (!it.typed && isStream(it.url, kind, mime)) return downloadVideoPage(it.url, short(ctx.tab && ctx.tab.title), null, ctx);
     // An address typed into the popup has nothing to do with the page behind it.
-    return addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined });
+    if (it.typed) return addLink(it.url, ctx);
+    const title = /^(video|audio)\//i.test(mime || '') && idOnly(nameFromUrl(it.url)) && short(ctx.tab && ctx.tab.title);
+    return addLink(it.url, ctx, { from: ctx.url, filename: title ? formatFilename(title, { mime }, it.url) : undefined });
   }));
   const done = results.filter((r) => r.ok && !r.cancelled).length;
   const failed = results.filter((r) => !r.ok && !r.cancelled);
@@ -2073,7 +2120,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'ping':
       return answer(reply, ping(msg.port).then((info) => ({ ok: !!info, info })));
     case 'launch':
-      return answer(reply, launchReidm().then((ok) => ({ ok })));
+      return answer(reply, launchReidm(true).then((ok) => ({ ok })));
     case 'recent-captures':
       return answer(reply, chrome.storage.session.get(CAPTURES_KEY).then((o) => ({ items: o[CAPTURES_KEY] || [] }), () => ({ items: [] })));
     case 'open-grabber':
@@ -2213,4 +2260,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, idOnly, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };

@@ -715,11 +715,21 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
     Json(serde_json::json!({ "ok": ok, "failed": failed, "results": results })).into_response()
 }
 
+/// The file that says reIDM was quit until its user opens it: the browser's helper (reidm-host)
+/// starts nothing while it is there. Any other start of the service removes it.
+pub const NOT_UNTIL_OPENED: &str = "not-until-opened";
+
 /// Stop the service: *Quit reIDM completely* in the window. Downloads stop where they are and
-/// carry on from there the next time it starts.
-async fn shutdown(State(app): State<App>, h: HeaderMap) -> Response {
+/// carry on from there the next time it starts. With `{"until_opened": true}` the browser doesn't
+/// start it again.
+async fn shutdown(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
+    }
+    if serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|b| b["until_opened"] == true) {
+        if let Err(e) = std::fs::write(app.mgr.data_dir().join(NOT_UNTIL_OPENED), b"") {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("cannot note that reIDM is not to be started again: {e}")).into_response();
+        }
     }
     tracing::info!("asked to shut down");
     let _ = app.shutdown.send(true);
@@ -1304,6 +1314,15 @@ fn chosen_queue(app: &App, queue: Option<u32>) -> Option<u32> {
 }
 
 /// What the extension answers on start-up to decide whether reIDM is running.
+/// The version of the extension this reIDM comes with.
+fn extension_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        let m: serde_json::Value = serde_json::from_str(include_str!("../../../extension/manifest.json")).unwrap_or_default();
+        m["version"].as_str().unwrap_or_default().to_string()
+    })
+}
+
 async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuery>) -> Response {
     if let Err(c) = extension_caller(&app, &h) {
         return c.into_response();
@@ -1336,6 +1355,9 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
     Json(serde_json::json!({
         "app": "reIDM",
         "version": env!("CARGO_PKG_VERSION"),
+        // The extension that comes with this reIDM, so that the one asking can tell which of the
+        // two is older.
+        "extension": extension_version(),
         "refresh_armed": armed,
         "default_dir": s.default_dir.to_string_lossy(),
         "connections": s.connections,

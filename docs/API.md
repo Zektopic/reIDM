@@ -353,6 +353,9 @@ instead; resuming it checks again at once.
 Stop the service, as *Quit reIDM completely* in the window does. Downloads stop where they are
 and continue from there the next time it starts. Answers `202 Accepted`.
 
+With the body `{ "until_opened": true }` (from 0.31) the browser's helper doesn't start reIDM again when a
+download comes along: only opening reIDM, or *Start reIDM* in the extension's popup, does.
+
 ### Refreshing an address
 
 #### `POST /api/downloads/{id}/refresh`
@@ -785,10 +788,13 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.30.1", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
+
+`extension` is the version of the extension that comes with this reIDM (from 0.31): the popup says which of
+the two is older.
 
 `recent_folders` are the folders used lately that are no category's, each with the number that chooses it
 in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (both from 0.31).

@@ -42,7 +42,7 @@ use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
 use crate::model::{date_full, date_short, duration_human, eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
-use crate::prefs::{Prefs, Sound, ThemeChoice};
+use crate::prefs::{Prefs, Sound, ThemeChoice, TrayLook};
 use crate::theme::{self, Palette};
 use crate::view::{SortKey, ViewModel};
 use crate::worker::{Reply, Worker};
@@ -72,7 +72,7 @@ enum Confirm {
     /// The window is closing for the first time: say that downloads carry on, in the tray or
     /// without the window.
     Close { tray: bool },
-    /// Quit everything while this many downloads are running.
+    /// Quit everything while this many downloads are running (or none, to say what starts it again).
     Quit(usize),
     /// Forget the statistics, which a data quota counts by.
     ClearStatistics,
@@ -115,6 +115,8 @@ pub struct App {
     confirm: Option<Confirm>,
     /// *Remove*'s "Delete for good, not to the Trash", while the dialog is open.
     delete_for_good: bool,
+    /// The box in the question about quitting: *Not until I open it*.
+    until_opened: bool,
     about: bool,
     refresh: Option<RefreshState>,
     sched: SchedEdit,
@@ -330,6 +332,7 @@ impl App {
             playlist: Default::default(),
             torrent: Default::default(),
             delete_for_good: false,
+            until_opened: false,
             grab: GrabState::default(),
             links: Default::default(),
             models: Default::default(),

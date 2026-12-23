@@ -230,10 +230,13 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="skipped" href="${OTHER}/dl/skipped">skipped (started by a page on the never list)</a>
 <a id="skipped2" href="${OTHER}/files/skipped.zip">skipped.zip (the same, by its link)</a>
 </body></html>`;
+const HASH = '9f86d081884c7d659a2feaa0c55ad015';
+FILES[`/dl/${HASH}`] = body(52 << 10, 43);
 const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:block;margin:4px;font:14px sans-serif}</style></head><body>
 <a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
 <a id="titled" href="/get/titled.zip">titled.zip (the server calls it something else)</a>
 <button id="scripted" onclick="location.href = '/dl/next?scripted'">a download by script</button>
+<a id="hash" href="/dl/${HASH}">a file kept under its checksum</a>
 <p id="before">Ten links: <a href="/files/n0.zip">n0</a> <a href="/files/n1.zip">n1</a></p>
 <p id="some"><a href="/files/n2.zip">n2</a>, <a href="/about">a page</a>, and http://127.0.0.1:${SITE_PORT}/files/n4.zip as text.</p>
 <p id="one">Only <a href="/get?id=9" download="nine.pdf">the ninth</a>.</p><p id="none">No link at all.</p>
@@ -1708,6 +1711,8 @@ async function keptChecks() {
   const pop = await extensionPage('popup.html');
   const row = await pop.run(`document.querySelector('#recent .row').innerText`);
   check('kept: the popup says why', /smaller than 50000 KB \(your setting\)/.test(row) && /browser kept it/.test(row), row);
+  const fits = await pop.run(`[['1.13.0', '1.13.0'], ['1.12.0', '1.13.0'], ['1.13.0', undefined], ['1.10.0', '1.9.9']].map(([mine, theirs]) => olderOne({ version: '0.31.0', extension: theirs }, mine)).map((o) => o && o.extension)`);
+  check('the popup knows which of the two is older', JSON.stringify(fits) === '[null,true,false,false]' && (await pop.run(`document.getElementById('older').hidden`)), JSON.stringify(fits));
   await pop.run(`document.querySelector('#recent .sub button').click(); true`);
   const t = await waitFor('the options page', async () => (await cdp.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page' && x.url.endsWith('options.html#minSizeKB')));
   if (t) {
@@ -1869,6 +1874,14 @@ async function nameChecks() {
   await click('#titled');
   name = await nameOf(await added(before));
   check('a file link taken on click: the server’s name', name === 'Report x.pdf', name);
+
+  before = await ids();
+  await click('#hash');
+  name = await nameOf(await added(before));
+  check('a file named by its checksum gets the title of its page', name === 'links.bin', name);
+  const says = await inWorker(`[['videoplayback', '9f86d081884c7d659a2feaa0c55ad015.zip', '3f2504e0-4f89-11d3-9a0c-0305e82c3301.pdf', 'dQw4w9WgXcQaB3xZ7Lm2Kp0.mp4'],
+    ['videoplayback-guide.pdf', 'Ubuntu-24-04-desktop-amd64.iso', 'AnnualReport2024FinalVersion.docx', 'deadbeef.bin', 'holiday_photos_from_the_beach.zip', '20261223.log', '']].map((l) => l.map((n) => reidm.idOnly(n)))`);
+  check('what is a name and what only an id', says[0].every((x) => x) && !says[1].some((x) => x), JSON.stringify(says));
 
   // The dialog, answered before the server has said the name; and with a name of the user's own.
   await ask(true);
@@ -2320,6 +2333,19 @@ async function main() {
     JSON.stringify({ name: 'com.zektopic.reidm', description: 'test', type: 'stdio', path: path.join(BIN, `reidm-host${EXE}`), allowed_origins: [`chrome-extension://${EXT_ID}/`] }),
   );
   if (WIN) spawnSync('reg', ['add', HOST_KEY, '/ve', '/t', 'REG_SZ', '/d', hostFile, '/f']);
+  // Quit with "Not until I open it": the browser doesn't start it again; its user does.
+  await fetch(`${API}/api/shutdown`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: '{"until_opened": true}' });
+  await stopDaemon();
+  await openPage(`${onRoot()}/links`);
+  await click('#scripted');
+  check('quit until opened: the browser keeps a download', !!(await browserHas('next.bin', FILES['/dl/next'], 15000)) && !(await portOpen(61002)));
+  const pop = await extensionPage('popup.html');
+  await pop.run(`document.getElementById('start').click(); true`);
+  check('quit until opened: the popup’s Start reIDM opens it', !!(await waitFor('reIDM', async () => (await portOpen(61002)) && !fs.existsSync(path.join(DATA, 'not-until-opened')))));
+  await pop.close();
+  await forgetBrowserDownloads(['next']);
+  await openPage(`http://127.0.0.1:${SITE_PORT}/`);
+
   await stopDaemon();
   await inWorker('reidm.ping().then(i => !!i)');
   await click('#launched');

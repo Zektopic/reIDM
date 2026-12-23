@@ -243,7 +243,7 @@ Others start again. Settings aren't in that file.
 
 1. Remove the extension in each browser.
 2. In reIDM, turn off *Start reIDM when you sign in* (Options › General), then choose *File › Quit reIDM
-   completely*.
+   completely* and tick *Not until I open it* if it asks.
 3. Remove what reIDM registered with your browsers. In a terminal:
    - Windows: `& "$env:LOCALAPPDATA\Programs\reIDM\reidm.exe" uninstall-host` (in PowerShell)
    - macOS: `/Applications/reIDM.app/Contents/MacOS/reidm uninstall-host`

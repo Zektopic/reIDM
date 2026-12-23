@@ -14,6 +14,7 @@
 //! runs `App::logic`. Hovering over the icon doesn't wake it.
 
 use crate::i18n::{tr, trf};
+use crate::prefs::TrayLook;
 use crate::when_done::Action;
 use std::sync::mpsc::{Receiver, Sender};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -142,10 +143,34 @@ pub struct Tray {
     resume: MenuItem,
     commands: Receiver<Command>,
     shown: Option<State>,
+    pub look: TrayLook,
+}
+
+/// An arrow into a tray, in one colour on nothing: `size` pixels each way, as RGBA.
+fn plain(size: u32, colour: u8) -> Vec<u8> {
+    let inside = |x: f32, y: f32| {
+        let off = (x - 0.5).abs();
+        let shaft = off < 0.085 && (0.06..0.5).contains(&y);
+        let head = (0.40..0.70).contains(&y) && off < 0.29 * (0.70 - y) / 0.30;
+        let tray = off < 0.42 && (0.82..0.94).contains(&y) || (0.30..0.42).contains(&off) && (0.62..0.94).contains(&y);
+        shaft || head || tray
+    };
+    // Sixteen looks at each pixel make its edge.
+    let at = |p: u32, k: u32| (p as f32 + (k as f32 + 0.5) / 4.0) / size as f32;
+    (0..size * size)
+        .flat_map(|i| {
+            let hits = (0..16).filter(|k| inside(at(i % size, k % 4), at(i / size, k / 4))).count();
+            [colour, colour, colour, (hits * 255 / 16) as u8]
+        })
+        .collect()
 }
 
 /// The icon for the notification area: small, as it is drawn small.
-fn icon() -> Result<tray_icon::Icon, String> {
+fn icon(look: TrayLook) -> Result<tray_icon::Icon, String> {
+    if look != TrayLook::Colour {
+        let size = if cfg!(windows) { 32 } else { 64 };
+        return tray_icon::Icon::from_rgba(plain(size, if look == TrayLook::White { 255 } else { 0 }), size, size).map_err(|e| e.to_string());
+    }
     #[cfg(windows)]
     const PNG: &[u8] = include_bytes!("../../../packaging/icon/reidm-32.png");
     #[cfg(not(windows))]
@@ -156,7 +181,7 @@ fn icon() -> Result<tray_icon::Icon, String> {
 
 impl Tray {
     /// Put the icon in the notification area. Call on the window's thread (macOS requires it).
-    pub fn new(ctx: &egui::Context) -> Result<Tray, String> {
+    pub fn new(ctx: &egui::Context, look: TrayLook) -> Result<Tray, String> {
         let item = |c: Command, text: &str| MenuItem::with_id(c.id(), text, true, None);
         let show = item(Command::Show, tr("Show reIDM"));
         let add = item(Command::AddUrl, tr("Add URL…"));
@@ -176,15 +201,19 @@ impl Tray {
         install_handlers(tx, ctx.clone());
         // A name of its own: the library's default holds the process number, and KDE, which
         // remembers "always hidden" and "always shown" by it, forgot the choice at every start.
+        let image = icon(look)?;
         let icon = TrayIconBuilder::new()
             .with_id("reidm")
             .with_menu(Box::new(menu))
-            .with_icon(icon()?)
             .with_tooltip("reIDM")
-            .with_menu_on_left_click(cfg!(target_os = "macos"))
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Tray { _icon: icon, limiter, when_menu, when, pause, resume, commands, shown: None })
+            .with_menu_on_left_click(cfg!(target_os = "macos"));
+        // macOS draws a plain one in the menu bar's own colour.
+        #[cfg(target_os = "macos")]
+        let icon = if look == TrayLook::Colour { icon.with_icon(image) } else { icon.with_icon_templated(image) };
+        #[cfg(not(target_os = "macos"))]
+        let icon = icon.with_icon(image);
+        let icon = icon.build().map_err(|e| e.to_string())?;
+        Ok(Tray { _icon: icon, limiter, when_menu, when, pause, resume, commands, shown: None, look })
     }
 
     /// What was chosen in the menu since the last look.
@@ -259,6 +288,15 @@ mod tests {
         }
         assert_eq!(Command::from_id("when-done-reboot"), None);
         assert_eq!(Command::from_id("something else"), None);
+    }
+
+    #[test]
+    fn the_plain_icon_is_a_shape_in_one_colour() {
+        let i = plain(32, 255);
+        assert_eq!(i.len(), 32 * 32 * 4);
+        let alpha = |x: usize, y: usize| i[(y * 32 + x) * 4 + 3];
+        assert_eq!((alpha(16, 6), alpha(16, 28), alpha(1, 1), alpha(6, 8)), (255, 255, 0, 0), "the arrow, the tray, and nothing around them");
+        assert!(i.chunks(4).all(|p| p[..3] == [255; 3]));
     }
 
     #[test]

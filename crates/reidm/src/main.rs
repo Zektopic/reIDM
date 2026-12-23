@@ -1154,6 +1154,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     })?;
 
     let mgr = Manager::open(&data, dir.unwrap_or_else(default_download_dir), connections)?;
+    let _ = std::fs::remove_file(data.join(web::NOT_UNTIL_OPENED));
     mgr.carry_on();
     mgr.spawn_scheduler();
     // Finished torrents go on sharing where they left off.
