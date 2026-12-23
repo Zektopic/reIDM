@@ -283,6 +283,9 @@ impl App {
                     if it.status.is_active() && ui.button(tr("Pause")).clicked() {
                         cmd = Some("pause");
                     }
+                    if it.address_expired() && ui.button(tr("Refresh download address…")).clicked() {
+                        refresh = true;
+                    }
                     if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
@@ -292,7 +295,7 @@ impl App {
                     if ui.button("Open folder").clicked() {
                         cmd = Some("folder");
                     }
-                    if it.status != Status::Done && ui.button("Refresh address…").clicked() {
+                    if it.status != Status::Done && !it.address_expired() && ui.button("Refresh address…").clicked() {
                         refresh = true;
                     }
                     if ui.button("Restart…").clicked() {

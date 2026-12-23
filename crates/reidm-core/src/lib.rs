@@ -30,6 +30,7 @@ mod settings;
 mod space;
 mod store;
 pub mod torrent;
+mod trouble;
 pub mod update;
 
 pub use category::Category;
@@ -51,6 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use store::{Db, DbCell};
+use trouble::{accepted, is_busy, Trouble};
 
 const MIN_SPLIT: u64 = 1 << 20; // don't split files under 1 MiB
 /// Dynamic segmentation never hands a connection less than this: below it, the cost of a new
@@ -967,15 +969,6 @@ fn write_error(e: std::io::Error, part: &Path) -> anyhow::Error {
     anyhow::Error::new(e).context(format!("cannot write the download to {} — {what}", part.display()))
 }
 
-/// `429 Too Many Requests` / `503 Service Unavailable`: how servers that cap connections per
-/// client usually refuse an extra one.
-fn is_busy(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status).map(|s| s.as_u16()),
-        Some(429) | Some(503)
-    )
-}
-
 /// Sleep, but wake early when the download is stopped.
 async fn nap(d: Duration, cancel: &Cancel) {
     tokio::select! {
@@ -1500,7 +1493,7 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| anyhow!(trouble::explain(&e, false, &self.settings().proxy)))?;
         self.persisted().await;
         Ok(out)
     }
@@ -1539,7 +1532,7 @@ impl Manager {
         if ftp::is_ftp(&req.url) && req.media.is_none() {
             let size = match tokio::time::timeout(PROBE_LIMIT, ftp::check(&req.url, PROBE_LIMIT)).await {
                 Ok(r) => r?,
-                Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
+                Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
             };
             as_expected(size)?;
             return Ok(Checked::File(None, Listed::Unknown));
@@ -1563,7 +1556,7 @@ impl Manager {
         }
         let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &Self::headers(req))).await {
             Ok(r) => r?,
-            Err(_) => bail!("the server did not answer within {}s", PROBE_LIMIT.as_secs()),
+            Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
         };
         if opts.refuse_html && p.content_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("text/html") || t.eq_ignore_ascii_case("application/xhtml+xml")) {
             let named_html = url_key(&u).rsplit('/').next().is_some_and(|n| {
@@ -2550,7 +2543,7 @@ impl Manager {
             req.authorization = new.authorization;
         }
         self.cookie_policy(&mut req);
-        let p = self.probe(&req.url, &Self::headers(&req)).await.context("the new address could not be reached")?;
+        let p = self.probe(&req.url, &Self::headers(&req)).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
         Self::same_file(&item, &p)?;
 
         // Its connections are still using the old address.
@@ -2618,7 +2611,7 @@ impl Manager {
                 Ok(false) => Status::Paused,
                 Err(e) => {
                     tracing::warn!("download {id} failed: {e:#}");
-                    Status::Failed(format!("{e:#}"))
+                    Status::Failed(me.explain(id, &e))
                 }
             };
             let done = st == Status::Done;
@@ -2686,6 +2679,11 @@ impl Manager {
         });
     }
 
+    /// What went wrong with download `id`, and what to do about it.
+    fn explain(&self, id: u64, e: &anyhow::Error) -> String {
+        trouble::explain(e, self.get(id).is_some_and(|i| i.downloaded > 0), &self.settings().proxy)
+    }
+
     fn set_status(&self, id: u64, st: Status) {
         let mut db = self.0.db.lock().unwrap();
         if let Some(it) = db.items.get_mut(&id) {
@@ -2735,13 +2733,18 @@ impl Manager {
         h
     }
 
+    /// Send `rq`, a request to `url`, and wait for the head of its answer.
+    async fn answer(url: &str, within: Duration, rq: reqwest::RequestBuilder) -> Result<reqwest::Response, Trouble> {
+        match tokio::time::timeout(within, rq.send()).await {
+            Ok(r) => r.map_err(|e| Trouble::broken(url, e)),
+            Err(_) => Err(Trouble::silent(url, within)),
+        }
+    }
+
     /// One 1-byte ranged GET tells us size, range support, name and validators in one request.
     async fn probe(&self, url: &str, headers: &HeaderMap) -> Result<Probe> {
         let answer = self.0.settings.lock().unwrap().connect_timeout();
-        let r = match tokio::time::timeout(answer, self.http().get(url).headers(headers.clone()).header(header::RANGE, "bytes=0-0").send()).await {
-            Ok(r) => r?,
-            Err(_) => bail!("the server did not answer within {}s", answer.as_secs()),
-        };
+        let r = Self::answer(url, answer, self.http().get(url).headers(headers.clone()).header(header::RANGE, "bytes=0-0")).await?;
         // `416` is how a server reports "that range does not exist", which for `bytes=0-0`
         // means the resource is empty. Treating it as an error made zero-byte files
         // undownloadable. But only when it says that the file has 0 bytes: some servers answer so
@@ -2749,12 +2752,9 @@ impl Manager {
         let refused = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
         let empty = refused && r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split_once('/').is_some_and(|(_, total)| total.trim() == "0"));
         let r = match (refused, empty) {
-            (true, false) => match tokio::time::timeout(answer, self.http().get(url).headers(headers.clone()).send()).await {
-                Ok(r) => r?.error_for_status()?,
-                Err(_) => bail!("the server did not answer within {}s", answer.as_secs()),
-            },
+            (true, false) => accepted(Self::answer(url, answer, self.http().get(url).headers(headers.clone())).await?)?,
             (_, true) => r,
-            _ => r.error_for_status()?,
+            _ => accepted(r)?,
         };
         let partial = !empty && r.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let h = r.headers();
@@ -3358,10 +3358,7 @@ impl Manager {
             }
         }
         let resp = tokio::select! {
-            r = tokio::time::timeout(ctx.opts.connect_timeout(), rb.send()) => match r {
-                Ok(r) => r?,
-                Err(_) => bail!("the server did not answer within {}s", ctx.opts.connect_timeout_secs),
-            },
+            r = Self::answer(&ctx.url, ctx.opts.connect_timeout(), rb) => r?,
             _ = ctx.live.cancel.cancelled() => return Ok(()),
         };
         let resp = if ctx.resumable {
@@ -3374,7 +3371,7 @@ impl Manager {
             if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
                 return Err(ChangedOnServer("it no longer has the bytes being resumed".into()).into());
             }
-            let resp = resp.error_for_status()?;
+            let resp = accepted(resp)?;
             if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 bail!("server stopped honouring Range (HTTP {})", resp.status());
             }
@@ -3402,7 +3399,7 @@ impl Manager {
             }
             resp
         } else {
-            let resp = resp.error_for_status()?;
+            let resp = accepted(resp)?;
             // Without ranges every attempt starts again from byte 0, so a different length is a
             // different file, not a partial answer.
             if let (Some(size), Some(len)) = (ctx.size, resp.content_length()) {
@@ -3441,10 +3438,10 @@ impl Manager {
             let chunk = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Ok(End::Cancelled),
-                _ = &mut idle => break Err(anyhow!("no data received for {}s", idle_limit.as_secs())),
+                _ = &mut idle => break Err(Trouble::Quiet(format!("no data received for {}s", idle_limit.as_secs())).into()),
                 c = stream.next() => match c {
                     None => break Ok(End::Body),
-                    Some(Err(e)) => break Err(e.into()),
+                    Some(Err(e)) => break Err(Trouble::broken(&ctx.url, e).into()),
                     Some(Ok(c)) => c,
                 },
             };
@@ -3511,7 +3508,7 @@ impl Manager {
                 s.finished = true;
             }
         } else if !s.complete() {
-            bail!("connection closed early ({} bytes missing)", s.end + 1 - (s.start + s.done));
+            return Err(Trouble::Quiet(format!("the connection closed early ({} bytes missing)", s.end + 1 - (s.start + s.done))).into());
         }
         Ok(())
     }

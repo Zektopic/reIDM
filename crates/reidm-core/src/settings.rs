@@ -191,6 +191,12 @@ impl Proxy {
         Some(format!("{scheme}://{auth}{host}:{}", self.port))
     }
 
+    /// Whether `host` is one of the names reached directly. Networks in the list are not looked
+    /// at: this is for saying what went wrong, and the client does its own matching.
+    pub(crate) fn passes_by(&self, host: &str) -> bool {
+        self.bypass.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.')).any(|b| !b.is_empty() && (host == b || host.strip_suffix(b).is_some_and(|h| h.ends_with('.'))))
+    }
+
     /// The address reIDM's own connections use.
     pub fn url(&self) -> Option<String> {
         self.address(if self.remote_dns { "socks5h" } else { "socks5" })

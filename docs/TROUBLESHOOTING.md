@@ -117,14 +117,24 @@ it to see which extension that was (*Prism 1.3.1*, *MDM 0.6.0*).
 file at that address (a new version, a different size). reIDM stopped instead of joining the two.
 Choose **Restart** (right-click) to fetch the new one from the start.
 
-**A stopped download fails with `403`, `404` or `410` when resumed.** Its link has expired — signed
-CDN links often last minutes or hours. Use **Refresh download address…** and either paste a fresh
+**"The link has expired", or "the file is not at this address any more".** Signed links often last
+minutes or hours. Use **Refresh download address…** and either paste a fresh
 link or click the download link in the browser again; reIDM continues where it stopped.
 
-**The browser can download it, but reIDM gets `403`.** The site wants something the browser sends:
+**The browser can download it, but "the site refuses this link (HTTP 403)".** The site wants something the browser sends:
 cookies, a referrer, or a particular user agent. Downloads handed over by the extension carry all
 three. From the command line, pass `--cookie` and `--referer` to `reidm get`, or add the link
 through the browser (right-click › *Download with reIDM*).
+
+**reIDM can't connect, although the browser can.** The message says what it met; the service's log has
+the rest.
+
+| It says | What to do |
+|---|---|
+| *… could not be found* | the name in the address is wrong, or the computer is offline |
+| *this computer does not let reIDM connect* | a firewall or security program blocks it: allow `reidm` (`reidm.exe`) there. That is the service, not the window |
+| *the proxy … does not answer* | the proxy set in Options › Network isn't running |
+| *… does not take the connection*, *… does not answer* | the site is down, or a VPN, a proxy or a security program is in the way |
 
 **A YouTube download fails.** Its error is yt-dlp's own, in the list's tooltip and in
 Properties:

@@ -11,6 +11,7 @@
 //! once every six hours), for the first enabled account that supports it. Written from each
 //! service's public API documentation.
 
+use crate::trouble::Trouble;
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
@@ -193,7 +194,9 @@ fn service_error(service: Service, v: &serde_json::Value, status: reqwest::Statu
 
 /// One call: the answer as JSON, or the service's error.
 async fn call(a: &Account, rq: reqwest::RequestBuilder) -> Result<serde_json::Value> {
-    let r = tokio::time::timeout(ANSWER_WITHIN, rq.header(header::USER_AGENT, concat!("reIDM/", env!("CARGO_PKG_VERSION"))).send()).await.map_err(|_| anyhow!("{} did not answer", a.service.name()))?.with_context(|| format!("cannot reach {}", a.service.name()))?;
+    let r = tokio::time::timeout(ANSWER_WITHIN, rq.header(header::USER_AGENT, concat!("reIDM/", env!("CARGO_PKG_VERSION"))).send()).await
+        .map_err(|_| Trouble::Quiet(format!("{} did not answer", a.service.name())))?
+        .map_err(|e| Trouble::Quiet(format!("cannot reach {} ({:#})", a.service.name(), anyhow!(e.without_url()))))?;
     let status = r.status();
     let body = crate::torrent::read_capped(r, MAX_ANSWER, ANSWER_WITHIN, a.service.name()).await.unwrap_or_default();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);

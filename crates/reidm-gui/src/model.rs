@@ -269,8 +269,15 @@ impl Item {
                 let mut c = note.chars();
                 (c.next().map(|f| format!("{}{}…", f.to_uppercase(), c.as_str())).unwrap_or_default(), String::new())
             }
+            Status::Failed(e) => (self.status.label().to_string(), e.clone()),
             s => (s.label().to_string(), String::new()),
         }
+    }
+
+    /// It failed because its address no longer works, and a fresh one is all it needs: the
+    /// service says so.
+    pub fn address_expired(&self) -> bool {
+        matches!(&self.status, Status::Failed(e) if e.contains("Refresh download address"))
     }
 
     /// 0.0..=1.0, or `None` when the server never told us a size.
@@ -776,6 +783,10 @@ mod tests {
         assert_eq!(row(serde_json::json!({})).state_text().0, "Paused", "paused by the user");
         let bad = row(serde_json::json!({ "status": { "state": "Failed", "error": "checksum mismatch: expected 00, got 11" } }));
         assert_eq!(bad.state_text().0, "Checksum mismatch");
+        let why = "the link has expired (HTTP 403): get a fresh link with Refresh download address; what is here so far is kept";
+        let expired = row(serde_json::json!({ "status": { "state": "Failed", "error": why } }));
+        assert_eq!(expired.state_text(), ("Error".to_string(), why.to_string()), "the reason on hovering");
+        assert!(expired.address_expired() && !bad.address_expired() && !waiting.address_expired());
         assert_eq!(row(serde_json::json!({ "status": { "state": "Running" }, "note": "looking up the video" })).state_text().0, "Looking up the video…");
         let old = row(serde_json::json!({}));
         assert_eq!((old.order, old.checksum_ok, old.waiting_for_space), (None, None, false), "an older service's row");

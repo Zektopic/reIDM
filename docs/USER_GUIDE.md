@@ -276,9 +276,9 @@ again* in the *Download complete* window turns it off.
 
 ## Expired links: refreshing the address
 
-Many download links stop working after a while — signed CDN links, session links. A stopped
-download whose link has expired can carry on from where it was with a fresh link to the same
-file: **right-click › Refresh download address…**
+Many download links stop working after a while — signed CDN links, session links. The download then
+fails with *the link has expired*, and keeps what it has: it can carry on from where it was with a
+fresh link to the same file: **right-click › Refresh download address…**
 
 - **Paste the new address.** reIDM checks it is the same file — the same size — before switching,
   and refuses an address that leads to a different file.

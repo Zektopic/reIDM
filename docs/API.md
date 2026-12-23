@@ -124,7 +124,7 @@ Every download, in the order they were added. Cookies are never included.
 | `path` | where the finished file goes; while it runs, the data is in the temporary folder |
 | `size` | total bytes, or `null` while unknown |
 | `downloaded` | bytes so far |
-| `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}` |
+| `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}`: what happened and what to do about it, for people to read; it never contains the address |
 | `segments` | the byte ranges (`end` inclusive) and each one's progress; `active` while a connection is writing to it |
 | `resumable` | whether the server serves byte ranges |
 | `added`, `last_try`, `finished_at` | Unix times, in seconds |

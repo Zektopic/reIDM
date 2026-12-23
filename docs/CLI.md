@@ -207,7 +207,7 @@ Prints each download's number, state, progress and file, and under a failed one,
    3  Paused        4.0 MiB/?           /home/me/Downloads/stream.mp4
    4  Scheduled       0.0 B/?           /home/me/Downloads/backup.7z
    5  Failed          0.0 B/?           /home/me/Downloads/old.zip
-      HTTP status client error (404 Not Found) for url (https://example.com/old.zip)
+      the file is not there any more (HTTP 404): look for a new link on the page it came from
 ```
 
 The states are *Queued* (waiting for a free slot), *Running*, *Paused*, *Scheduled* (in the

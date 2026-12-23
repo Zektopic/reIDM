@@ -150,7 +150,7 @@ impl Manager {
             if let Some(t) = token.filter(|t| !t.is_empty()) {
                 rq = rq.bearer_auth(t);
             }
-            let r = rq.send().await.context("cannot reach the model hub")?;
+            let r = rq.send().await.map_err(reqwest::Error::without_url).context("cannot reach the model hub")?;
             match r.status().as_u16() {
                 401 | 403 => bail!("{} is gated or private: accept its terms on its page, and give your Hugging Face token (HF_TOKEN)", m.repo),
                 404 => bail!("there is no model {} (revision {})", m.repo, m.revision),
@@ -159,7 +159,7 @@ impl Manager {
             let next = r.headers().get(header::LINK).and_then(|l| l.to_str().ok()).and_then(|l| {
                 l.split(',').find(|p| p.contains("rel=\"next\"")).and_then(|p| p.split_once('<')).and_then(|(_, r)| r.split_once('>')).map(|(u, _)| u.to_string())
             });
-            let entries: Vec<serde_json::Value> = serde_json::from_slice(&crate::torrent::read_capped(r.error_for_status()?, 32 << 20, Duration::from_secs(30), "the list of files").await?).context("the hub's answer was not a list of files")?;
+            let entries: Vec<serde_json::Value> = serde_json::from_slice(&crate::torrent::read_capped(r.error_for_status().map_err(reqwest::Error::without_url)?, 32 << 20, Duration::from_secs(30), "the list of files").await?).context("the hub's answer was not a list of files")?;
             for e in entries {
                 if e["type"] != "file" {
                     continue;

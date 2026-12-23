@@ -418,6 +418,10 @@ impl App {
                                     if it.status.is_active() {
                                         pick(ui, tr("Pause"), CtxCmd::Stop);
                                     }
+                                    // What this one needs comes first: Resume would only be refused again.
+                                    if it.address_expired() {
+                                        pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
+                                    }
                                     if it.status.is_stopped() {
                                         pick(ui, tr("Resume"), CtxCmd::Start);
                                     }
@@ -432,7 +436,7 @@ impl App {
                                         pick(ui, tr("Choose files…"), CtxCmd::Props);
                                     }
                                     pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
-                                    if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() {
+                                    if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() && !it.address_expired() {
                                         pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
                                     }
                                     ui.separator();

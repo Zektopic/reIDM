@@ -77,7 +77,22 @@ fn tls() -> Result<AsyncRustlsConnector> {
 const GOODBYE: Duration = Duration::from_secs(2);
 
 fn silent(within: Duration) -> anyhow::Error {
-    anyhow!("the server did not answer within {}s", within.as_secs())
+    Trouble::Quiet(format!("the server did not answer within {}s", within.as_secs())).into()
+}
+
+/// `e`, met while doing `what`. A broken connection and an answer in the four hundreds (*too many
+/// users*, *file busy*), which is how FTP says "not now", may pass; a five hundred is a no.
+fn failed(what: impl std::fmt::Display, e: suppaftp::FtpError) -> anyhow::Error {
+    let not_now = match &e {
+        suppaftp::FtpError::ConnectionError(_) => true,
+        suppaftp::FtpError::UnexpectedResponse(r) => (400..500).contains(&r.status.code()),
+        _ => false,
+    };
+    if not_now {
+        Trouble::Quiet(format!("{what}: {e}")).into()
+    } else {
+        anyhow!("{what}: {e}")
+    }
 }
 
 /// One exchange with the server. The library waits for an answer for as long as the connection
@@ -97,7 +112,7 @@ async fn ask<T>(within: Duration, cancel: &Cancel, exchange: impl std::future::F
 fn said<T>(answer: suppaftp::FtpResult<T>) -> Result<Option<T>> {
     match answer {
         Ok(v) => Ok(Some(v)),
-        Err(suppaftp::FtpError::ConnectionError(e)) => bail!("the connection broke off: {e}"),
+        Err(suppaftp::FtpError::ConnectionError(e)) => Err(failed("the connection broke off", suppaftp::FtpError::ConnectionError(e))),
         Err(_) => Ok(None),
     }
 }
@@ -130,10 +145,10 @@ async fn reopen(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
 /// Connect, sign in, and switch to binary transfers.
 async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
     let connect = async {
-        let addr = tokio::net::lookup_host((t.host.as_str(), t.port)).await.ok().and_then(|mut a| a.next()).context("the server's name doesn't resolve")?;
-        let mut ftp = AsyncRustlsFtpStream::connect(addr).await.map_err(|e| anyhow!("cannot connect to {}:{}: {e}", t.host, t.port))?;
+        let addr = tokio::net::lookup_host((t.host.as_str(), t.port)).await.ok().and_then(|mut a| a.next()).ok_or_else(|| Trouble::Quiet(format!("{} could not be found", t.host)))?;
+        let mut ftp = AsyncRustlsFtpStream::connect(addr).await.map_err(|e| failed(format_args!("cannot connect to {}:{}", t.host, t.port), e))?;
         if t.secure {
-            ftp = ftp.into_secure(tls()?, &t.host).await.map_err(|e| anyhow!("the server would not secure the connection: {e}"))?;
+            ftp = ftp.into_secure(tls()?, &t.host).await.map_err(|e| failed("the server would not secure the connection", e))?;
         }
         Ok::<_, anyhow::Error>(ftp)
     };
@@ -141,7 +156,7 @@ async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
     // Servers behind NAT often name a private address for the data connection: use theirs.
     ftp.set_passive_nat_workaround(true);
     let sign_in = async {
-        ftp.login(&t.user, &t.password).await.map_err(|e| anyhow!("the server refused to sign in {}: {e}", t.user))?;
+        ftp.login(&t.user, &t.password).await.map_err(|e| failed(format_args!("the server refused to sign in {}", t.user), e))?;
         ftp.transfer_type(FileType::Binary).await.map_err(|e| anyhow!("{e}"))
     };
     tokio::time::timeout(within, sign_in).await.map_err(|_| silent(within))??;
@@ -244,7 +259,7 @@ impl Manager {
         live.progress.store(offset, Ordering::Relaxed);
 
         let Some(stream) = ask(within, &live.cancel, ftp.retr_as_stream(&t.path)).await? else { return Ok(false) };
-        let mut stream = stream.map_err(|e| anyhow!("the server would not send {}: {e}", t.path))?;
+        let mut stream = stream.map_err(|e| failed(format_args!("the server would not send {}", t.path), e))?;
         let idle_limit = opts.idle_timeout();
         let mut buf = vec![0u8; 64 * 1024];
         let mut done = offset;
@@ -254,8 +269,8 @@ impl Manager {
                 biased;
                 _ = live.cancel.cancelled() => break Ok(false),
                 r = tokio::time::timeout(idle_limit, stream.read(&mut buf)) => match r {
-                    Err(_) => break Err(anyhow!("no data received for {}s", idle_limit.as_secs())),
-                    Ok(Err(e)) => break Err(anyhow!("the transfer broke off: {e}")),
+                    Err(_) => break Err(Trouble::Quiet(format!("no data received for {}s", idle_limit.as_secs())).into()),
+                    Ok(Err(e)) => break Err(Trouble::Quiet(format!("the transfer broke off: {e}")).into()),
                     Ok(Ok(n)) => n,
                 },
             };
@@ -291,13 +306,13 @@ impl Manager {
                 // ended: a transfer it cut short keeps its bytes for the resume.
                 self.record_ftp(id, done, false);
                 if let Some(s) = size.filter(|s| *s != done) {
-                    bail!("the transfer ended at {done} of {s} bytes; resume to fetch the rest");
+                    return Err(Trouble::Quiet(format!("the transfer ended at {done} of {s} bytes")).into());
                 }
                 // Its word that this was all is needed only where the size isn't known. With every
                 // byte here, a server that never says so doesn't get to hold up the file.
                 if size.is_none() {
                     let Some(end) = ask(within, &live.cancel, stream.finish()).await? else { return Ok(false) };
-                    end.map_err(|e| anyhow!("the server did not confirm the transfer: {e}"))?;
+                    end.map_err(|e| failed("the server did not confirm the transfer", e))?;
                 } else {
                     let _ = tokio::time::timeout(GOODBYE, stream.finish()).await;
                 }
@@ -531,9 +546,9 @@ impl Manager {
     #[allow(clippy::too_many_arguments)]
     async fn fetch_ftp_range(&self, live: &Live, mut ftp: AsyncRustlsFtpStream, t: &Target, file: &std::fs::File, part: &Path, (i, from, end): (usize, u64, u64), opts: &Settings) -> Result<()> {
         let idle_limit = opts.idle_timeout();
-        ftp.resume_transfer(from as usize).await.map_err(|e| anyhow!("the server can't resume at {from}: {e}"))?;
+        ftp.resume_transfer(from as usize).await.map_err(|e| failed(format_args!("the server can't resume at {from}"), e))?;
         let Some(stream) = ask(opts.connect_timeout(), &live.cancel, ftp.retr_as_stream(&t.path)).await? else { return Ok(()) };
-        let mut stream = stream.map_err(|e| anyhow!("the server would not send {}: {e}", t.path))?;
+        let mut stream = stream.map_err(|e| failed(format_args!("the server would not send {}", t.path), e))?;
         let mut buf = vec![0u8; 64 * 1024];
         let mut off = from;
         while off <= end {
@@ -541,13 +556,13 @@ impl Manager {
                 biased;
                 _ = live.cancel.cancelled() => return Ok(()),
                 r = tokio::time::timeout(idle_limit, stream.read(&mut buf)) => match r {
-                    Err(_) => bail!("no data received for {}s", idle_limit.as_secs()),
-                    Ok(Err(e)) => bail!("the transfer broke off: {e}"),
+                    Err(_) => return Err(Trouble::Quiet(format!("no data received for {}s", idle_limit.as_secs())).into()),
+                    Ok(Err(e)) => return Err(Trouble::Quiet(format!("the transfer broke off: {e}")).into()),
                     Ok(Ok(n)) => n,
                 },
             };
             if n == 0 {
-                bail!("the server stopped sending at {off} of {}", end + 1);
+                return Err(Trouble::Quiet(format!("the server stopped sending at {off} of {}", end + 1)).into());
             }
             // Only this range: the server sends on to the end of the file.
             let take = (n as u64).min(end + 1 - off);

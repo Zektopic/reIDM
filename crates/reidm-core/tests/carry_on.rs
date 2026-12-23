@@ -170,9 +170,17 @@ fn a_service_that_keeps_crashing_leaves_the_downloads_to_the_user() {
         assert!(m.flush());
         id
     });
-    // Each run ends without a word, and with the download in line again.
+    // Each run ends in a crash, with the download in line again. (The list is saved first: here,
+    // unlike in a crash, the thread that saves it would outlive the run.)
+    let starts = d.0.join("state").join("starts");
     for n in 0..3 {
-        run(&d.0, |m| assert_eq!(m.carry_on(), 1, "start {n}"));
+        run(&d.0, |m| {
+            assert_eq!(m.carry_on(), 1, "start {n}");
+            let noted = std::fs::read(&starts).unwrap();
+            assert!(m.flush());
+            assert!(!starts.exists(), "a proper end");
+            std::fs::write(&starts, noted).unwrap();
+        });
     }
     run(&d.0, |m| {
         assert_eq!(m.carry_on(), 0);

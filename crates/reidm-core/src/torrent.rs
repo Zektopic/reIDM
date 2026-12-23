@@ -198,7 +198,7 @@ pub(crate) async fn read_capped(resp: reqwest::Response, cap: usize, stall: Dura
             Err(_) => bail!("the server stopped sending {what}"),
             Ok(None) => return Ok(out),
             Ok(Some(chunk)) => {
-                let chunk = chunk?;
+                let chunk = chunk.map_err(reqwest::Error::without_url)?;
                 if out.len() + chunk.len() > cap {
                     return Err(too_big());
                 }
@@ -272,8 +272,8 @@ impl Manager {
     /// Fetch a `.torrent` from the web, with the download's cookies, referer and user agent (a
     /// private tracker's site wants them), and at most [`MAX_TORRENT_FILE`] of it.
     pub(crate) async fn fetch_torrent_file(&self, req: &Request) -> Result<Vec<u8>> {
-        let r = self.http().get(req.url.trim()).headers(Self::headers(req)).timeout(Duration::from_secs(30)).send().await?.error_for_status()?;
-        read_capped(r, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
+        let r = self.http().get(req.url.trim()).headers(Self::headers(req)).timeout(Duration::from_secs(30)).send().await.map_err(|e| Trouble::broken(&req.url, e))?;
+        read_capped(accepted(r)?, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
     }
 
     /// At start-up: if the list has torrents still seeding, start the session so they carry on.
