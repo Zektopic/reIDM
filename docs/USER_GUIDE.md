@@ -337,6 +337,15 @@ that is there. If it stutters, the film needs more than your connection gives; p
 files from a web server; what yt-dlp or a torrent puts together can be played once it is finished. The address the
 player gets works for this one download, on this computer, until reIDM's service stops.
 
+**The same file on several servers.** In *Add URL*, put the addresses one a line and tick *More options ›
+These are one file, on several servers*; or drop a **Metalink** file (`.meta4`, `.metalink`, as Linux
+distributions publish them) on the window, or *Import list…* it. The first server is used, and when it gives
+up the next that has a file of the same size takes over. With a checksum (a Metalink file brings one) it goes
+on where the first stopped, and the finished file is checked; should the parts not fit together after all,
+it is fetched again from one server. Without a checksum it starts from the beginning, because nothing would
+show that both servers have the same file; so a server that is only busy is waited for first. Properties lists
+the other servers under *Also at*.
+
 **Moving downloads to another folder.** Select them, right-click › **Move to folder…** (or `reidm move 12 13
 --to FOLDER`). Finished files move there, and take a number if a file of that name is there already. To
 another drive a file is copied, the copy is read back and compared, and only then is the original deleted;
@@ -758,7 +767,7 @@ see reIDM's whole list, and can pause, resume and remove (a finished file is kep
   reIDM, a web page of another site can't. Turn it on to use AriaNg in a browser tab.
 - `reidm aria2 new-secret` makes a new secret; programs then need it.
 
-Not there: Metalink, changing a download's address (refresh it in reIDM instead), stopping reIDM
+Not there: changing a download's address (refresh it in reIDM instead), stopping reIDM
 from an aria2 program. Options reIDM has no counterpart for are accepted and ignored.
 
 **Click'n'Load.** Link-sharing sites offer a *Click'n'Load* button that sends a folder's links to

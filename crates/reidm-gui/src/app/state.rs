@@ -80,6 +80,8 @@ pub(super) struct AddState {
     pub(super) count: usize,
     /// *More options › Expected checksum*, as typed.
     pub(super) checksum: String,
+    /// The addresses are one file on several servers, not several files.
+    pub(super) same_file: bool,
 }
 
 impl AddState {

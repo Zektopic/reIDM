@@ -23,6 +23,8 @@ mod limiter;
 pub mod listfile;
 pub mod lists;
 pub mod media;
+pub mod metalink;
+mod mirrors;
 pub mod network;
 pub mod pages;
 pub mod play;
@@ -136,6 +138,9 @@ pub struct Request {
     /// cookies, and like them never shown back by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<String>,
+    /// Other addresses of the same file, for when this one gives up: see [`mirrors`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
 }
 
 /// How to add a download, beyond what to fetch.
@@ -1948,6 +1953,7 @@ impl Manager {
         if !matches!(u.scheme(), "http" | "https") && !torrent_ok && !ftp_ok {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
+        req.tidy_mirrors();
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
                 bail!("a checksum can only be checked for a single file downloaded from a web address, not a video or a torrent");
@@ -2014,6 +2020,9 @@ impl Manager {
             // As may a checksum, given the second time round.
             if it.request.checksum.is_none() && req.checksum.is_some() && it.status != Status::Done {
                 it.request.checksum = req.checksum.take();
+            }
+            if it.request.mirrors.is_empty() {
+                it.request.mirrors = std::mem::take(&mut req.mirrors);
             }
             if running.is_none() {
                 // The usual reason a download stopped is an expired session, and clicking the
@@ -2875,15 +2884,7 @@ impl Manager {
         // Checked while the download carries on: a link that turns out to be some other file
         // leaves it exactly as it was.
         let item = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
-        let mut req = item.request.clone();
-        // What signs in at the old site is nobody else's business. (The page the link was on is
-        // still where it was, and many servers want to hear of it.)
-        let old = url::Url::parse(&req.url).ok();
-        if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
-            req.cookie = None;
-            req.authorization = None;
-        }
-        req.url = u.to_string();
+        let mut req = item.request.moved_to(&u);
         if new.referer.is_some() {
             req.referer = new.referer;
         }
@@ -2959,7 +2960,13 @@ impl Manager {
             me.save();
             let began = Instant::now();
             // A panic would leave the download running for ever, and its place taken.
-            let res = std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again")));
+            let mut tried = mirrors::Tried::default();
+            let res = loop {
+                match std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again"))) {
+                    Err(e) if me.on_to_mirror(id, &live, &e, &mut tried).await => {}
+                    r => break r,
+                }
+            };
             let took = began.elapsed().as_secs();
             let mut again = None;
             let st = match res {

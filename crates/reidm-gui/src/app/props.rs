@@ -62,6 +62,9 @@ impl App {
                         }
                     });
                     ui.end_row();
+                    if let Some(m) = detail.as_ref().map(|d| &d.request.mirrors).filter(|m| !m.is_empty()) {
+                        row(ui, "Also at", m.join("   "));
+                    }
                     if let Some(r) = &it.request.referer {
                         row(ui, "Referer", r.clone());
                     }

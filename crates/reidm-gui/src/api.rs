@@ -455,7 +455,9 @@ impl Client {
 
     /// Queue many URLs, or entries with their own referer and cookie. One line per URL back.
     pub fn batch(&self, body: serde_json::Value) -> Result<Vec<BatchResult>, String> {
-        let v: serde_json::Value = self.post_json("/api/downloads/batch", body)?;
+        // A Metalink file's text, or addresses.
+        let path = if body.get("data").is_some() { "/api/metalink" } else { "/api/downloads/batch" };
+        let v: serde_json::Value = self.post_json(path, body)?;
         Ok(v["results"]
             .as_array()
             .into_iter()

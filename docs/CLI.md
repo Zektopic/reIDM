@@ -110,6 +110,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
+                 [--mirror URL]...
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -171,6 +172,10 @@ reidm batch 'https://example.com/archive.part*.rar' --from a --to f             
 reidm batch 'https://example.com/v*.mp4' --to 5 --dry-run                        # just print them
 ```
 
+`--mirror` names another web address of the same file, as often as there are any. When the first
+gives up, the next takes over: with `--checksum` it goes on where the first stopped, without one it
+starts again, since nothing would show that the two servers have the same file.
+
 ### `import`
 
 ```text
@@ -178,7 +183,8 @@ reidm import FILE [-d DIR] [--later]
 ```
 
 Queues every address in `FILE` (`-` reads standard input): one address per line, blank lines and
-`#` comments ignored.
+`#` comments ignored. A Metalink file (`.meta4`, `.metalink`) is read as one: its files, each with its
+servers and checksum.
 
 A whole list from `reidm export --full` (or the window's *Tasks › Export the whole list (.json)…*)
 comes back as it was: a finished download whose file is where the list says is listed as finished,

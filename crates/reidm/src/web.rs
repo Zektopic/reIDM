@@ -432,6 +432,9 @@ struct AddBody {
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
+    /// Other addresses of the same file, for when `url` gives up.
+    #[serde(default)]
+    mirrors: Vec<String>,
 }
 
 /// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
@@ -521,6 +524,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
+        mirrors: b.mirrors,
     };
     let req = match with_video(&app.mgr, req, b.media) {
         Ok(r) => r,
@@ -1623,7 +1627,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         media: None,
         torrent: None,
         checksum: b.checksum,
-        authorization: None,
+        ..Default::default()
     };
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
     // so is the new address of one that is waiting for it.
@@ -1738,6 +1742,40 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
         })
         .collect();
     Json(serde_json::json!({ "ok": true, "results": results })).into_response()
+}
+
+#[derive(Deserialize)]
+struct MetalinkBody {
+    /// The `.meta4` or `.metalink` file's text.
+    data: String,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    queue: Option<u32>,
+}
+
+/// Add every file a Metalink file lists, with its mirrors and checksum. Answers like a batch.
+async fn add_metalink(State(app): State<App>, h: HeaderMap, Json(b): Json<MetalinkBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    let reqs: Vec<Request> = match reidm_core::metalink::parse(&b.data) {
+        Ok(l) => l.into_iter().map(|r| Request { dir: dir.clone(), ..r }).collect(),
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
+    let (mgr, queue) = (app.mgr.clone(), chosen_queue(&app, b.queue));
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later: b.later, queue, ..Default::default() }))
+        .await
+        .into_iter()
+        .map(|(url, r)| match r {
+            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+        })
+        .collect();
+    Json(serde_json::json!({ "results": results })).into_response()
 }
 
 // ── batch and grabber ────────────────────────────────────────────────────
@@ -2736,6 +2774,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/rows", get(rows))
         .route("/api/downloads/bulk", post(bulk).layer(big(BATCH_BODY)))
         .route("/api/downloads/batch", post(add_batch).layer(big(BATCH_BODY)))
+        .route("/api/metalink", post(add_metalink).layer(big(BATCH_BODY)))
         .route("/api/downloads/:id", get(get_one).delete(remove))
         .route("/play/:code/:name", get(crate::play::serve))
         .route("/api/downloads/:id/play", post(play))

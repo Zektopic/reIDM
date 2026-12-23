@@ -220,6 +220,11 @@ fails with `checksum mismatch: expected sha256 …, got …` and where the file 
 checks the file again (for when the expected value was the wrong one), restarting it downloads
 it again. A video or a torrent can't be given one (`400`).
 
+`"mirrors": ["https://…", …]` (from 0.32) are other web addresses of the same file, up to 16. When one
+gives up, the next that has a file of that size takes over: where the last stopped when there is a
+`checksum` to prove that the parts belong together, from the first byte otherwise. The download's
+`request.url` is then the address in use, and `request.mirrors` the others.
+
 With `"media": { "format": "137+bestaudio/best[height<=1080]" }`, `url` is a page with a video
 and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
@@ -686,6 +691,12 @@ computer with the list, the options and, with `unfinished`, the data of unfinish
 `carried_on` (unfinished downloads that kept what they had) and `options`. Without `options`, only the list.
 Either answers `400` with the reason, and once it is done, which can take minutes.
 
+#### `POST /api/metalink`
+
+`{ "data": "<the .meta4 or .metalink file's text>", "dir", "later", "queue" }` (from 0.32) adds every
+file it lists, each from its best web server with the others as `mirrors`, and with its checksum.
+Answers like the batch add: `{ "results": [ { "url", "id", "outcome" } ] }`.
+
 #### `POST /api/import`
 
 That JSON back. A finished download whose file is at `path` is listed as finished; the others are
@@ -1061,7 +1072,7 @@ the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host
 | `getOption`, `changeOption` | `dir`, `out`, `max-download-limit` |
 | `getGlobalOption`, `changeGlobalOption` | `max-overall-download-limit`, `max-overall-upload-limit`, `max-concurrent-downloads`; others accepted and ignored |
 | `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished downloads off the list (files kept), and failed ones that have nothing yet; a failed one with part of its file stays, as it can still be resumed |
-| refused | `addMetalink`, `changeUri`, `shutdown`, `forceShutdown` |
+| refused | `changeUri`, `shutdown`, `forceShutdown` |
 
 ## Click'n'Load
 

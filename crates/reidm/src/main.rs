@@ -90,6 +90,10 @@ enum Cmd {
         /// download fails saying so. A single address only.
         #[arg(long, value_name = "ALGO:HEX")]
         checksum: Option<String>,
+        /// Another address of the same file (repeatable), for when the first gives up. With
+        /// `--checksum` it goes on where the first stopped, without it from the beginning.
+        #[arg(long, value_name = "URL", conflicts_with = "video")]
+        mirror: Vec<String>,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -1492,11 +1496,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum), .. } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, .. } if checksum.is_some() || !mirror.is_empty() => {
             let queue = queue_number(queue.as_deref()).await?;
-            let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
-            let sum = reidm_core::Checksum::parse(&sum)?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum });
+            let [url] = urls.as_slice() else { bail!("--checksum and --mirror make sense for a single address only") };
+            let sum = checksum.map(|s| reidm_core::Checksum::parse(&s)).transpose()?;
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -1515,7 +1519,7 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), .. } => {
             let (format, urls) = format_and_pages(format, urls)?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
@@ -1537,7 +1541,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1612,6 +1616,11 @@ async fn main() -> Result<()> {
                 for f in &r.failed {
                     eprintln!("not imported: {f}");
                 }
+                return Ok(());
+            }
+            if reidm_core::metalink::is_metalink(&text) {
+                let v = api_post("/api/metalink", serde_json::json!({ "data": text, "dir": dir, "later": later })).await?;
+                report_batch(&v);
                 return Ok(());
             }
             let urls = reidm_core::grabber::parse_url_list(&text);

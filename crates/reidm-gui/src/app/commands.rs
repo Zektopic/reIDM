@@ -369,7 +369,7 @@ impl App {
 
     /// Read URLs from a text file.
     pub(super) fn import_from_file(&mut self) {
-        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("Lists", &["txt", "list", "csv", "json"]) });
+        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("Lists", &["txt", "list", "csv", "json", "meta4", "metalink"]) });
     }
 
     /// Queue the downloads in a URL list.
@@ -394,6 +394,9 @@ impl App {
                         })
                     });
                     return;
+                }
+                if reidm_core::metalink::is_metalink(&text) {
+                    return self.queue_batch(serde_json::json!({ "data": text }), false, None);
                 }
                 self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
             }
