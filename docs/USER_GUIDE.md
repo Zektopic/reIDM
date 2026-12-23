@@ -483,7 +483,8 @@ down: Downloads › *When done* (see [The window](#the-window)), or `reidm when-
 
 reIDM's window follows the system's language when it is one of these, or the one picked in
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
-日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
+日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and 繁體中文 (also for a system set to
+Hong Kong or Macau). The menus, toolbar, sidebar,
 columns, statuses, the right-click menu, the notification-area icon's menu, the status bar and the common buttons are translated;
 the longer explanations in dialogs are in English for now. Options › General has the same choice.
 Letters the window's own font lacks, in these languages and in file names of any other, are drawn
@@ -829,7 +830,7 @@ or later.
 | Browser | whether the extension is connected, and *Set up…* |
 | A download in the browser starts reIDM again after I quit it | on. Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser |
 | Updates | *Check now*, and *Look for a new version when reIDM opens* (on). Off, reIDM asks GitHub nothing until you press *Check now* |
-| Language | the system's, or one of the [thirteen](#languages) |
+| Language | the system's, or one of the [fourteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |

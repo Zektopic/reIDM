@@ -118,7 +118,7 @@ you sign in. What you paused stays paused.
   [an API](docs/API.md), [AI agents](docs/AI_AGENTS.md),
   [aria2 and Click'n'Load](docs/USER_GUIDE.md#aria2-rpc-and-clicknload).
 
-The window's menus and buttons come in 13 languages; its longer explanations are in English.
+The window's menus and buttons come in 14 languages; its longer explanations are in English.
 
 <p align="center">
   <img src="docs/images/properties.png" alt="A download's properties: its address, size and speed, and a bar showing the part each connection fetches" width="49%">
