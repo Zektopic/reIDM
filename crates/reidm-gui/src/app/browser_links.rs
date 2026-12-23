@@ -124,6 +124,10 @@ pub(super) struct BrowserLinks {
     loading: Option<Receiver<Result<Vec<LinkList>, String>>>,
     /// How many lists the service had when they were last fetched.
     known: usize,
+    /// How many it had when the fetch on its way was started: `known` once that has worked.
+    asked: usize,
+    /// When a fetch last failed: it is tried again, but not on every frame.
+    failed: Option<Instant>,
     /// A choice on its way to the service.
     sending: Option<Receiver<Result<String, String>>>,
     /// The service's `show` counter last seen; `None` until the first answer.
@@ -154,6 +158,8 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok(lists)) => {
                     self.links.loading = None;
+                    self.links.known = self.links.asked;
+                    self.links.failed = None;
                     let first_changed = self.links.lists.first().map(|l| l.id) != lists.first().map(|l| l.id);
                     self.links.lists = lists;
                     if first_changed {
@@ -166,12 +172,13 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.links.loading = None;
+                    self.links.failed = Some(Instant::now());
                     self.toast(format!("Could not read the links from the browser: {e}"));
                 }
                 Err(_) => {}
             }
-        } else if offers != self.links.known {
-            self.links.known = offers;
+        } else if offers != self.links.known && self.links.failed.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.links.asked = offers;
             let c = self.client.with_timeout(Duration::from_secs(20));
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -242,7 +249,7 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .default_size(Vec2::new(720.0, 480.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_pos(ctx.content_rect().center() - Vec2::new(360.0, 250.0))
             .show(ctx, |ui| {
                 ui.label(RichText::new(&from).strong().color(p.text));
                 if let Some(t) = list.title.as_deref().filter(|t| !t.is_empty()) {
@@ -277,7 +284,7 @@ impl App {
                     label(ui, p, &format!("{n} of {} ticked", list.items.len()));
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show_rows(ui, 22.0, shown.len(), |ui, range| {
+                egui::ScrollArea::vertical().max_height(list_height(ui, 44.0)).auto_shrink([false, false]).show_rows(ui, 22.0, shown.len(), |ui, range| {
                     for &i in &shown[range] {
                         let it = &list.items[i];
                         ui.horizontal(|ui| {

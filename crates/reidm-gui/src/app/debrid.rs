@@ -29,6 +29,9 @@ pub(super) struct DebridWindow {
 
 impl App {
     pub(super) fn open_debrid(&mut self) {
+        if self.debrid.open {
+            return;
+        }
         self.debrid = DebridWindow { open: true, ..Default::default() };
         let c = self.client.with_timeout(Duration::from_secs(10));
         let (tx, rx) = std::sync::mpsc::channel();

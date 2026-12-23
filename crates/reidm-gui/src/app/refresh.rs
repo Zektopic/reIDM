@@ -56,6 +56,7 @@ impl App {
         if capture {
             r.error = None;
             r.capturing = true;
+            r.armed = false;
             self.cmd.run(move |c| {
                 let res = c.post(&format!("/api/downloads/{id}/refresh-capture"), serde_json::json!({}));
                 res.err().and_then(|e| {

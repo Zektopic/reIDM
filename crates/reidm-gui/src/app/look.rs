@@ -108,7 +108,7 @@ impl App {
                     if chosen {
                         ui.painter().circle_stroke(r.center(), 12.5, egui::Stroke::new(2.0, p.text));
                     }
-                    accessible(ui, &resp, p, egui::WidgetType::RadioButton, name, Some(chosen));
+                    accessible(ui, &resp, p, egui::Role::RadioButton, name, Some(chosen));
                     if resp.on_hover_text(name).clicked() {
                         prefs.accent = if c == theme::ACCENTS[0].1 { None } else { Some(c) };
                         changed = true;
@@ -154,14 +154,7 @@ impl App {
             label(ui, p, "A WAV file plays everywhere; others where the system's player knows them.");
         });
         if let Some(failed) = pick {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Sound", &["wav", "ogg", "mp3", "flac", "aiff", "m4a"]).pick_file() {
-                if failed {
-                    self.prefs.sound_failed = Sound::File(f);
-                } else {
-                    self.prefs.sound_done = Sound::File(f);
-                }
-                changed = true;
-            }
+            self.picker.open(ctx, PickFor::Sound { failed }, Ask::Open { title: "Choose a sound", filter: ("Sound", &["wav", "ogg", "mp3", "flac", "aiff", "m4a"]) });
         }
         if let Some((s, failed)) = test {
             crate::sound::play(&s, failed);

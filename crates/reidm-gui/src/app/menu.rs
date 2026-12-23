@@ -160,7 +160,12 @@ impl App {
                         }
                     });
                     ui.menu_button(tr("View"), |ui| {
-                        ui.checkbox(&mut self.prefs.dark, tr("Dark theme"));
+                        ui.menu_button(tr("Theme"), |ui| {
+                            if self.theme_choice(ui) {
+                                self.prefs.save();
+                                ui.close();
+                            }
+                        });
                         ui.checkbox(&mut self.cats_open, tr("Show categories"));
                         if ui
                             .add_enabled(self.vm.counts.ordered, egui::Checkbox::new(&mut self.prefs.queue_column, "Show each download's place in the queue (#)"))
@@ -189,25 +194,7 @@ impl App {
                             ui.close();
                         }
                         ui.menu_button(tr("Language"), |ui| {
-                            let mut pick: Option<Option<String>> = None;
-                            let sys = crate::i18n::system_language().and_then(|c| crate::i18n::LANGUAGES.iter().find(|(l, _)| *l == c)).map_or("English", |(_, n)| *n);
-                            if ui.radio(self.prefs.language.is_none(), format!("{} ({sys})", tr("System language"))).clicked() {
-                                pick = Some(None);
-                            }
-                            ui.separator();
-                            for (code, name) in crate::i18n::LANGUAGES {
-                                if ui.radio(self.prefs.language.as_deref() == Some(code), name).clicked() {
-                                    pick = Some(Some(code.to_string()));
-                                }
-                            }
-                            if let Some(choice) = pick {
-                                let code = choice.as_deref().or(crate::i18n::system_language()).unwrap_or("en");
-                                let lang = crate::i18n::set(code);
-                                if !crate::i18n::apply_fonts(ui.ctx(), lang) {
-                                    self.toast("This language needs a font with its characters (Noto Sans CJK): install one, and restart reIDM");
-                                }
-                                self.prefs.language = choice;
-                                self.prefs.save();
+                            if self.language_choice(ui) {
                                 ui.close();
                             }
                         });
@@ -248,6 +235,11 @@ impl App {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (txt, col) = if self.snap.connected { (tr("Ready"), p.ok) } else { (tr("Background service not running"), p.err) };
+                        // It answered before, so it has stopped: nothing else would start it again.
+                        if !self.snap.connected && !self.snap.service.version.is_empty() && ui.small_button(tr("Start it again")).clicked() {
+                            self.poller.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _ = self.poller.poke.send(());
+                        }
                         ui.label(RichText::new(txt).color(col).size(12.0));
                         // Painted: the bundled font has no reliable bullet glyph.
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());

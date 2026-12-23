@@ -21,7 +21,7 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .default_size(Vec2::new(760.0, 520.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_pos(ctx.content_rect().center() - Vec2::new(380.0, 270.0))
             .show(ctx, |ui| {
                 label(ui, p, "Page address");
                 ui.horizontal(|ui| {
@@ -90,7 +90,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                     // Only the rows in view are laid out: a deep scan can find thousands.
-                    egui::ScrollArea::vertical().max_height(280.0).show_rows(ui, 22.0, found.len(), |ui, range| {
+                    egui::ScrollArea::vertical().max_height(list_height(ui, 52.0)).auto_shrink([false, false]).show_rows(ui, 22.0, found.len(), |ui, range| {
                         for (i, f) in found.iter().enumerate().skip(range.start).take(range.len()) {
                             ui.horizontal(|ui| {
                                 if i < selected.len() {

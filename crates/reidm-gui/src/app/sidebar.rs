@@ -20,7 +20,7 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), egui::Sense::click());
                     icons::chevron(ui.painter(), egui::Rect::from_min_size(r.min + Vec2::new(2.0, 4.0), Vec2::splat(12.0)), p.text_dim, self.cats_open);
                     ui.painter().text(r.min + Vec2::new(18.0, 10.0), egui::Align2::LEFT_CENTER, tr("Categories"), egui::FontId::proportional(12.0), p.text_dim);
-                    accessible(ui, &resp, p, egui::WidgetType::CollapsingHeader, "Categories", Some(self.cats_open));
+                    accessible(ui, &resp, p, egui::Role::DisclosureTriangle, "Categories", Some(self.cats_open));
                     if resp.clicked() {
                         self.cats_open = !self.cats_open;
                     }
@@ -33,7 +33,7 @@ impl App {
                         let on_all = self.view == all;
                         ui.painter().text(r.min + Vec2::new(50.0, 11.0), egui::Align2::LEFT_CENTER, tr("All Downloads"), egui::FontId::proportional(12.5), if on_all { p.accent_fg } else { p.text });
                         ui.painter().text(r.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, self.vm.counts.total.to_string(), egui::FontId::proportional(12.0), p.text_dim);
-                        accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &format!("All Downloads, {}", self.vm.counts.total), Some(on_all));
+                        accessible(ui, &resp, p, egui::Role::Button, &format!("All Downloads, {}", self.vm.counts.total), Some(on_all));
                         if resp.clicked() {
                             // The chevron toggles; the label selects.
                             if ui.input(|i| i.pointer.interact_pos()).is_some_and(|pos| pos.x < r.min.x + 30.0) {
@@ -141,6 +141,6 @@ pub(super) fn tree_row_resp(ui: &mut egui::Ui, p: &Palette, indent: f32, label: 
         Some(n) => format!("{label}, {n}"),
         None => label.to_string(),
     };
-    accessible(ui, &resp, p, egui::WidgetType::SelectableLabel, &name, Some(on));
+    accessible(ui, &resp, p, egui::Role::Button, &name, Some(on));
     resp
 }

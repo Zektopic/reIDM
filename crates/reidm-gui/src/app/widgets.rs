@@ -6,6 +6,11 @@ pub(super) fn window(title: &str) -> egui::Window<'_> {
     egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
 }
 
+/// The height for a list that fills its window, down to the `footer` under it.
+pub(super) fn list_height(ui: &egui::Ui, footer: f32) -> f32 {
+    (ui.available_height() - footer).max(120.0)
+}
+
 pub(super) fn label(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).color(p.text_dim).size(12.0));
 }
@@ -45,7 +50,7 @@ pub(super) fn segment_map(ui: &mut egui::Ui, p: &Palette, it: &Item, segments: &
 
 /// A visible keyboard focus for widgets the window paints itself (egui draws one only for its
 /// own), and a name for screen readers, which can't read painted text.
-pub(super) fn accessible(ui: &egui::Ui, resp: &egui::Response, p: &Palette, typ: egui::WidgetType, name: &str, selected: Option<bool>) {
+pub(super) fn accessible(ui: &egui::Ui, resp: &egui::Response, p: &Palette, typ: egui::Role, name: &str, selected: Option<bool>) {
     let name = name.replace('\n', " ");
     resp.widget_info(|| match selected {
         Some(s) => egui::WidgetInfo::selected(typ, true, s, &name),

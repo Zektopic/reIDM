@@ -109,7 +109,7 @@ impl App {
     pub(super) fn clipboard_prompt(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(link) = self.clip_offers.front().cloned() else { return };
         let mut answer: Option<&str> = None;
-        egui::Area::new(egui::Id::new("clipboard-offer"))
+        egui::Area::new(egui::Id::unique("clipboard-offer"))
             .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -158,7 +158,7 @@ impl App {
         let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()));
         if hovering {
             let rect = ctx.content_rect();
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint"));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-hint"));
             let painter = ctx.layer_painter(layer);
             painter.rect_filled(rect, 0.0, p.bg.gamma_multiply(0.85));
             painter.rect_stroke(rect.shrink(12.0), 8.0, egui::Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);

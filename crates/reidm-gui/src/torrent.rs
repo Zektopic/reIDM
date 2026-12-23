@@ -108,7 +108,11 @@ impl TorrentWindow {
                         }
                     }
                     None => {
-                        ui.add(egui::TextEdit::singleline(&mut self.url).hint_text(hint).desired_width(480.0));
+                        if ui.add(egui::TextEdit::singleline(&mut self.url).hint_text(hint).desired_width(480.0)).changed() {
+                            // The files listed, and the ticks on them, are another torrent's.
+                            self.info = None;
+                            self.inspecting = None;
+                        }
                         if ui.button("Browse .torrent…").on_hover_text("Choose one or several").clicked() {
                             self.picker.open(ctx, (), crate::picker::Ask::OpenMany { title: "Add torrents", filter: ("Torrent", &["torrent"]) });
                         }
@@ -224,6 +228,7 @@ impl TorrentWindow {
     fn next_file(&mut self, api: &Client) -> bool {
         let Some(path) = self.pending.pop_front() else { return false };
         self.info = None;
+        self.file = None; // or one that can't be read would add the last one again
         self.picked.clear();
         self.left_out = 0;
         self.use_file(&path, api);
@@ -239,7 +244,11 @@ impl TorrentWindow {
                 self.info = None;
                 self.start_inspect(api);
             }
-            Err(e) => self.error = Some(format!("cannot read {}: {e}", path.display())),
+            Err(e) => {
+                self.file = None;
+                self.info = None;
+                self.error = Some(format!("cannot read {}: {e}", path.display()));
+            }
         }
     }
 
