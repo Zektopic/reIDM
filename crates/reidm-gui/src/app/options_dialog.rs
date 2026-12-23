@@ -680,6 +680,15 @@ impl App {
     /// Options › Torrents: how long to share, and how fast.
     fn torrents_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let f = &mut self.options.form;
+        if let Some(AdvValue::Flag(mut on)) = f.more("torrents") {
+            if ui.checkbox(&mut on, "Use torrents and magnet links").changed() {
+                f.set_more("torrents", AdvValue::Flag(on));
+            }
+            caption(ui, p, "Off, reIDM's torrent engine doesn't run: it connects to nobody, listens to nobody and shares nothing. Torrents under way pause, and new ones are refused.");
+            if !on {
+                ui.disable();
+            }
+        }
         section(ui, "When a torrent is complete");
         let seed_label = |r: f64| if r == 0.0 { "Stop: don't share it".to_string() } else if r < 0.0 { "Share it for as long as reIDM runs".into() } else { format!("Share it until it has sent {r}× its size") };
         egui::ComboBox::from_id_salt("seed").width(330.0).selected_text(seed_label(f.seed)).show_ui(ui, |ui| {

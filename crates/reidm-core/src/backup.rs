@@ -22,7 +22,7 @@ const MOST_RANGES: usize = 100_000;
 
 /// The options that go along; any other in a file is passed over.
 const OPTIONS: &[&str] = &[
-    "connections", "max_concurrent", "speed_limit", "limit_enabled", "schedule", "sort_by_category", "seed_ratio", "seed_hours", "seed_idle_minutes", "upload_limit", "torrent_leave_out", "torrent_trackers", "keep_server_date", "keep_statistics",
+    "connections", "max_concurrent", "speed_limit", "limit_enabled", "schedule", "sort_by_category", "seed_ratio", "torrents", "seed_hours", "seed_idle_minutes", "upload_limit", "torrent_leave_out", "torrent_trackers", "keep_server_date", "keep_statistics",
     "performance", "write_buffer_kib", "retries", "retry_wait_secs", "idle_timeout_secs", "connect_timeout_secs", "continue_at_start", "retry_failed", "keep_awake", "keep_awake_seeding",
     "min_free_space_mib", "video_subtitles", "video_auto_subtitles", "video_sponsorblock", "video_default", "video_metadata", "extract_archives", "extract_then_trash", "browser_cookies", "pause_when_metered",
     "data_quota_mib", "data_quota_per",

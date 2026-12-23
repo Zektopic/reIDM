@@ -430,6 +430,12 @@ port and the DHT are under *Advanced settings*):
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
 | Use the DHT to find peers (Advanced) | needed for most magnet links |
 
+**Without torrents.** Where using torrents is risky, or simply unwanted, untick *Use torrents and magnet
+links* at the top of Options › Torrents (or `reidm options torrents off`). The torrent engine then doesn't
+run: no port is open, no tracker or DHT is asked, nothing is shared, and the watched folder rests. Torrents
+under way pause, and a new magnet link or `.torrent` is refused with a word of why. Switched on again,
+*Resume* and *Seed again* carry on.
+
 The first time, **Windows Firewall** asks whether reIDM may accept connections: allow it, or
 others can't reach you and seeding does little. Removing a torrent with *delete the file* removes
 all of its files.

@@ -766,8 +766,7 @@ struct Inner {
     limiter: Arc<Limiter>,
     /// A download waiting for the browser to supply a fresh address, and until when.
     refresh: Mutex<Option<(u64, Instant)>>,
-    /// The BitTorrent session, started by the first torrent.
-    torrents: tokio::sync::OnceCell<Arc<librqbit::Session>>,
+    torrents: torrent::Engine,
     /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
     /// added in the same moment get one number, and the second takes the first one's place.
     adding_torrent: tokio::sync::Mutex<()>,
@@ -1364,7 +1363,7 @@ impl Manager {
             when_done: Mutex::default(),
             limiter,
             refresh: Mutex::new(None),
-            torrents: tokio::sync::OnceCell::new(),
+            torrents: Default::default(),
             adding_torrent: Default::default(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
@@ -1583,6 +1582,7 @@ impl Manager {
             s.effective_limit()
         };
         self.0.limiter.set_rate(limit);
+        self.torrents_switched();
         self.torrent_limits();
         self.0.stats.set_keep(self.0.settings.lock().unwrap().keep_statistics);
         self.queues_changed();
@@ -1954,6 +1954,9 @@ impl Manager {
         // .torrent file itself.
         if req.torrent.is_none() && req.media.is_none() && torrent::is_torrent_url(&req.url) {
             req.torrent = Some(TorrentRequest::default());
+        }
+        if req.torrent.is_some() {
+            self.torrents_allowed()?;
         }
         let torrent_ok = req.torrent.is_some() && u.scheme() == "magnet";
         let ftp_ok = matches!(u.scheme(), "ftp" | "ftps") && req.media.is_none() && req.torrent.is_none();

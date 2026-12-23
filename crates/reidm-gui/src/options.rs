@@ -315,7 +315,7 @@ pub struct OptionsForm {
 
 /// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
 /// text, or a list of lines.
-pub const MORE: &[&str] = &["torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
+pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
 
 /// One of [`MORE`]'s values, as edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -1143,7 +1143,7 @@ pub(crate) mod tests {
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
             "extract_then_trash": false, "archive_passwords": 2,
-            "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
+            "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

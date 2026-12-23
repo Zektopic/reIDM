@@ -667,3 +667,42 @@ async fn extra_trackers_hear_of_new_torrents_but_never_of_a_private_one() {
     m.update_settings(SettingsPatch { torrent_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
     assert_eq!(m.settings().torrent_folder_for("x.mkv"), m.settings().default_dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_nothing_listens_and_torrents_are_refused_until_it_is_on_again() {
+    let dir = tmp("switch");
+    let what = dir.join("seed").join("file.bin");
+    std::fs::create_dir_all(what.parent().unwrap()).unwrap();
+    std::fs::write(&what, vec![9u8; 3 << 20]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&what).await;
+    let m = quiet_manager(&dir);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    m.update_settings(SettingsPatch { torrent_port: Some(port), seed_ratio: Some(-1.0), ..Default::default() }).unwrap();
+    let id = m.add(from_peer(&dir, "a", &bytes, &hash, &peer)).unwrap();
+    assert_eq!(finished(&m, id).await.status, Status::Done);
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(listens() && m.get(id).unwrap().torrent.unwrap().seeding);
+    // One that is still looking for somebody.
+    let waiting = m.add(Request { url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&x.pe=127.0.0.1:9".into(), ..Default::default() }).unwrap();
+    wait_for("the other to start", || m.get(waiting).unwrap().status == Status::Running).await;
+
+    m.update_settings(SettingsPatch { torrents: Some(false), ..Default::default() }).unwrap();
+    wait_for("the port to close", || !listens()).await;
+    wait_for("the other to stop", || m.get(waiting).unwrap().status == Status::Paused).await;
+    assert!(!m.get(id).unwrap().torrent.unwrap().seeding);
+    for e in [
+        m.add(Request { url: "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567".into(), ..Default::default() }).unwrap_err(),
+        m.add_torrent_file(&bytes, None, vec![], None, Default::default()).unwrap_err(),
+        m.inspect_torrent(None, Some(bytes.clone())).await.unwrap_err(),
+        m.set_seeding(id, true).await.unwrap_err(),
+    ] {
+        assert!(e.to_string().contains("switched off"), "{e:#}");
+    }
+    m.resume(waiting).unwrap();
+    wait_for("resuming it to say why not", || matches!(&m.get(waiting).unwrap().status, Status::Failed(e) if e.contains("switched off"))).await;
+    assert!(!listens());
+
+    m.update_settings(SettingsPatch { torrents: Some(true), ..Default::default() }).unwrap();
+    m.set_seeding(id, true).await.unwrap();
+    assert!(listens() && m.get(id).unwrap().torrent.unwrap().seeding);
+}

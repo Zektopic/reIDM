@@ -543,6 +543,7 @@ a new speed limit included, to transfers already running.
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
+| `torrents` | whether torrents are used at all (on) (from 0.32). Off, the torrent engine doesn't run and nothing listens; torrents under way pause, sharing ends, and adding, inspecting or resuming one is refused with the reason. `/ext/ping` says it too |
 | `seed_hours`, `seed_idle_minutes` | stop sharing a finished torrent after this many hours of it, or once nobody has taken anything for this many minutes; 0 (the default) for no such limit (from 0.32). The first of these and `seed_ratio` that is reached counts |
 | `torrent_dir` | the folder torrents go to instead of the download folder, a full path; `""` for none (from 0.32). With `sort_by_category`, into their type's folder inside |
 | `torrent_trackers` | trackers new torrents are announced to besides their own, a list of `udp://`, `http://` or `https://` addresses (none) (from 0.32). Private torrents never are |

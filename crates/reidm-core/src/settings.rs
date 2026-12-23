@@ -317,6 +317,10 @@ pub struct Settings {
     /// Find torrents' peers through the DHT too, not only their trackers.
     #[serde(default = "yes")]
     pub torrent_dht: bool,
+    /// Torrents and magnet links may be used at all. Off, the torrent engine doesn't run: nothing listens,
+    /// nothing is announced or shared, and new torrents are refused.
+    #[serde(default = "yes")]
+    pub torrents: bool,
     /// Stop sharing a finished torrent once nobody has taken anything of it for this long; 0 to go on.
     #[serde(default)]
     pub seed_idle_minutes: u32,
@@ -602,6 +606,7 @@ impl Settings {
             upload_limit: 0,
             torrent_port: default_torrent_port(),
             torrent_dht: true,
+            torrents: true,
             seed_idle_minutes: 0,
             seed_hours: 0,
             torrent_trackers: Vec::new(),
@@ -860,6 +865,9 @@ impl Settings {
         if let Some(v) = patch.torrent_dht {
             self.torrent_dht = v;
         }
+        if let Some(v) = patch.torrents {
+            self.torrents = v;
+        }
         if let Some(v) = patch.seed_idle_minutes {
             self.seed_idle_minutes = v;
         }
@@ -1066,6 +1074,8 @@ pub struct SettingsPatch {
     pub torrent_port: Option<u16>,
     #[serde(default)]
     pub torrent_dht: Option<bool>,
+    #[serde(default)]
+    pub torrents: Option<bool>,
     #[serde(default)]
     pub seed_idle_minutes: Option<u32>,
     #[serde(default)]

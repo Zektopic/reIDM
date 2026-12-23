@@ -100,6 +100,25 @@ pub struct TorrentInfo {
     pub size: u64,
 }
 
+/// The BitTorrent session: started by the first torrent, ended when torrents are switched off.
+#[derive(Default)]
+pub(crate) struct Engine(std::sync::Mutex<Arc<tokio::sync::OnceCell<Arc<Session>>>>);
+
+impl Engine {
+    fn cell(&self) -> Arc<tokio::sync::OnceCell<Arc<Session>>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn get(&self) -> Option<Arc<Session>> {
+        self.cell().get().cloned()
+    }
+
+    /// The session, if there is one, which is no longer the one in use.
+    fn take(&self) -> Option<Arc<Session>> {
+        std::mem::take(&mut *self.0.lock().unwrap()).get().cloned()
+    }
+}
+
 fn is_magnet(url: &str) -> bool {
     url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
@@ -286,11 +305,47 @@ impl Manager {
         read_capped(accepted(r)?, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
     }
 
+    /// Fails when torrents are switched off.
+    pub(crate) fn torrents_allowed(&self) -> Result<()> {
+        if !self.0.settings.lock().unwrap().torrents {
+            bail!("torrents are switched off in reIDM (Options › Torrents)");
+        }
+        Ok(())
+    }
+
+    /// After a change of the settings: with torrents switched off, end the engine and all that it
+    /// does. The torrents being downloaded stop as if paused; what was shared no longer is.
+    pub(crate) fn torrents_switched(&self) {
+        if self.torrents_allowed().is_ok() {
+            return;
+        }
+        let Some(s) = self.0.torrents.take() else { return };
+        // The next session is told its limits anew.
+        self.0.torrent_up_bps.store(u64::MAX, Ordering::Relaxed);
+        self.0.torrent_down_bps.store(u64::MAX, Ordering::Relaxed);
+        {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let theirs: Vec<u64> = db.items.values().filter(|i| i.request.torrent.is_some()).map(|i| i.id).collect();
+            for id in theirs {
+                if let Some(l) = live.get(&id) {
+                    l.cancel.set();
+                }
+                if let Some(t) = db.items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
+                    t.seeding = false;
+                    t.peers = 0;
+                }
+            }
+        }
+        tracing::info!("torrents are switched off; the torrent engine ends");
+        tokio::spawn(async move { s.stop().await });
+    }
+
     /// At start-up: if the list has torrents still seeding, start the session so they carry on.
     /// (Unfinished ones start with their turn in the queue.)
     pub async fn resume_seeding(&self) {
         let seeding = self.0.db.lock().unwrap().items.values().any(|i| i.status == Status::Done && i.torrent.as_ref().is_some_and(|t| t.seeding));
-        if seeding {
+        if seeding && self.torrents_allowed().is_ok() {
             if let Err(e) = self.session().await {
                 tracing::warn!("torrents can't seed: {e:#}");
             }
@@ -299,10 +354,11 @@ impl Manager {
 
     /// The torrent session, started the first time a torrent needs it.
     pub(crate) async fn session(&self) -> Result<Arc<Session>> {
-        let init = self
-            .0
-            .torrents
-            .get_or_try_init(|| async {                let settings = self.settings();
+        self.torrents_allowed()?;
+        let cell = self.0.torrents.cell();
+        let init = cell
+            .get_or_try_init(|| async {
+                let settings = self.settings();
                 let dir = self.data_dir().join("torrents");
                 std::fs::create_dir_all(&dir)?;
                 let dht = || librqbit::DhtSessionConfig {
@@ -339,10 +395,10 @@ impl Manager {
                 };
                 self.reconcile(&session).await;
                 // The background work holds the manager weakly, and ends with it.
-                let me = Arc::downgrade(&self.0);
-                tokio::spawn(async move { watch_seeding(me).await });
-                let me = Arc::downgrade(&self.0);
-                tokio::spawn(async move { share_the_limit(me).await });
+                let (me, s) = (Arc::downgrade(&self.0), Arc::downgrade(&session));
+                tokio::spawn(async move { watch_seeding(me, s).await });
+                let (me, s) = (Arc::downgrade(&self.0), Arc::downgrade(&session));
+                tokio::spawn(async move { share_the_limit(me, s).await });
                 anyhow::Ok(session)
             });
         // Nothing else in reIDM can cancel this; without a limit a network stack that never
@@ -351,6 +407,11 @@ impl Manager {
         let s = tokio::time::timeout(OP_WAIT, init)
             .await
             .map_err(|_| anyhow!("the torrent engine did not start within {}s", OP_WAIT.as_secs()))??;
+        // Switched off while it started: nobody else knows of it.
+        if let Err(e) = self.torrents_allowed() {
+            s.stop().await;
+            return Err(e);
+        }
         Ok(s.clone())
     }
 
@@ -830,7 +891,7 @@ impl Manager {
         let delete_files = how == Delete::ForGood;
         let hash = t.info_hash.clone();
         let tx = self.mark_forgetting(&hash);
-        let Some(s) = self.0.torrents.get().cloned() else {
+        let Some(s) = self.0.torrents.get() else {
             if delete_files {
                 delete_recorded_files(&t, &item_path);
             }
@@ -955,7 +1016,7 @@ impl Manager {
     /// `….torrent.invalid`. A file changed in the last two seconds may still be being written,
     /// and waits for the next look. Returns how many were added.
     pub async fn check_watched_folder(&self) -> usize {
-        let Some(dir) = self.settings().torrent_watch_dir else { return 0 };
+        let Some(dir) = self.settings().torrent_watch_dir.filter(|_| self.torrents_allowed().is_ok()) else { return 0 };
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.add_watched(&dir)).await.unwrap_or(0)
     }
@@ -1180,7 +1241,7 @@ const COUNTS_EVERY: Duration = Duration::from_secs(60);
 
 /// Finished torrents that are seeding: keep their numbers current, and stop each once it has
 /// shared as much as the share ratio says. Ends when the manager does.
-async fn watch_seeding(me: std::sync::Weak<Inner>) {
+async fn watch_seeding(me: std::sync::Weak<Inner>, session: std::sync::Weak<Session>) {
     // Those stopped while downloads are held (a metered connection, a data quota used up).
     let mut waiting: HashSet<u64> = HashSet::new();
     // By download: how long it was shared since that was last written down, what it had sent, and
@@ -1191,7 +1252,11 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let Some(inner) = me.upgrade() else { return };
         let m = Manager(inner);
-        let Some(s) = m.0.torrents.get().cloned() else { continue };
+        let Some(s) = m.0.torrents.get().or(session.upgrade()) else { return };
+        // Torrents were switched off; another session has another of these.
+        if !std::ptr::eq(session.as_ptr(), Arc::as_ptr(&s)) {
+            return;
+        }
         let settings = m.settings();
         let since = looked.elapsed();
         looked = Instant::now();
@@ -1258,13 +1323,17 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
 /// Keep the torrents within their share of the global download limit as downloads come and
 /// go, and count what they fetch against the allowance reIDM's own connections draw from, so
 /// those leave room for it. Ends when the manager does.
-async fn share_the_limit(me: std::sync::Weak<Inner>) {
+async fn share_the_limit(me: std::sync::Weak<Inner>, session: std::sync::Weak<Session>) {
     let mut fetched: Option<u64> = None;
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let Some(inner) = me.upgrade() else { return };
         let m = Manager(inner);
-        let Some(s) = m.0.torrents.get().cloned() else { continue };
+        let Some(s) = m.0.torrents.get().or(session.upgrade()) else { return };
+        // Torrents were switched off; another session has another of these.
+        if !std::ptr::eq(session.as_ptr(), Arc::as_ptr(&s)) {
+            return;
+        }
         m.torrent_limits();
         let now = s.stats_snapshot().counters.fetched_bytes;
         if let Some(before) = fetched {

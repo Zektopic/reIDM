@@ -1495,6 +1495,8 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "max_concurrent": s.max_concurrent,
         // Video pages can be handed over for yt-dlp to resolve (`media` in /ext/add).
         "media": true,
+        // Whether magnet links and .torrent files are taken; without it, they are.
+        "torrents": s.torrents,
         // A quality can be left to the settings, or named (from 0.31).
         "media_default": true,
         // Where each type of file goes, for the extension's "Download file info" dialog; the folders
@@ -1960,6 +1962,8 @@ struct SettingsBody {
     #[serde(default)]
     torrent_dht: Option<bool>,
     #[serde(default)]
+    torrents: Option<bool>,
+    #[serde(default)]
     seed_idle_minutes: Option<u32>,
     #[serde(default)]
     seed_hours: Option<u32>,
@@ -2281,6 +2285,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["torrents"] = s.torrents.into();
     out["seed_idle_minutes"] = s.seed_idle_minutes.into();
     out["seed_hours"] = s.seed_hours.into();
     out["torrent_trackers"] = serde_json::json!(s.torrent_trackers);
@@ -2356,6 +2361,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
         torrent_dht: b.torrent_dht,
+        torrents: b.torrents,
         seed_idle_minutes: b.seed_idle_minutes,
         seed_hours: b.seed_hours,
         torrent_trackers: b.torrent_trackers,
