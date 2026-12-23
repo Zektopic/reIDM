@@ -166,7 +166,7 @@ impl App {
                             w.sel = w.forms.len() - 1;
                             w.preview = None;
                         }
-                        if ui.add_enabled(!w.forms.is_empty(), egui::Button::new("Delete")).on_hover_text("What it added stays in the list").clicked() {
+                        if ui.add_enabled(!w.forms.is_empty(), egui::Button::new(tr("Delete"))).on_hover_text("What it added stays in the list").clicked() {
                             w.forms.remove(w.sel);
                             w.sel = w.sel.saturating_sub(1);
                             w.preview = None;

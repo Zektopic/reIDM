@@ -18,10 +18,20 @@ pub enum Col {
     Rate,
     LastTry,
     Address,
+    Folder,
+    Added,
+    Finished,
+    /// How long a finished download took, and its average speed over that time.
+    Taken,
+    Average,
 }
 
 impl Col {
-    pub const ALL: [Col; 7] = [Col::Name, Col::Size, Col::Status, Col::TimeLeft, Col::Rate, Col::LastTry, Col::Address];
+    /// Every column there is, in the usual order.
+    pub const ALL: [Col; 12] =
+        [Col::Name, Col::Size, Col::Status, Col::TimeLeft, Col::Rate, Col::LastTry, Col::Address, Col::Folder, Col::Added, Col::Finished, Col::Taken, Col::Average];
+    /// The ones a new list shows; the others are there for whoever ticks them.
+    pub const USUAL: [Col; 7] = [Col::Name, Col::Size, Col::Status, Col::TimeLeft, Col::Rate, Col::LastTry, Col::Address];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -32,12 +42,27 @@ impl Col {
             Col::Rate => crate::i18n::tr("Transfer Rate"),
             Col::LastTry => crate::i18n::tr("Last Try"),
             Col::Address => crate::i18n::tr("Address"),
+            Col::Folder => crate::i18n::tr("Saved to"),
+            Col::Added => crate::i18n::tr("Added"),
+            Col::Finished => crate::i18n::tr("Completed"),
+            Col::Taken => crate::i18n::tr("Time taken"),
+            Col::Average => crate::i18n::tr("Average speed"),
         }
     }
 }
 
-fn all_columns() -> Vec<Col> {
-    Col::ALL.to_vec()
+/// How many recent folders are kept.
+const RECENT: usize = 8;
+
+fn usual_columns() -> Vec<Col> {
+    Col::USUAL.to_vec()
+}
+
+/// The columns this version knows: one that a newer version added is passed over, rather than
+/// costing the whole file.
+fn known_columns<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Col>, D::Error> {
+    let names = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(names.into_iter().filter_map(|n| serde_json::from_value(n).ok()).collect())
 }
 
 /// A sound for a finished or failed download.
@@ -110,6 +135,9 @@ pub struct Prefs {
     /// there is a tray and the *Download complete* window where there isn't.
     #[serde(default)]
     pub on_finish: Option<OnFinish>,
+    /// Types of file that open by themselves when they finish, as typed: `pdf, epub`.
+    #[serde(default)]
+    pub open_types: String,
     /// Say so when a download fails, the same way.
     #[serde(default = "yes")]
     pub notify_failures: bool,
@@ -126,12 +154,15 @@ pub struct Prefs {
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
+    /// The folders last saved into, newest first, for the *Recent* button beside a folder.
+    #[serde(default)]
+    pub recent_dirs: Vec<String>,
     /// The welcome has been seen (or skipped). A `gui.json` from before it existed means
     /// reIDM has been used already, so it reads as seen.
     #[serde(default = "yes")]
     pub welcomed: bool,
     /// The list's columns, in order; the ones left out are hidden. *File Name* is always there.
-    #[serde(default = "all_columns")]
+    #[serde(default = "usual_columns", deserialize_with = "known_columns")]
     pub columns: Vec<Col>,
     /// The sidebar's sections shown: categories, queues, grabber.
     #[serde(default = "yes")]
@@ -172,14 +203,16 @@ impl Default for Prefs {
             minimize_to_tray: false,
             tray_notified: false,
             on_finish: None,
+            open_types: String::new(),
             notify_failures: true,
             watch_clipboard: false,
             speed_in_bits: false,
             software_drawing: false,
             queue_column: false,
+            recent_dirs: Vec::new(),
             // Only when there is no gui.json at all: a first run.
             welcomed: false,
-            columns: all_columns(),
+            columns: usual_columns(),
             side_categories: true,
             side_queues: true,
             side_grabber: true,
@@ -193,12 +226,16 @@ impl Default for Prefs {
     }
 }
 
-fn path() -> std::path::PathBuf {
+/// The data folder; each test has its own, never that of whoever runs them.
+pub fn data_dir() -> std::path::PathBuf {
     if cfg!(test) {
-        // Never the preferences of whoever runs the tests.
-        return std::env::temp_dir().join(format!("reidm-gui-test-{}.json", std::process::id()));
+        return std::env::temp_dir().join("reidm-gui-test").join(format!("{}-{:?}", std::process::id(), std::thread::current().id()));
     }
-    reidm_core::default_data_dir().join("gui.json")
+    reidm_core::default_data_dir()
+}
+
+fn path() -> std::path::PathBuf {
+    data_dir().join("gui.json")
 }
 
 /// Where eframe keeps the window's size and place, the zoom and the column widths: beside
@@ -240,6 +277,7 @@ impl Prefs {
         self.minimize_to_tray = before.minimize_to_tray;
         self.on_finish = before.on_finish;
         self.notify_failures = before.notify_failures;
+        self.open_types = before.open_types.clone();
         self.software_drawing = before.software_drawing;
         self.speed_in_bits = before.speed_in_bits;
         self.clipboard = before.clipboard;
@@ -258,6 +296,30 @@ impl Prefs {
             out.insert(0, Col::Name);
         }
         out
+    }
+
+    /// Downloads were saved into `dir`: first of the recent folders. Says whether that changed them.
+    pub fn saved_into(&mut self, dir: &str) -> bool {
+        if self.recent_dirs.first().is_some_and(|d| d == dir) {
+            return false;
+        }
+        self.recent_dirs.retain(|d| d != dir);
+        self.recent_dirs.insert(0, dir.to_string());
+        self.recent_dirs.truncate(RECENT);
+        true
+    }
+
+    /// Show a hidden column, after the one it usually follows, or hide a shown one.
+    pub fn toggle_column(&mut self, c: Col) {
+        let mut cols = self.columns();
+        if cols.contains(&c) {
+            cols.retain(|x| *x != c);
+        } else {
+            let usual = Col::ALL.iter().position(|x| *x == c).unwrap_or(0);
+            let after = Col::ALL[..usual].iter().rev().find_map(|x| cols.iter().position(|y| y == x));
+            cols.insert(after.map_or(cols.len(), |i| i + 1), c);
+        }
+        self.columns = cols;
     }
 
     /// What a finished download does.
@@ -287,8 +349,34 @@ mod tests {
         p.columns = vec![Col::Address, Col::Name];
         assert_eq!(p.columns(), vec![Col::Address, Col::Name], "but it can move");
         let old: Prefs = serde_json::from_str("{\"dark\":true}").unwrap();
-        assert_eq!(old.columns(), Col::ALL.to_vec(), "a gui.json from before shows every column");
+        assert_eq!(old.columns(), Col::USUAL.to_vec(), "a gui.json from before shows the usual ones");
         assert!(old.sidebar && old.side_queues && old.accent.is_none() && old.sound_done == Sound::Off);
+    }
+
+    #[test]
+    fn a_column_comes_back_where_it_usually_is_and_one_nobody_knows_costs_nothing() {
+        let mut p = Prefs { columns: vec![Col::Address, Col::Name, Col::Status], ..Prefs::default() };
+        p.toggle_column(Col::Size);
+        assert_eq!(p.columns, vec![Col::Address, Col::Name, Col::Size, Col::Status], "after File Name");
+        p.toggle_column(Col::Added);
+        assert_eq!(p.columns, vec![Col::Address, Col::Added, Col::Name, Col::Size, Col::Status], "after the nearest one shown");
+        p.toggle_column(Col::Status);
+        p.toggle_column(Col::Name);
+        assert_eq!(p.columns(), vec![Col::Name, Col::Address, Col::Added, Col::Size], "File Name stays");
+        let newer: Prefs = serde_json::from_str(r#"{"dark":true,"columns":["Name","Mood","Finished"]}"#).unwrap();
+        assert!(newer.dark);
+        assert_eq!(newer.columns, vec![Col::Name, Col::Finished]);
+    }
+
+    #[test]
+    fn recent_folders_are_kept_newest_first_each_once() {
+        let mut p = Prefs::default();
+        for i in 0..10 {
+            assert!(p.saved_into(&format!("/dl/{i}")));
+        }
+        assert_eq!((p.recent_dirs.len(), p.recent_dirs[0].as_str()), (8, "/dl/9"));
+        assert!(p.saved_into("/dl/5") && !p.saved_into("/dl/5"), "nothing to write the second time");
+        assert_eq!(p.recent_dirs, ["/dl/5", "/dl/9", "/dl/8", "/dl/7", "/dl/6", "/dl/4", "/dl/3", "/dl/2"]);
     }
 
     #[test]

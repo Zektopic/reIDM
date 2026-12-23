@@ -50,7 +50,19 @@ struct Current {
     map: HashMap<String, &'static str>,
 }
 
+#[cfg(not(test))]
 static CURRENT: RwLock<Option<Current>> = RwLock::new(None);
+// In the tests each thread has its own language, so that one can look at the window in Russian
+// while the others read it in English.
+#[cfg(test)]
+thread_local!(static CURRENT: &'static RwLock<Option<Current>> = Box::leak(Box::new(RwLock::new(None))));
+
+fn current() -> &'static RwLock<Option<Current>> {
+    #[cfg(test)]
+    return CURRENT.with(|c| *c);
+    #[cfg(not(test))]
+    &CURRENT
+}
 
 /// `de_DE.UTF-8`, `pt-BR`, `zh_Hans_CN`, `zh-TW` → the language offered for it, if any.
 pub fn match_language(tag: &str) -> Option<&'static str> {
@@ -111,13 +123,13 @@ pub fn set(code: &str) -> &'static str {
     let map = catalog(found).and_then(|text| serde_json::from_str::<HashMap<String, String>>(text).ok()).unwrap_or_default();
     // Leaked once per language change: a few kilobytes, for strings the window borrows forever.
     let map = map.into_iter().map(|(k, v)| (k, &*Box::leak(v.into_boxed_str()))).collect();
-    *CURRENT.write().unwrap_or_else(|p| p.into_inner()) = Some(Current { map });
+    *current().write().unwrap_or_else(|p| p.into_inner()) = Some(Current { map });
     found
 }
 
 /// `s` in the language in use; `s` itself when there is no translation.
 pub fn tr(s: &'static str) -> &'static str {
-    match &*CURRENT.read().unwrap_or_else(|p| p.into_inner()) {
+    match &*current().read().unwrap_or_else(|p| p.into_inner()) {
         Some(c) => c.map.get(s).copied().unwrap_or(s),
         None => s,
     }
@@ -125,7 +137,12 @@ pub fn tr(s: &'static str) -> &'static str {
 
 /// `template` in the language in use, with each `{name}` replaced by its value.
 pub fn trf(template: &'static str, args: &[(&str, &str)]) -> String {
-    let mut s = tr(template).to_string();
+    filled(tr(template), args)
+}
+
+/// `template` as it is, with each `{name}` replaced by its value.
+pub fn filled(template: &str, args: &[(&str, &str)]) -> String {
+    let mut s = template.to_string();
     for (name, value) in args {
         s = s.replace(&format!("{{{name}}}"), value);
     }
@@ -215,7 +232,6 @@ mod tests {
 
     #[test]
     fn a_translation_is_found_and_english_stays_english() {
-        // The catalog itself, not `set`: the window's language is shared by every test running.
         let de: HashMap<String, String> = serde_json::from_str(catalog("de").unwrap()).unwrap();
         assert_eq!(de["Pause"], "Anhalten");
         assert!(catalog("en").is_none(), "English is the source");

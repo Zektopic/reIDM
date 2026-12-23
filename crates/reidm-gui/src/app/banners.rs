@@ -40,7 +40,7 @@ impl App {
                         ui.label(RichText::new(format!("({name})")).color(p.text_dim).size(12.0));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Dismiss").clicked() {
+                        if ui.small_button(tr("Dismiss")).clicked() {
                             dismiss = true;
                         }
                         if ui.small_button("Release notes").clicked() {

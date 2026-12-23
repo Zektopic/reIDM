@@ -12,8 +12,14 @@ impl App {
         // With named queues, Download later offers each of them.
         let named = self.named_queues();
         let mut into: Option<u32> = None;
+        let dir = self.add.folder.dir.clone();
+        let room = self.room_in(ctx, Some(&dir));
         window("Add a download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(540.0);
+            if self.add.outside.is_some() {
+                ui.label(RichText::new("Sent by another program or a web page. Nothing is downloaded unless you start it here.").color(p.accent_fg));
+                ui.add_space(4.0);
+            }
             label(ui, p, "Addresses — one per line, so you can paste a whole batch");
             ui.add_sized(
                 Vec2::new(520.0, 96.0),
@@ -27,13 +33,11 @@ impl App {
             label(ui, p, "Save as (single URL only)");
             ui.add_sized(Vec2::new(520.0, 26.0), egui::TextEdit::singleline(&mut self.add.name).hint_text("(leave blank to use the name from the server)"));
             ui.add_space(6.0);
-            label(ui, p, "Save to");
-            ui.horizontal(|ui| {
-                ui.add_sized(Vec2::new(430.0, 26.0), egui::TextEdit::singleline(&mut self.add.dir));
-                if ui.button("Browse…").clicked() {
-                    self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.dir.clone() });
-                }
-            });
+            label(ui, p, tr("Save to"));
+            if folder_row(ui, 380.0, &mut self.add.folder, &self.prefs.recent_dirs) {
+                self.picker.open(ctx, PickFor::AddDir, Ask::Folder { start: self.add.folder.dir.clone() });
+            }
+            room_line(ui, p, room, 0);
             if self.vm.counts.checksums {
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new("More options").id_salt("add-more").default_open(!self.add.checksum.is_empty()).show(ui, |ui| {
@@ -54,22 +58,27 @@ impl App {
                     self.import_from_file();
                 }
                 if ui.button("Batch with a pattern…").clicked() {
-                    self.batch.open = true;
+                    self.batch.folder = self.add.folder.clone();
+                    self.open_batch();
                 }
                 label(ui, p, "or paste links — the clipboard is read when this opens");
             });
             ui.add_space(10.0);
+            let works = crate::torrent::works(ui, self.add.outside);
             ui.horizontal(|ui| {
-                if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { "Start all" } else { "Start download" }).strong())).clicked() {
+                if !works {
+                    ui.disable();
+                }
+                if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { tr("Start all") } else { tr("Start download") }).strong())).clicked() {
                     submit = Some(false);
                 }
                 if named.is_empty() {
-                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new("Download later")).on_hover_text("Add to the scheduled queue without starting").clicked() {
+                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new(tr("Download later"))).on_hover_text("Add to the scheduled queue without starting").clicked() {
                         submit = Some(true);
                     }
                 } else {
-                    ui.menu_button("Download later…", |ui| {
-                        if ui.button("Download Later").clicked() {
+                    ui.menu_button(tr("Download later…"), |ui| {
+                        if ui.button(tr("Download Later")).clicked() {
                             submit = Some(true);
                             ui.close();
                         }
@@ -89,7 +98,7 @@ impl App {
         });
         if let Some(later) = submit {
             let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
-            let dir = Some(self.add.dir.trim().to_string()).filter(|d| !d.is_empty() && self.snap.service.settings.as_ref().is_none_or(|s| s.default_dir != *d));
+            let dir = self.add.folder.chosen();
             if urls.is_empty() {
                 self.toast("Enter an http or https address first");
             } else if urls.len() == 1 {
@@ -106,7 +115,10 @@ impl App {
                 self.cmd.run(move |c| {
                     let r = c.post("/api/downloads", body);
                     reply(move |app: &mut App| match r {
-                        Ok(_) => app.toast(if later { "Added to the scheduled queue" } else { "Download started" }),
+                        Ok(_) => {
+                            app.toast(if later { "Added to the scheduled queue" } else { "Download started" });
+                            app.saved_into(dir);
+                        }
                         Err(e) => {
                             app.toast(format!("Could not add it: {e}"));
                             app.add_again(typed);
@@ -135,6 +147,8 @@ impl App {
             return;
         }
         let preview = self.batch.expand();
+        let dir = self.batch.folder.dir.clone();
+        let room = self.room_in(ctx, Some(&dir));
         let mut open = true;
         let mut submit: Option<bool> = None;
         window("Add batch download").open(&mut open).show(ctx, |ui| {
@@ -170,13 +184,19 @@ impl App {
                 }
                 Err(_) => {}
             }
+            ui.add_space(6.0);
+            label(ui, p, tr("Save to"));
+            if folder_row(ui, 400.0, &mut self.batch.folder, &self.prefs.recent_dirs) {
+                self.picker.open(ctx, PickFor::BatchDir, Ask::Folder { start: self.batch.folder.dir.clone() });
+            }
+            room_line(ui, p, room, 0);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let ok = preview.as_ref().is_ok_and(|u| !u.is_empty());
-                if ui.add_enabled(ok, egui::Button::new(RichText::new("Start all").strong())).clicked() {
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Start all")).strong())).clicked() {
                     submit = Some(false);
                 }
-                if ui.add_enabled(ok, egui::Button::new("Download later")).clicked() {
+                if ui.add_enabled(ok, egui::Button::new(tr("Download later"))).clicked() {
                     submit = Some(true);
                 }
                 if ui.button(tr("Cancel")).clicked() {
@@ -185,7 +205,7 @@ impl App {
             });
         });
         if let (Some(later), Ok(urls)) = (submit, preview) {
-            self.queue_urls(urls, later);
+            self.queue_urls(urls, later, self.batch.folder.chosen());
             self.batch = BatchState::default();
         }
         if !open {

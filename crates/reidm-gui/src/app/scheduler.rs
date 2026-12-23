@@ -41,7 +41,7 @@ impl App {
                             s.forms.push(QueueForm::new(id, &name, false, None, None, &[]));
                             s.sel = s.forms.len() - 1;
                         }
-                        if ui.add_enabled(s.sel > 0, egui::Button::new("Delete")).on_hover_text("Its downloads move to Download Later").clicked() {
+                        if ui.add_enabled(s.sel > 0, egui::Button::new(tr("Delete"))).on_hover_text("Its downloads move to Download Later").clicked() {
                             s.forms.remove(s.sel);
                             s.sel -= 1;
                         }
@@ -52,7 +52,7 @@ impl App {
                 ui.vertical(|ui| {
                     let Some(f) = s.forms.get_mut(s.sel) else { return };
                     if f.id == 1 {
-                        ui.label(RichText::new("Download Later").strong());
+                        ui.label(RichText::new(tr("Download Later")).strong());
                         label(ui, p, "Everything added with Download Later, or right-click › Add to the scheduled queue.");
                     } else {
                         ui.horizontal(|ui| {

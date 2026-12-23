@@ -32,9 +32,11 @@ impl App {
         let (mut algo, mut expected, verifying, verified) = (st.algo, st.expected.clone(), st.verifying.is_some(), st.verified.clone());
         let mut verify = false;
         let mut ticks = st.ticks.clone();
+        let mut pick = st.pick.clone();
         let mut apply_files: Option<Vec<usize>> = None;
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
+        let mut open_after = self.open_when_done.contains(&id);
         egui::Window::new(it.file_name())
             .id(egui::Id::unique("props"))
             .open(&mut open)
@@ -53,7 +55,7 @@ impl App {
                     label(ui, p, "Address");
                     ui.horizontal(|ui| {
                         ui.add(egui::Label::new(RichText::new(&it.request.url).color(p.text)).truncate());
-                        if ui.small_button("Copy").clicked() {
+                        if ui.small_button(tr("Copy")).clicked() {
                             copy = true;
                         }
                     });
@@ -207,7 +209,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.add(egui::DragValue::new(&mut conn).range(crate::options::CONNECTIONS));
                                 label(ui, p, if it.max_connections.is_some() { "connections for this download" } else { "connections (as in Options)" });
-                                if ui.button("Apply").clicked() {
+                                if ui.button(tr("Apply")).clicked() {
                                     apply_conn = Some(Some(conn));
                                 }
                                 if it.max_connections.is_some() && ui.small_button("As in Options").on_hover_text("From its next start").clicked() {
@@ -242,11 +244,21 @@ impl App {
                         label(ui, p, &format!("{} of {} chosen · {}", shown.iter().filter(|on| **on).count(), t.files.len(), size_human(chosen)));
                     });
                     let mut changed = false;
+                    let rows = pick.shown(t.files.len(), |i| (&t.files[i].path, Some(t.files[i].size)));
+                    if t.files.len() > 1 {
+                        ui.horizontal(|ui| {
+                            if let Some(change) = pick.bar(ui) {
+                                rows.iter().for_each(|&i| shown[i] = change(shown[i]));
+                                changed = true;
+                            }
+                        });
+                    }
                     // Only the files in view are laid out: a torrent can hold tens of thousands.
-                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(160.0)).show_rows(ui, 18.0, t.files.len(), |ui, range| {
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.3).max(160.0)).show_rows(ui, 18.0, rows.len(), |ui, range| {
                         egui::Grid::new("torrent-files").num_columns(3).spacing(Vec2::new(10.0, 3.0)).min_row_height(15.0).show(ui, |ui| {
-                            for (f, on) in t.files[range.clone()].iter().zip(shown[range].iter_mut()) {
-                                changed |= ui.checkbox(on, RichText::new(&f.path).size(12.0).color(if *on { p.text } else { p.text_dim })).changed();
+                            for &i in &rows[range] {
+                                let (f, on) = (&t.files[i], shown[i]);
+                                changed |= pick.tick(ui, &rows, (i, on), RichText::new(&f.path).size(12.0).color(if on { p.text } else { p.text_dim }), &f.path, |j, on| shown[j] = on).changed();
                                 ui.label(RichText::new(size_human(f.size)).size(12.0).color(p.text_dim));
                                 let txt = if !f.selected { "skipped".to_string() } else if f.size == 0 { "100%".into() } else { format!("{:.0}%", f.done as f64 * 100.0 / f.size as f64) };
                                 ui.label(RichText::new(txt).size(12.0));
@@ -260,7 +272,7 @@ impl App {
                     if ticks.is_some() {
                         ui.horizontal(|ui| {
                             let any = shown.iter().any(|on| *on);
-                            if ui.add_enabled(any, egui::Button::new("Apply")).clicked() {
+                            if ui.add_enabled(any, egui::Button::new(tr("Apply"))).clicked() {
                                 apply_files = Some(shown.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect());
                             }
                             if ui.button("Undo").clicked() {
@@ -274,10 +286,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut limit_on, "Limit this download to");
                     ui.add_enabled(limit_on, egui::DragValue::new(&mut limit_kb).range(1..=1_000_000).suffix(" KB/s"));
-                    if ui.button("Apply").clicked() {
+                    if ui.button(tr("Apply")).clicked() {
                         apply_limit = Some(limit_on.then(|| limit_kb as u64 * 1024));
                     }
                 });
+                if it.status != Status::Done && crate::opens::can(&it) {
+                    ui.checkbox(&mut open_after, "Open when it finishes").on_hover_text("While reIDM's window or icon is there");
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if it.status.is_active() && ui.button(tr("Pause")).clicked() {
@@ -286,10 +301,10 @@ impl App {
                     if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
-                    if it.status == Status::Done && ui.button("Open").clicked() {
+                    if it.status == Status::Done && ui.button(tr("Open")).clicked() {
                         cmd = Some("open");
                     }
-                    if ui.button("Open folder").clicked() {
+                    if ui.button(tr("Open folder")).clicked() {
                         cmd = Some("folder");
                     }
                     if it.status != Status::Done && ui.button("Refresh address…").clicked() {
@@ -300,8 +315,14 @@ impl App {
                     }
                 });
             });
+        if open_after {
+            self.open_when_done.insert(id);
+        } else {
+            self.open_when_done.remove(&id);
+        }
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
+            st.pick = pick;
             st.conn = Some(conn);
             st.limit_on = limit_on;
             st.limit_kb = limit_kb;

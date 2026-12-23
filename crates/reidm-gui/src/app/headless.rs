@@ -6,6 +6,7 @@
 //! would freeze the window fails its test.
 
 use super::*;
+use crate::prefs::Col;
 use crate::view::tests::{row, snap};
 use std::sync::Arc;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
@@ -16,9 +17,12 @@ struct Window {
     list: std::sync::mpsc::Sender<Snapshot>,
     time: f64,
     rev: u64,
+    size: Vec2,
     /// What the last frame drew, and what it asked of the window.
     texts: Vec<(String, egui::Rect)>,
     commands: Vec<egui::ViewportCommand>,
+    /// The text last put on the clipboard.
+    copied: Option<String>,
 }
 
 fn four() -> Vec<Item> {
@@ -27,13 +31,17 @@ fn four() -> Vec<Item> {
 
 impl Window {
     fn new(items: Vec<Item>) -> Window {
+        Self::sized(items, Vec2::new(1280.0, 800.0))
+    }
+
+    fn sized(items: Vec<Item>, size: Vec2) -> Window {
         let ctx = egui::Context::default();
         let (list, rx) = std::sync::mpsc::channel();
         let mut prefs = Prefs::default();
         (prefs.welcomed, prefs.close_explained, prefs.clipboard) = (true, true, false);
         let mut app = App::with(&ctx, prefs, Poller::of(rx));
         app.checked_on_start = true; // or it asks GitHub for a new version
-        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, texts: Vec::new(), commands: Vec::new() };
+        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size, texts: Vec::new(), commands: Vec::new(), copied: None };
         w.show(items);
         w
     }
@@ -52,7 +60,7 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             focused: true,
@@ -66,6 +74,9 @@ impl Window {
         });
         out.textures_delta.clear(); // there is no screen to put them on
         self.commands = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+        if let Some(t) = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }) {
+            self.copied = Some(t);
+        }
         self.texts.clear();
         fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match s {
@@ -81,6 +92,16 @@ impl Window {
     fn settle(&mut self) {
         for _ in 0..4 {
             self.frame(Vec::new());
+        }
+    }
+
+    /// Frames until the command thread's answer has put `text` on screen.
+    fn wait_for(&mut self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.shows(text) {
+            assert!(Instant::now() < end, "{text:?} never came: {:?}", self.texts);
+            std::thread::sleep(Duration::from_millis(20));
+            self.settle();
         }
     }
 
@@ -114,6 +135,11 @@ impl Window {
     fn key(&mut self, key: Key) {
         self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
         self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
+        self.settle();
+    }
+
+    fn key_with(&mut self, key: Key, modifiers: Modifiers) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         self.settle();
     }
 
@@ -193,7 +219,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
     type IsOpen = fn(&App) -> bool;
     let windows: &[(&str, Open, IsOpen)] = &[
         ("Add URL", |a| a.open_add(), |a| a.add.open),
-        ("batch", |a| a.batch.open = true, |a| a.batch.open),
+        ("batch", |a| a.open_batch(), |a| a.batch.open),
         ("Options", |a| a.open_options(), |a| a.options.open),
         ("scheduler", |a| a.open_scheduler(), |a| a.sched.open),
         ("limiter", |a| a.open_limiter(), |a| a.limiter.open),
@@ -208,7 +234,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
         ("look", |a| a.show_look = true, |a| a.show_look),
         ("integration", |a| a.show_integration = true, |a| a.show_integration),
         ("about", |a| a.about = true, |a| a.about),
-        ("grabber", |a| a.show_grabber = true, |a| a.show_grabber),
+        ("grabber", |a| a.open_grabber(), |a| a.show_grabber),
         ("torrent", |a| a.torrent.open_with(None), |a| a.torrent.open),
         ("playlist", |a| a.open_playlist(), |a| a.playlist.open),
     ];
@@ -274,4 +300,262 @@ fn the_title_says_what_is_downloading_and_nothing_is_asked_for_twice() {
     assert!(w.commands.is_empty(), "an unchanged frame asks nothing of the window: {:?}", w.commands);
     w.show(vec![row(1, "a.zip", "Done", 1000)]);
     assert_eq!(w.app.title, "reIDM");
+}
+
+#[test]
+fn no_column_title_runs_into_the_next_one_in_any_language() {
+    for (code, _) in crate::i18n::LANGUAGES {
+        crate::i18n::set(code);
+        let mut w = Window::new(four());
+        for cols in [Col::USUAL.to_vec(), Col::ALL.to_vec()] {
+            w.app.prefs.columns = cols.clone();
+            w.settle();
+            let titles: Vec<egui::Rect> = cols.iter().map(|c| w.texts.iter().filter(|(t, r)| t == c.title() && r.top() > 80.0).map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap_or_else(|| panic!("{code}: {c:?} isn't there"))).collect();
+            for (i, pair) in titles.windows(2).enumerate() {
+                assert!(pair[0].right() + 8.0 <= pair[1].left(), "{code}: {:?} runs into {:?}: {pair:?}", cols[i].title(), cols[i + 1].title());
+            }
+        }
+    }
+    crate::i18n::set("en");
+}
+
+#[test]
+fn a_right_click_on_the_header_chooses_the_columns() {
+    let mut w = Window::new(four());
+    w.right_click(w.at("Size"));
+    assert!(w.shows("Completed") && w.shows("Columns…"));
+    w.click(w.at("Completed"));
+    assert_eq!(w.app.prefs.columns().last(), Some(&Col::Finished));
+    assert!(!w.shows("Columns…") && w.shows("Completed"), "the menu is gone, the column there");
+    assert!(w.at("Completed").x < w.size.x, "a column just chosen is in view: {:?}", w.at("Completed"));
+    w.click(w.at("Completed"));
+    assert_eq!(w.app.sort, SortKey::Finished);
+    w.right_click(w.at("Status"));
+    w.click(w.at("Columns…"));
+    assert!(w.app.show_columns);
+}
+
+#[test]
+fn columns_that_do_not_fit_are_reached_sideways() {
+    let mut w = Window::new(four());
+    w.size.x = 720.0;
+    w.app.prefs.columns = Col::ALL.to_vec();
+    w.settle();
+    assert!(w.at("Average speed").x > 720.0);
+    // The usual ones fit a window of the usual size.
+    let mut big = row(1, "a.zip", "Paused", 234_500_000);
+    big.size = Some(567_800_000);
+    let small = Window::sized(vec![big], Vec2::new(1080.0, 640.0));
+    let address = small.texts.iter().find(|(t, r)| t == "Address" && r.top() > 80.0).unwrap().1;
+    assert!(address.left() + 110.0 <= 1080.0, "{address:?}");
+    let over = w.at("a.zip");
+    for _ in 0..40 {
+        w.frame(vec![Event::PointerMoved(over), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-100.0, 0.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
+    }
+    w.settle();
+    assert!(w.at("Average speed").x < 720.0, "{:?}", w.at("Average speed"));
+}
+
+#[test]
+fn the_status_bar_says_what_is_left_and_how_big_the_selection_is() {
+    // 1000 bytes each: b has 400 of them, d none.
+    let mut w = Window::new(four());
+    assert!(w.shows("4 total") && w.shows("1.6 KB left"), "{:?}", w.texts);
+    w.click(w.at("a.zip"));
+    assert!(w.shows("4 total"), "one is no selection to add up");
+    w.press(w.at("b.zip"), PointerButton::Primary, Modifiers::COMMAND);
+    assert!(w.shows("2 selected  ·  2.0 KB  ·  600 B left") && !w.shows("4 total"), "{:?}", w.texts);
+}
+
+#[test]
+fn what_comes_from_outside_waits_in_a_dialog_of_its_own() {
+    let mut w = Window::new(four());
+    // The user is adding something: a web page's link doesn't get in among it.
+    w.app.open_add();
+    w.app.add.urls = "https://mine.example/a.zip".into();
+    w.app.asked_to_open(vec!["reidm://add?url=https%3A%2F%2Fsite.example%2Fb.zip&dir=%2Fetc".into(), "http://site.example/c.zip".into(), "MAGNET:?xt=urn:btih:abc".into(), "/tmp/list.txt".into()]);
+    w.settle();
+    assert_eq!((w.app.add.urls.as_str(), w.app.add.outside), ("https://mine.example/a.zip", None));
+    assert!(w.shows("reIDM can't add /tmp/list.txt"));
+    w.key(Key::Escape);
+    assert!(w.app.add.open && w.app.add.outside.is_some() && w.shows("Nothing is downloaded unless you start it here"));
+    assert_eq!((w.app.add.urls.as_str(), w.app.add.folder.chosen()), ("https://site.example/b.zip\nhttp://site.example/c.zip", None));
+    assert!(!w.app.torrent.open, "one at a time");
+    // It came up by itself, perhaps under a click meant for something else.
+    w.click(w.at("Start all"));
+    assert!(w.app.add.open, "the buttons don't work at once");
+    w.key(Key::Escape);
+    assert!(!w.app.add.open && w.app.torrent.open);
+    w.click(w.at("Download all"));
+    assert!(!w.shows("service is not running"), "nothing was sent");
+    std::thread::sleep(Duration::from_millis(900));
+    w.settle();
+    w.click(w.at("Download all"));
+    w.wait_for("service is not running"); // a moment later they do
+    w.key(Key::Escape);
+    assert!(!w.app.add.open && !w.app.torrent.open && w.app.outside.is_empty(), "nothing left");
+}
+
+#[test]
+fn a_second_start_gives_its_links_to_the_open_window() {
+    let mut w = Window::new(four());
+    crate::opened::hand_over(&crate::prefs::data_dir(), &["https://example.com/a.zip".into()]).unwrap();
+    w.settle();
+    assert!(!w.app.add.open, "not looked for on every frame");
+    let mut s = w.app.snap.clone();
+    s.service = Arc::new(crate::api::Service { show: 1, ..(*s.service).clone() });
+    w.list.send(s).unwrap();
+    w.settle();
+    assert_eq!(w.app.add.urls, "https://example.com/a.zip");
+}
+
+#[test]
+fn the_row_menu_and_the_search_are_reached_from_the_keyboard() {
+    let mut w = Window::new(four());
+    w.key_with(Key::F10, Modifiers::SHIFT);
+    assert!(!w.shows("Open containing folder"), "no row to open it for");
+    w.key(Key::ArrowDown);
+    w.key(Key::ArrowDown);
+    assert_eq!(w.selected(), [2]);
+    w.key_with(Key::F10, Modifiers::SHIFT);
+    assert!(w.shows("Open containing folder"));
+    let (menu, row) = (w.at("Open containing folder"), w.at("b.zip"));
+    assert!(menu.y > row.y && menu.y < row.y + 60.0, "at its row: {menu:?}, {row:?}");
+    // The arrows walk the menu, not the list under it: Resume, then Restart…
+    w.key(Key::ArrowDown);
+    w.key(Key::ArrowDown);
+    w.key(Key::Enter);
+    assert_eq!(w.selected(), [2]);
+    assert!(!w.shows("Open containing folder"));
+    assert!(matches!(&w.app.confirm, Some(Confirm::Restart(ids)) if ids == &[2]));
+    w.key(Key::Escape);
+    w.key(Key::Menu);
+    assert!(w.shows("Open containing folder"));
+    w.key(Key::Escape);
+    assert!(!w.shows("Open containing folder"));
+
+    w.key_with(Key::F, Modifiers::COMMAND);
+    w.frame(vec![Event::Text("iso".into())]);
+    w.settle();
+    assert_eq!(w.app.search, "iso");
+}
+
+#[test]
+fn the_menus_and_statuses_follow_the_language() {
+    crate::i18n::set("de");
+    let mut torrent = row(1, "a.zip", "Running", 370);
+    torrent.torrent = Some(crate::model::TorrentRow { peers: 3, ..Default::default() });
+    let mut full = row(2, "b.zip", "Paused", 1);
+    full.waiting_for_space = true;
+    let mut w = Window::new(vec![torrent, full]);
+    assert!(w.shows("Wird geladen · 3 Peers") && w.shows("Wartet auf Speicherplatz") && w.shows("370 B von 1.0 KB"), "{:?}", w.texts);
+    w.app.open_add();
+    w.settle();
+    assert!(w.shows("Durchsuchen…") && w.shows("Download starten"));
+}
+
+#[test]
+fn a_long_list_is_ticked_by_the_range_and_filtered() {
+    let mut w = Window::new(four());
+    w.app.open_grabber();
+    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
+    (w.app.grab.found, w.app.grab.selected) = ((0..8).map(file).collect(), vec![true; 8]);
+    w.settle();
+    w.click(w.at("song 1.jpg"));
+    w.press(w.at("song 4.flac"), PointerButton::Primary, Modifiers::SHIFT);
+    assert_eq!(w.app.grab.selected, [true, false, false, false, false, true, true, true]);
+    // The filter: Invert is for the four it shows.
+    w.click(w.at("Filter"));
+    w.frame(vec![Event::Text("*.flac".into())]);
+    w.settle();
+    assert!(w.shows("song 2.flac") && !w.shows("song 1.jpg"));
+    w.click(w.at("Invert"));
+    assert_eq!(w.app.grab.selected, [false, false, true, false, true, true, false, true]);
+}
+
+#[test]
+fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
+    let mut w = Window::new(four());
+    w.app.open_add();
+    w.app.add.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
+    w.wait_for(" free");
+    w.key(Key::Escape);
+    w.app.open_grabber();
+    w.app.grab.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
+    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new() };
+    (w.app.grab.found, w.app.grab.selected) = (vec![file(Some(u64::MAX / 4)), file(None)], vec![true, true]);
+    w.wait_for("Doesn't fit");
+    w.app.grab.selected[0] = false;
+    w.settle();
+    assert!(!w.shows("Doesn't fit") && w.shows(" free"));
+}
+
+#[test]
+fn a_folder_is_asked_for_only_when_changed_and_is_offered_again() {
+    let mut w = Window::new(four());
+    w.app.open_batch();
+    w.settle();
+    assert_eq!((w.app.batch.folder.dir.as_str(), w.app.batch.folder.chosen()), ("/home/me/Downloads", None), "the download folder sorts by type");
+    assert!(!w.shows("Recent"), "nothing to offer yet");
+    w.app.saved_into(Some("/mnt/photos".into()));
+    w.app.saved_into(None);
+    w.settle();
+    w.click(w.at("Recent"));
+    w.click(w.at("/mnt/photos"));
+    assert_eq!(w.app.batch.folder.chosen().as_deref(), Some("/mnt/photos"));
+    // Kept when the window is opened again; one nobody changed follows Options.
+    w.app.open_batch();
+    assert_eq!(w.app.batch.folder.dir, "/mnt/photos");
+    w.app.batch.folder.dir = " ".into();
+    w.app.open_batch();
+    assert_eq!(w.app.batch.folder.dir, "/home/me/Downloads");
+}
+
+#[test]
+fn a_download_ticked_to_open_opens_once_it_has_finished() {
+    let mut w = Window::new(vec![row(1, "a.pdf", "Running", 500), row(2, "b.exe", "Running", 500)]);
+    w.app.open_props(2);
+    w.settle();
+    assert!(!w.shows("Open when it finishes"), "never offered for a program");
+    w.app.open_props(1);
+    w.settle();
+    w.click(w.at("Open when it finishes"));
+    assert!(w.app.open_when_done.contains(&1));
+    w.key(Key::Escape);
+    w.show(vec![row(1, "a.pdf", "Done", 1000), row(2, "b.exe", "Done", 1000)]);
+    assert!(w.app.open_when_done.is_empty(), "it was opened");
+    // The service is asked to; nobody answers here.
+    w.wait_for("Could not open");
+}
+
+#[test]
+fn copy_takes_finished_files_and_else_the_addresses() {
+    let mut w = Window::new(four());
+    w.frame(vec![Event::Copy]);
+    assert_eq!(w.copied, None, "nothing selected");
+    w.click(w.at("b.zip"));
+    w.press(w.at("d.mp4"), PointerButton::Primary, Modifiers::COMMAND);
+    w.frame(vec![Event::Copy]);
+    assert_eq!(w.copied.take().as_deref(), Some("https://example.com/b.zip\nhttps://example.com/d.mp4"), "neither has finished");
+    // A finished one among them: files are meant. This one is no longer there.
+    w.press(w.at("a.zip"), PointerButton::Primary, Modifiers::COMMAND);
+    w.frame(vec![Event::Copy]);
+    w.wait_for("That file is no longer where it was saved");
+    assert_eq!(w.copied, None);
+    w.right_click(w.at("a.zip"));
+    assert!(w.shows("Copy file") && !w.shows("Copy files"));
+    w.key(Key::Escape);
+    w.press(w.at("c.iso"), PointerButton::Primary, Modifiers::COMMAND);
+    w.right_click(w.at("a.zip"));
+    assert!(w.shows("Copy files"), "two finished ones");
+}
+
+#[test]
+fn a_long_file_name_ends_where_its_column_does() {
+    let name = format!("{}.zip", "a very long file name ".repeat(12));
+    let w = Window::new(vec![row(1, &name, "Paused", 400)]);
+    let size = w.texts.iter().find(|(t, _)| t == "Size").unwrap().1;
+    // What is drawn, not the text it was laid out from.
+    let (_, drawn) = w.texts.iter().find(|(t, _)| t.starts_with("a very long")).expect("the name is there");
+    assert!(drawn.right() <= size.left(), "the name reaches {} and the next column begins at {}", drawn.right(), size.left());
 }

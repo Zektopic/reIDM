@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::notify::{self, OnFinish};
+use crate::taskbar;
 use crate::tray::{self, Tray};
 
 impl App {
@@ -14,6 +15,9 @@ impl App {
         if let Some(s) = self.poller.rx.try_iter().last() {
             self.snap = s;
             self.note_completions();
+            if let Some(b) = &mut self.taskbar {
+                b.show(taskbar::progress(&running(&self.snap)));
+            }
         }
         for r in self.cmd.replies() {
             r(self);
@@ -41,6 +45,7 @@ impl App {
         self.tray_logic(ctx);
         self.when_done_logic(ctx);
         self.browser_links_logic(ctx);
+        self.outside_logic();
         self.clipboard_logic(ctx);
         crate::model::RATE_IN_BITS.store(self.prefs.speed_in_bits, std::sync::atomic::Ordering::Relaxed);
         self.handle_close(ctx);
@@ -114,8 +119,7 @@ impl App {
 
     /// What is downloading, in the window's title: on the taskbar and in Alt+Tab.
     fn show_title(&mut self, ctx: &egui::Context) {
-        let running: Vec<&Item> = self.snap.items.iter().filter(|i| i.status == Status::Running).map(|i| i.as_ref()).collect();
-        let title = window_title(&running);
+        let title = window_title(&running(&self.snap));
         if title != self.title {
             self.title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -202,6 +206,12 @@ impl App {
         self.noted_rev = self.snap.rev;
         let snap = self.snap.clone();
         let mut events = self.watch.update(snap.items.iter().map(|a| a.as_ref()), now_secs());
+        let finished = events.iter().filter_map(|e| if let notify::Event::Finished(id) = e { snap.item(*id) } else { None });
+        for id in crate::opens::now(finished, &self.prefs.open_types, |id| self.open_when_done.contains(&id)) {
+            self.open_when_done.remove(&id);
+            self.action(id, "open");
+        }
+        self.open_when_done.retain(|id| snap.index.contains_key(id));
         // A sound: one for the batch, a failure's when any failed.
         if events.iter().any(|e| matches!(e, notify::Event::Failed(_))) {
             crate::sound::play(&self.prefs.sound_failed, true);
@@ -275,17 +285,20 @@ impl App {
     }
 }
 
+fn running(snap: &Snapshot) -> Vec<&Item> {
+    snap.items.iter().filter(|i| i.status == Status::Running).map(|i| i.as_ref()).collect()
+}
+
 /// `37% ubuntu.iso - reIDM`, `3 downloading, 41% - reIDM`, or the name alone.
 fn window_title(running: &[&Item]) -> String {
-    // Of those whose size is known; whole percents, so the title changes a hundred times at most.
-    let (done, size) = running.iter().filter_map(|i| i.size.map(|s| (i.downloaded.min(s), s))).fold((0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
-    let part = (size > 0).then(|| format!("{}%", (done as f64 * 100.0 / size as f64) as u64));
+    let part = if let taskbar::Progress::Percent(n) = taskbar::progress(running) { Some(format!("{n}%")) } else { None };
+    let downloading = |n: usize| crate::i18n::trf("{n} downloading", &[("n", &n.to_string())]);
     match (running, part) {
         ([], _) => "reIDM".into(),
         ([one], Some(p)) => format!("{p} {} - reIDM", one.file_name()),
         ([one], None) => format!("{} - reIDM", one.file_name()),
-        (many, Some(p)) => format!("{} downloading, {p} - reIDM", many.len()),
-        (many, None) => format!("{} downloading - reIDM", many.len()),
+        (many, Some(p)) => format!("{}, {p} - reIDM", downloading(many.len())),
+        (many, None) => format!("{} - reIDM", downloading(many.len())),
     }
 }
 

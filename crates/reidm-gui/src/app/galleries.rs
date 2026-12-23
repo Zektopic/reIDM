@@ -9,6 +9,7 @@ pub(super) struct GalleryWindow {
     url: String,
     list: Option<reidm_core::gallery::Gallery>,
     ticks: Vec<bool>,
+    pick: crate::ticks::Ticks,
     error: Option<String>,
     loading: Option<Receiver<Result<reidm_core::gallery::Gallery, String>>>,
     sending: Option<Receiver<Result<serde_json::Value, String>>>,
@@ -34,6 +35,7 @@ impl App {
             match r {
                 Ok(g) => {
                     self.gallery.ticks = vec![true; g.files.len()];
+                    self.gallery.pick = Default::default();
                     self.gallery.list = Some(g);
                     self.gallery.error = None;
                 }
@@ -80,34 +82,33 @@ impl App {
                 let picked = w.ticks.iter().filter(|t| **t).count();
                 ui.label(RichText::new(format!("{} — {picked} of {} file(s)", g.title, g.files.len())).strong());
                 label(ui, p, &format!("Into Images/{}", g.folder));
+                let shown = w.pick.shown(g.files.len(), |i| (&g.files[i].name, None));
                 ui.horizontal(|ui| {
-                    if ui.small_button("All").clicked() {
-                        w.ticks.iter_mut().for_each(|t| *t = true);
-                    }
-                    if ui.small_button("None").clicked() {
-                        w.ticks.iter_mut().for_each(|t| *t = false);
+                    if let Some(change) = w.pick.bar(ui) {
+                        shown.iter().for_each(|&i| w.ticks[i] = change(w.ticks[i]));
                     }
                 });
-                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(260.0)).show_rows(ui, 20.0, g.files.len(), |ui, rows| {
-                    for i in rows {
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.45).max(260.0)).show_rows(ui, 20.0, shown.len(), |ui, rows| {
+                    for &i in &shown[rows] {
                         let f = &g.files[i];
-                        ui.checkbox(&mut w.ticks[i], if f.video { format!("{}  (video)", f.name) } else { f.name.clone() });
+                        let text = if f.video { format!("{}  (video)", f.name) } else { f.name.clone() };
+                        w.pick.tick(ui, &shown, (i, w.ticks[i]), &text, &text, |j, on| w.ticks[j] = on);
                     }
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ready = picked > 0 && w.sending.is_none();
-                    if ui.add_enabled(ready, egui::Button::new(RichText::new("Download").strong())).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(RichText::new(tr("Download")).strong())).clicked() {
                         send = Some((false, None));
                     }
                     if named.is_empty() {
-                        if ui.add_enabled(ready, egui::Button::new("Download later")).clicked() {
+                        if ui.add_enabled(ready, egui::Button::new(tr("Download later"))).clicked() {
                             send = Some((true, None));
                         }
                     } else {
                         ui.add_enabled_ui(ready, |ui| {
-                            ui.menu_button("Download later…", |ui| {
-                                if ui.button("Download Later").clicked() {
+                            ui.menu_button(tr("Download later…"), |ui| {
+                                if ui.button(tr("Download Later")).clicked() {
                                     send = Some((true, None));
                                     ui.close();
                                 }
