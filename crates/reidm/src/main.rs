@@ -60,7 +60,7 @@ enum Cmd {
     /// Queue one or more URLs in the running daemon. Re-adding a URL resumes it.
     Add {
         /// One or more addresses: web links, magnet links, or `.torrent` files on disk.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "video")]
         urls: Vec<String>,
         /// Referer header to send with every address.
         #[arg(long)]
@@ -1281,6 +1281,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None, .. } => {
+            let (format, urls) = format_and_pages(format, urls)?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1806,9 +1807,23 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// `--video`'s format, and the pages. `reidm add --video ADDRESS` reads as if the address were the format.
+fn format_and_pages(format: String, mut urls: Vec<String>) -> Result<(String, Vec<String>)> {
+    let format = if format.contains("://") {
+        urls.insert(0, format);
+        String::new()
+    } else {
+        format
+    };
+    if urls.is_empty() {
+        bail!("give the address of a page with a video");
+    }
+    Ok((format, urls))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{get_data_dir, parse_rate, single_instance, Cli, Cmd};
+    use super::{format_and_pages, get_data_dir, parse_rate, single_instance, Cli, Cmd};
     use clap::Parser;
 
     #[test]
@@ -1823,6 +1838,22 @@ mod tests {
         }
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done", "shutdown"]).unwrap().cmd, Cmd::WhenDone { action: Some(a) } if a == "shutdown"));
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done"]).unwrap().cmd, Cmd::WhenDone { action: None }));
+    }
+
+    #[test]
+    fn a_videos_address_right_after_the_option_is_not_its_format() {
+        let page = "https://example.com/lecture";
+        for (args, format, urls) in [
+            (vec!["--video", page], "", vec![page]),
+            (vec!["--video", page, "https://example.com/2"], "", vec![page, "https://example.com/2"]),
+            (vec!["--video", "best/18", page], "best/18", vec![page]),
+            (vec![page, "--video"], "", vec![page]),
+        ] {
+            let Cmd::Add { urls: u, video: Some(v), .. } = Cli::try_parse_from(["reidm", "add"].into_iter().chain(args.iter().copied())).unwrap().cmd else { panic!("{args:?}") };
+            assert_eq!(format_and_pages(v, u).unwrap(), (format.to_string(), urls.iter().map(|u| u.to_string()).collect()), "{args:?}");
+        }
+        assert!(format_and_pages(String::new(), vec![]).is_err());
+        assert!(Cli::try_parse_from(["reidm", "add"]).is_err());
     }
 
     #[test]
