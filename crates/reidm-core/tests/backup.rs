@@ -8,7 +8,7 @@ use http_server::{http, Http};
 use reidm_core::{debrid, Manager, Request, SettingsPatch, SignIn, Status};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,10 +25,10 @@ fn body() -> Vec<u8> {
     (0..SIZE).map(|i| (i / 7 % 251) as u8).collect()
 }
 
-/// Serves ranges, slowly while `slow`, and counts what it sent.
-fn server() -> (Http, Arc<AtomicBool>, Arc<AtomicU64>) {
-    let (slow, sent) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
-    let (s2, n2) = (slow.clone(), sent.clone());
+/// Serves ranges, slowly while `slow`.
+fn server() -> (Http, Arc<AtomicBool>) {
+    let slow = Arc::new(AtomicBool::new(true));
+    let s2 = slow.clone();
     let h = http(move |a, _, s| {
         let data = body();
         let (from, to) = a.range().map_or((0, SIZE - 1), |(f, t)| (f, t.unwrap_or(SIZE - 1).min(SIZE - 1)));
@@ -37,13 +37,12 @@ fn server() -> (Http, Arc<AtomicBool>, Arc<AtomicU64>) {
             if s.write_all(piece).is_err() {
                 return;
             }
-            n2.fetch_add(piece.len() as u64, Ordering::Relaxed);
             if s2.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(15));
             }
         }
     });
-    (h, slow, sent)
+    (h, slow)
 }
 
 fn computer(name: &str) -> (Manager, Dir) {
@@ -93,7 +92,7 @@ fn packed(p: &Path, files: &[(String, Vec<u8>)]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_carries_on_elsewhere_and_holds_no_secrets() {
-    let (srv, slow, sent) = server();
+    let (srv, slow) = server();
     let (a, da) = computer("a");
     let study = da.0.join("Study");
     a.update_settings(
@@ -140,17 +139,21 @@ async fn a_backup_carries_on_elsewhere_and_holds_no_secrets() {
     assert_eq!((b.settings().rules.len(), b.settings().feeds.len(), b.settings().queues.len()), (1, 1, 2));
 
     slow.store(false, Ordering::Relaxed);
-    sent.store(0, Ordering::Relaxed);
+    let there: Vec<(u64, u64)> = b.get(id).unwrap().segments().iter().filter(|s| s.done > 0).map(|s| (s.start, s.start + s.done)).collect();
+    let before = srv.count();
     b.resume(id).unwrap();
     until("done", || b.get(id).unwrap().status == Status::Done).await;
     assert!(std::fs::read(b.get(id).unwrap().path).unwrap() == body(), "whole");
-    assert!(sent.load(Ordering::Relaxed) < SIZE as u64 - had / 2, "carried on, not begun again");
+    // By what was asked for: how much a server had sent when a connection was cut short is chance.
+    let asked: Vec<u64> = srv.asked.lock().unwrap()[before..].iter().filter_map(|a| a.range()).map(|(from, _)| from as u64).collect();
+    assert!(!asked.is_empty() && !there.is_empty());
+    assert!(asked.iter().all(|at| !there.iter().any(|(a, b)| a <= at && at < b)), "carried on, not begun again: {there:?} was there, {asked:?} asked for");
     assert_eq!(std::fs::read_dir(db.0.join("state").join("parts")).unwrap().count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_made_to_do_harm_does_none() {
-    let (srv, slow, _) = server();
+    let (srv, slow) = server();
     let (a, da) = computer("evil-a");
     let file = da.0.join("backup.zip");
     let had = half_way(&a, &srv, &file).await;
