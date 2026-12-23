@@ -2308,6 +2308,7 @@ fn proxy_json(p: &Proxy) -> serde_json::Value {
     let (shown, set) = p.without_password();
     let mut v = serde_json::to_value(shown).unwrap_or_default();
     v["password_set"] = set.into();
+    v["only"] = serde_json::json!(p.only);
     v
 }
 
@@ -3485,6 +3486,7 @@ mod tests {
         assert_eq!(s.post("/api/settings", serde_json::json!({ "proxy": proxy, "performance": "light" })).send().await.unwrap().status(), 204);
         let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
         assert_eq!(v["proxy"]["password_set"], true);
+        assert_eq!(v["proxy"]["only"], serde_json::json!([]));
         assert!(v["proxy"].get("password").is_none(), "{v}");
         assert_eq!(v["proxy"]["host"], "proxy.lan");
         assert_eq!((v["performance"].as_str(), v["connections"].as_u64(), v["max_concurrent"].as_u64()), (Some("light"), Some(4), Some(2)));

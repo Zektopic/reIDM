@@ -580,12 +580,13 @@ a new speed limit included, to transfers already running.
   "remote_dns": true, "torrents": false, "videos": true }
 ```
 
-`mode` is `system` (the default: the environment's `HTTPS_PROXY` and friends, Windows' own
-setting), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
+`mode` is `system` (the default: the environment's `HTTPS_PROXY` and friends, else the setting of
+Windows, its proxy script included, or of macOS), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
 `http`, `https` or `socks5`; `host` a name or address, without `http://` or a port; `bypass` the
 names (`*.lan` or `.lan`: the domain and everything under it), addresses and networks reached
-directly; `remote_dns` lets a SOCKS5 proxy look names up; `torrents` sends torrents' peer
-connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp
+directly; `only` (from 0.32) the only sites to use it for, each with its subdomains, or `[]` for all;
+`remote_dns` lets a SOCKS5 proxy look names up; `torrents` sends torrents' peer
+connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp for every video, `only` or not
 (in a private options file, so the password is never on a command line). Leave `password` out to
 keep the one there is; `""` removes it. A proxy that can't work is refused with the reason, and
 nothing changes. Page scans (`/api/grab`) use it too.

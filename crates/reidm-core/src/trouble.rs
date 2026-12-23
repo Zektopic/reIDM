@@ -338,6 +338,8 @@ mod tests {
         let t = ask("http://example.com/f.zip", &proxy).await;
         let (what, todo) = t.explain(false, &proxy);
         assert!(what.contains(&format!("the proxy 127.0.0.1:{closed} does not answer")) && todo.contains("Options › Network"), "{what}: {todo}");
+        let nets = Proxy { bypass: vec!["10.0.0.0/8".into(), "fd00::/7".into(), "192.168.1.7".into(), "x/99".into()], ..proxy.clone() };
+        assert!(["10.255.0.1", "[fd12::1]", "192.168.1.7"].iter().all(|h| nets.passes_by(h)) && !["11.0.0.1", "192.168.1.70", "2606::1"].iter().any(|h| nets.passes_by(h)));
         assert!(proxy.passes_by("nas.lan") && proxy.passes_by("lan") && !proxy.passes_by("wlan"));
     }
 

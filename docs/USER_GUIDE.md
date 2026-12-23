@@ -312,8 +312,9 @@ it wait for you).
 
 
 **Proxy.** reIDM follows the system's proxy by default, can connect directly, or through a proxy
-you set (HTTP, HTTPS or SOCKS5, with a user name and password and a list of hosts to reach
-directly). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
+you set (HTTP, HTTPS or SOCKS5, with a user name and password, a list of hosts to reach
+directly, and if you like the only sites to use it for). The system's proxy script (PAC) is followed on
+Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
 settings file, readable by your user only, and never shown again.
 
 **When a download finishes** reIDM shows a desktop notification (where there is a notification
@@ -853,7 +854,7 @@ or later.
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
 | Asking before each download | a reminder: this is set in the browser extension's options |
 | **Network** tab: | |
-| Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
+| Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line), and under *Only for* the only sites to use it for, if not for all: the rest then goes directly. The password is kept by the service and never shown again; leave the field empty to keep it |
 | Site logins | a user name and password for each site that asks for them (HTTP Basic, as a NAS does) or FTP server. The site is its scheme, name and port, `https://nas.example.com`, and the password goes to that very site only: not where it sends a download on, and never over `http://` when it was given for `https://`. Never shown again. A sign-in page on a web site is something else: start such downloads in the browser |
 | **Torrents** tab: | |
 | When a torrent is complete, Upload limit, Folder for torrents, Watched folder, Files to leave out, Extra trackers | see [Torrents](#torrents) |

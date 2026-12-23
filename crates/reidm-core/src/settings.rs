@@ -113,6 +113,10 @@ pub struct Proxy {
     /// under it), addresses, and networks (`10.0.0.0/8`).
     #[serde(default)]
     pub bypass: Vec<String>,
+    /// The only hosts reached through the proxy, when there are any: names, each with every name
+    /// under it. The others are reached directly, and so is one that `bypass` names too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
     /// SOCKS5: let the proxy look up host names, so the local network's resolver never sees them.
     #[serde(default = "yes")]
     pub remote_dns: bool,
@@ -134,6 +138,7 @@ impl Default for Proxy {
             username: None,
             password: None,
             bypass: Vec::new(),
+            only: Vec::new(),
             remote_dns: true,
             torrents: false,
             videos: true,
@@ -143,6 +148,27 @@ impl Default for Proxy {
 
 /// The characters a user name or password must have encoded inside a URL.
 const USERINFO: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+/// Whether `host` is one of the names in `list`, or under one.
+fn named(list: &[String], host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    list.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase()).any(|b| !b.is_empty() && (host == b || host.strip_suffix(&b).is_some_and(|h| h.ends_with('.'))))
+}
+
+/// Whether `host` is an address in one of the networks of `list` (`10.0.0.0/8`).
+fn in_network(list: &[String], host: &str) -> bool {
+    use std::net::IpAddr;
+    let bits = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => (u128::from(u32::from(v)) << 96, 32),
+        IpAddr::V6(v) => (u128::from(v), 128),
+    };
+    let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() else { return false };
+    list.iter().filter_map(|n| n.trim().split_once('/')).any(|(net, len)| {
+        let (Ok(net), Ok(len)) = (net.parse::<IpAddr>(), len.parse::<u32>()) else { return false };
+        let ((a, all), (b, _)) = (bits(ip), bits(net));
+        ip.is_ipv4() == net.is_ipv4() && len <= all && (len == 0 || (a ^ b) >> (128 - len) == 0)
+    })
+}
 
 impl Proxy {
     /// The same, with the password replaced by whether there is one: what the API shows.
@@ -191,10 +217,9 @@ impl Proxy {
         Some(format!("{scheme}://{auth}{host}:{}", self.port))
     }
 
-    /// Whether `host` is one of the names reached directly. Networks in the list are not looked
-    /// at: this is for saying what went wrong, and the client does its own matching.
+    /// Whether `host` is reached directly.
     pub(crate) fn passes_by(&self, host: &str) -> bool {
-        self.bypass.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.')).any(|b| !b.is_empty() && (host == b || host.strip_suffix(b).is_some_and(|h| h.ends_with('.'))))
+        named(&self.bypass, host) || in_network(&self.bypass, host) || !self.only.is_empty() && !named(&self.only, host)
     }
 
     /// The address reIDM's own connections use.
@@ -202,7 +227,8 @@ impl Proxy {
         self.address(if self.remote_dns { "socks5h" } else { "socks5" })
     }
 
-    /// What yt-dlp is told with `--proxy`: the proxy, `""` for "connect directly", or nothing
+    /// What yt-dlp is told with `--proxy`, for every video alike (a site's videos come from servers
+    /// of many names, so `only` can't be asked of them): the proxy, `""` for "connect directly", or nothing
     /// (it then follows the system, as reIDM does).
     pub fn for_videos(&self) -> Option<String> {
         if !self.videos {
@@ -224,13 +250,18 @@ impl Proxy {
     /// Set `b` up to connect the way this says.
     pub(crate) fn configure(&self, b: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
         Ok(match self.mode {
-            // reqwest reads the environment (and Windows' settings) unless told otherwise.
-            ProxyMode::System => b,
+            // reqwest reads the environment, and macOS' settings, unless told otherwise.
+            ProxyMode::System => crate::sysproxy::follow(b),
             ProxyMode::None => b.no_proxy(),
             ProxyMode::Manual => {
                 let url = self.url().unwrap_or_default();
                 let bypass: Vec<String> = self.bypass.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(|h| h.strip_prefix('*').unwrap_or(h).to_string()).collect();
-                let p = reqwest::Proxy::all(&url).map_err(|e| anyhow::anyhow!("the proxy {}:{} can't be used: {e}", self.host, self.port))?;
+                let mut p = reqwest::Proxy::all(&url).map_err(|e| anyhow::anyhow!("the proxy {}:{} can't be used: {e}", self.host, self.port))?;
+                if !self.only.is_empty() {
+                    // The client doesn't look at the list of exceptions for a proxy like this one.
+                    let me = self.clone();
+                    p = reqwest::Proxy::custom(move |u| u.host_str().is_some_and(|h| !me.passes_by(h)).then(|| url.clone()));
+                }
                 b.proxy(p.no_proxy(reqwest::NoProxy::from_string(&bypass.join(","))))
             }
         })
@@ -920,6 +951,8 @@ impl Settings {
                 Some(pw) => Some(pw),
             };
             p.host = p.host.trim().to_string();
+            // An address pasted whole stands for its site.
+            p.only = p.only.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| url::Url::parse(s).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| s.trim_end_matches('/').to_string())).collect();
             self.proxy = p;
         }
         if let Some(v) = patch.sign_ins {

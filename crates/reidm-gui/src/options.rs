@@ -106,6 +106,8 @@ pub struct ProxyForm {
     pub password_set: bool,
     /// One pattern per line (or comma-separated): `*.lan`, `10.0.0.0/8`.
     pub bypass: String,
+    /// The only sites to use it for, one a line; empty for all. `None` from a service that can't.
+    pub only: Option<String>,
     pub remote_dns: bool,
     pub torrents: bool,
     pub videos: bool,
@@ -122,6 +124,7 @@ impl ProxyForm {
             password: String::new(),
             password_set: p.password_set,
             bypass: p.bypass.join("\n"),
+            only: p.only.as_ref().map(|l| l.join("\n")),
             remote_dns: p.remote_dns.unwrap_or(true),
             torrents: p.torrents.unwrap_or(false),
             videos: p.videos.unwrap_or(true),
@@ -196,6 +199,9 @@ impl ProxyForm {
             "torrents": self.torrents,
             "videos": self.videos,
         });
+        if let Some(only) = &self.only {
+            v["only"] = only.split(['\n', ',', ' ']).map(str::trim).filter(|s| !s.is_empty()).collect();
+        }
         if !self.password.is_empty() {
             v["password"] = self.password.clone().into();
         } else if base.password_set && !self.password_set {

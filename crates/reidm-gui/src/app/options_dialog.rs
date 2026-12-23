@@ -599,7 +599,13 @@ impl App {
         let Some(px) = &mut self.options.form.proxy else { return };
         section(ui, "Proxy");
         ui.radio_value(&mut px.mode, ProxyMode::System, "Use the computer's proxy settings");
-        caption(ui, p, "Whatever the system is set to; on Linux, the http_proxy, https_proxy and no_proxy variables.");
+        caption(ui, p, if cfg!(windows) {
+            "As Windows is set, a proxy script (PAC) it names included. A script it is to find by itself (“Automatically detect settings”) isn't followed: enter the proxy below."
+        } else if cfg!(target_os = "macos") {
+            "The proxies in System Settings. A proxy script (automatic proxy configuration, PAC) isn't followed: enter the proxy it names below."
+        } else {
+            "The http_proxy, https_proxy and no_proxy variables. The desktop's own proxy settings and proxy scripts (PAC) aren't followed: enter the proxy below."
+        });
         ui.radio_value(&mut px.mode, ProxyMode::None, "No proxy");
         caption(ui, p, "Connect to every server directly.");
         ui.radio_value(&mut px.mode, ProxyMode::Manual, "Use this proxy:");
@@ -645,7 +651,14 @@ impl App {
                     ui.add(egui::TextEdit::multiline(&mut px.bypass).hint_text("*.lan\n192.168.0.0/16").desired_rows(2).desired_width(300.0));
                     ui.end_row();
                 });
-                label(ui, p, "Servers to reach directly, one per line. The password is kept by the service and never shown again.");
+                if let Some(only) = &mut px.only {
+                    ui.horizontal(|ui| {
+                        ui.label("Only for");
+                        ui.add(egui::TextEdit::multiline(only).hint_text("every site").desired_rows(2).desired_width(300.0));
+                    });
+                    label(ui, p, "Sites to use the proxy for, one per line, with their subdomains: all others are reached directly. Videos have a switch of their own under Advanced.");
+                }
+                label(ui, p, "Not for: servers to reach directly, one per line. The password is kept by the service and never shown again.");
                 if px.kind != ProxyKind::Socks5 {
                     label(ui, p, "Torrents can only use a SOCKS5 proxy; with this one they connect directly.");
                 }

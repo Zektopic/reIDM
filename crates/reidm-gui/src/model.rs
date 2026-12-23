@@ -661,6 +661,8 @@ pub struct Proxy {
     #[serde(default)]
     pub bypass: Vec<String>,
     #[serde(default)]
+    pub only: Option<Vec<String>>,
+    #[serde(default)]
     pub remote_dns: Option<bool>,
     #[serde(default)]
     pub torrents: Option<bool>,

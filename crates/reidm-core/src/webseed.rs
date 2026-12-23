@@ -171,20 +171,22 @@ impl reqwest::dns::Resolve for Strangers {
 // ── fetching pieces ───────────────────────────────────────────────────────
 
 struct File {
-    /// Where it is on the disk, and at the seed; no address for padding, which is zeros.
+    /// Its path in the torrent; none for a torrent of one file.
+    name: Option<Vec<String>>,
+    /// Where it is on the disk.
     path: PathBuf,
-    url: Option<url::Url>,
+    /// Where it begins in the torrent.
     start: u64,
     len: u64,
+    /// Zeros that bring the next file to the start of a piece: on no disk, and at no seed.
+    padding: bool,
 }
 
 /// What is to be fetched of a torrent.
 pub(crate) struct Work {
     seeds: Vec<url::Url>,
     name: String,
-    /// Path in the torrent (none for a torrent of one file), where it is on disk, start, length,
-    /// and whether it is padding.
-    files: Vec<(Option<Vec<String>>, PathBuf, u64, u64, bool)>,
+    files: Arc<Vec<File>>,
     piece: u64,
     total: u64,
     /// Those lacking, in order, and the hash each must have.
@@ -209,19 +211,15 @@ impl Work {
             want.dedup();
             let want: Vec<(u32, [u8; 20])> = want.into_iter().filter_map(|p| Some((p, m.info.info().pieces.as_ref().get(p as usize * 20..p as usize * 20 + 20)?.try_into().ok()?))).collect();
             let names = m.info.iter_file_details().map(|d| (!single).then(|| d.filename.to_vec()));
-            let files: Vec<_> = m.file_infos.iter().zip(names).map(|(f, n)| (n, folder.join(&f.relative_filename), f.offset_in_torrent, f.len, f.attrs.padding)).collect();
-            let total = files.iter().map(|f| f.3).sum();
-            (!want.is_empty()).then(|| Work { seeds: seeds.clone(), name: m.info.name().map(|n| n.into_owned()).unwrap_or_default(), files, piece: m.info.info().piece_length.into(), total, want })
+            let files: Vec<File> = m.file_infos.iter().zip(names).map(|(f, name)| File { name, path: folder.join(&f.relative_filename), start: f.offset_in_torrent, len: f.len, padding: f.attrs.padding }).collect();
+            let total = files.iter().map(|f| f.len).sum();
+            (!want.is_empty()).then(|| Work { seeds: seeds.clone(), name: m.info.name().map(|n| n.into_owned()).unwrap_or_default(), files: Arc::new(files), piece: m.info.info().piece_length.into(), total, want })
         })
         .ok()?
     }
 
     fn piece_len(&self, p: u32) -> u64 {
         self.piece.min(self.total - u64::from(p) * self.piece)
-    }
-
-    fn at(&self, seed: &url::Url) -> Vec<File> {
-        self.files.iter().map(|(name, path, start, len, padding)| File { path: path.clone(), url: (!padding).then(|| file_url(seed, &self.name, name.as_deref())), start: *start, len: *len }).collect()
     }
 }
 
@@ -259,7 +257,7 @@ impl Manager {
 
     /// Fetch pieces from one seed until none is lacking. A piece written is taken off the list.
     async fn fetch_from(&self, live: &Live, http: &reqwest::Client, w: &mut Work, seed: &url::Url, got: &AtomicU64, written: &mut usize) -> Result<()> {
-        let files = Arc::new(w.at(seed));
+        let files = w.files.clone();
         while let Some((first, _)) = w.want.first().copied() {
             // The pieces that follow on it, up to a request's worth.
             let most = (MOST_AT_ONCE / w.piece).max(1) as usize;
@@ -271,9 +269,10 @@ impl Manager {
                 if from >= to || from != at {
                     continue;
                 }
-                let mut body = match &f.url {
-                    None => futures_util::stream::iter([Ok(vec![0; (to - from) as usize])]).boxed(),
-                    Some(u) => {
+                let mut body = match f.padding {
+                    true => futures_util::stream::iter([Ok(vec![0; (to - from) as usize])]).boxed(),
+                    false => {
+                        let u = file_url(seed, &w.name, f.name.as_deref());
                         let (a, b) = (from - f.start, to - f.start - 1);
                         let r = http.get(u.clone()).header(header::RANGE, format!("bytes={a}-{b}")).send().await?.error_for_status()?;
                         let whole = r.status() == reqwest::StatusCode::OK && a == 0 && r.content_length().is_none_or(|n| n == f.len);
@@ -322,7 +321,7 @@ impl Manager {
 /// Put a piece that begins at `start` of the torrent into the files it is in.
 fn write_piece(files: &[File], start: u64, piece: &[u8]) -> std::io::Result<()> {
     let end = start + piece.len() as u64;
-    for f in files.iter().filter(|f| f.url.is_some()) {
+    for f in files.iter().filter(|f| !f.padding) {
         let (from, to) = (start.max(f.start), end.min(f.start + f.len));
         if from < to {
             if let Some(d) = f.path.parent() {

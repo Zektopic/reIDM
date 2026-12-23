@@ -205,8 +205,24 @@ downloads it again.
 (an HTTP proxy is not a SOCKS5 one), and the user name and password. Hosts in the bypass list are
 reached directly. Videos use the same proxy unless *Videos use the proxy* (Options › Advanced) is off;
 torrents only through a SOCKS5 proxy, and only when asked (from the next start of the torrent engine).
-*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables (and
-Windows' own setting).
+*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables, and
+without them the setting of Windows or macOS as it was when reIDM's service started. With *Only for*
+filled in, just those sites go through the proxy: a site's files may come from a server of another
+name, which then has to be in the list too.
+
+**The browser reaches a site through a proxy script (PAC), and reIDM doesn't.** A proxy script is a
+small program (`http://…/proxy.pac`, *Use setup script*, *Automatic proxy configuration*) that names a proxy
+for each site.
+
+- **Windows:** a script set in *Settings › Network & Internet › Proxy* is followed, for everything but videos
+  and torrents. One the computer finds by itself (*Automatically detect settings*) is not: enter its
+  address there under *Use setup script*, or do as below. The service's log says which script it follows.
+- **macOS and Linux:** the system can't run the script for reIDM, and reIDM doesn't run it itself.
+  On Linux the desktop's proxy settings aren't read at all, only the environment variables above.
+
+What to do: open the script's address in the browser, look for `PROXY name:port` (or `SOCKS name:port`) in
+it, and enter that in Options › Network › *Use this proxy*. If the script uses it for some sites only,
+list them under *Only for*. Where it is a company's, its help desk knows the proxy's name.
 
 **The computer still goes to sleep during a download.** *Keep the computer awake while downloading*
 (Options › General) is on by default. On Linux it needs `systemd-inhibit` (systemd's logind); without it the

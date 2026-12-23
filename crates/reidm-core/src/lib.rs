@@ -39,6 +39,7 @@ mod settings;
 pub mod signin;
 mod space;
 mod store;
+mod sysproxy;
 pub mod torrent;
 mod trouble;
 pub mod update;
