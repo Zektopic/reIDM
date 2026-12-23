@@ -650,15 +650,13 @@ impl App {
                     ui.label("Not for");
                     ui.add(egui::TextEdit::multiline(&mut px.bypass).hint_text("*.lan\n192.168.0.0/16").desired_rows(2).desired_width(300.0));
                     ui.end_row();
-                });
-                if let Some(only) = &mut px.only {
-                    ui.horizontal(|ui| {
+                    if let Some(only) = &mut px.only {
                         ui.label("Only for");
                         ui.add(egui::TextEdit::multiline(only).hint_text("every site").desired_rows(2).desired_width(300.0));
-                    });
-                    label(ui, p, "Sites to use the proxy for, one per line, with their subdomains: all others are reached directly. Videos have a switch of their own under Advanced.");
-                }
-                label(ui, p, "Not for: servers to reach directly, one per line. The password is kept by the service and never shown again.");
+                        ui.end_row();
+                    }
+                });
+                label(ui, p, "Not for: servers to reach directly, one per line. Only for: the only sites to use the proxy for, with their subdomains; videos have a switch of their own under Advanced. The password is kept by the service and never shown again.");
                 if px.kind != ProxyKind::Socks5 {
                     label(ui, p, "Torrents can only use a SOCKS5 proxy; with this one they connect directly.");
                 }
