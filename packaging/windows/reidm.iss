@@ -106,9 +106,13 @@ begin
   Script :=
     '$f = ''' + Folder + '''; ' +
     '$mine = { $_.Name -like ''reidm*'' -and (-not $_.ExecutablePath -or $_.ExecutablePath.StartsWith($f, [StringComparison]::OrdinalIgnoreCase)) }; ' +
-    'Get-CimInstance Win32_Process | Where-Object $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+    // More than once: one that was just starting another, or a window that starts its service again,
+    // is seen only on the next look.
+    'for ($i = 0; $i -lt 6; $i++) { ' +
+    '$left = @(Get-CimInstance Win32_Process | Where-Object $mine); if (-not $left) { exit 0 }; ' +
+    '$left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
     // Windows releases a stopped program's files a moment after it exits.
-    'Start-Sleep -Milliseconds 800; ' +
+    'Start-Sleep -Milliseconds 800 }; ' +
     'if (Get-CimInstance Win32_Process | Where-Object $mine) { exit 1 }';
   // If PowerShell itself can't run, carry on as before rather than block the install.
   Result := not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),

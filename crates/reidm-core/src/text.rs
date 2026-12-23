@@ -3,7 +3,7 @@
 /// What a text file says. Notepad's *Unicode* and Windows PowerShell's `>` write UTF-16, which
 /// read as UTF-8 has a zero after every letter, and no links.
 pub fn decode(bytes: &[u8]) -> String {
-    let wide = |b: &[u8], of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>());
+    let wide = |b: &[u8], of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| of(*c)).collect::<Vec<_>>());
     match bytes {
         [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
