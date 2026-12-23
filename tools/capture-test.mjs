@@ -63,7 +63,8 @@
 //      goes in full screen, and can be off.
 //  18. links: one whose file type has a long name is taken on click; the server's name for a file is
 //      the one it gets, unless the user or the page gave it another; the links in a selection go to
-//      reIDM, one at once, several through the grabber.
+//      reIDM, one at once, several through the grabber; a cookie that the browser keeps apart per site
+//      reaches reIDM from the site it was set under, and from no other.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -351,6 +352,7 @@ const site = http.createServer((req, res) => {
   const page = { '/safety': SAFETY, '/links': LINKS, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
     '/closed': CLOSED, '/feed': FEED, '/clip/7': CLOSED, '/framed': `<!doctype html><title>framed</title><iframe src="${OTHER}/clip/7" width="700" height="420"></iframe>`,
     '/small': CLOSED.replace('480px;height:270px', '320px;height:180px'),
+    '/framing': `<!doctype html><title>framing</title><iframe src="${OTHER}/kept?v=yes"></iframe>`,
     '/film/hls': FILM('/hls/split.m3u8'), '/film/dash': FILM('/dash/film.mpd') }[u.pathname];
   if (page) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -385,6 +387,11 @@ const site = http.createServer((req, res) => {
       else res.end();
     };
     return tick();
+  }
+  if (u.pathname === '/kept') {
+    // Framed by a page of the other site: its cookie is kept for that page's site alone (CHIPS).
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': `apart=${u.searchParams.get('v')}; Path=/; Secure; SameSite=None; Partitioned` });
+    return res.end('<!doctype html><title>kept apart</title>');
   }
   if (u.pathname.startsWith('/get')) {
     // A file whose address says nothing of its name; it takes a moment to say so when asked for its size.
@@ -1663,6 +1670,25 @@ async function linkChecks() {
   await inWorker(`chrome.storage.sync.set({ fileTypes: '${types}' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
   await nameChecks();
   await selectionChecks();
+  await apartChecks();
+}
+
+/** Cookies that Chrome keeps per site of the page around: only a page of that site has them sent. */
+async function apartChecks() {
+  await openPage(`${onRoot()}/framing`);
+  const seen = async (where, link) => {
+    const from = log.length;
+    const before = await ids();
+    await rightClick(link, where);
+    await deleteItem(await added(before));
+    const asked = await waitFor('reIDM to ask', async () => log.slice(from).find((l) => link.endsWith(l.path) && !l.site), 5000);
+    return asked && asked.cookie;
+  };
+  const here = await seen('/framing', `${OTHER}/files/q1.zip`);
+  check('a cookie kept apart for this site goes with a link followed from it', here === 'apart=yes' || /(^|; )apart=yes(;|$)/.test(here || ''), String(here));
+  await openPage(`${OTHER}/links`);
+  const there = await seen('localhost:' + SITE_PORT + '/links', `${OTHER}/files/q2.zip`);
+  check('and not with one from another site', there !== null && !/apart/.test(there), String(there));
 }
 
 /** *Download the selected links with reIDM*. */

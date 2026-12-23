@@ -96,6 +96,8 @@ them from there — before anything is saved:
 3. It asks reIDM to take the download, sending the final address, the referring page, your
    cookies for that site, and the browser's user agent. When a page of another site led to the
    file, the cookies its site marked `SameSite=Strict` stay behind, as they do in the browser.
+   Cookies the browser keeps apart per site (Cloudflare's check, embedded players') go along for the
+   page you are on, from Chrome 119; never those the same host has under other sites.
 4. reIDM fetches the first byte to prove it can download it. A web page, when the browser was
    getting a file, is refused: a link that works only once, or a site that wants you to sign in,
    answers the second request with one.

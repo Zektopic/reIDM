@@ -343,19 +343,18 @@ async function cookieStoreFor(tabId, incognito) {
  * two-letter country code with a short second level (`example.co.uk`). So people who share a
  * domain such as `github.io` count as one site here, though not to the browser.
  */
-function sameSite(a, b) {
-  const site = (url) => {
+const sameSite = (a, b) => !!siteOf(a) && siteOf(a) === siteOf(b);
+
+/** The site of an address, as the browser writes it (`https://example.com`); null when it has none. */
+function siteOf(url) {
+  try {
     const { protocol, hostname } = new URL(url);
     const labels = hostname.split('.');
-    // An IP address's numbers are not labels.
-    if (/^[\d.]+$|^\[/.test(hostname)) return protocol + hostname;
     const cc = labels.length > 2 && labels[labels.length - 1].length === 2 && labels[labels.length - 2].length <= 3;
-    return protocol + labels.slice(cc ? -3 : -2).join('.');
-  };
-  try {
-    return site(a) === site(b);
+    // An IP address's numbers are not labels.
+    return hostname ? `${protocol}//${/^[\d.]+$|^\[/.test(hostname) ? hostname : labels.slice(cc ? -3 : -2).join('.')}` : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -373,11 +372,24 @@ function credentialsFor(url, from, store) {
 
 /** The `Cookie` header the browser itself would send for `url`, so reIDM can fetch what the
  *  signed-in user can. Read only at the moment of a hand-off, for that one URL. `from` is the page
- *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. */
-async function cookieHeader(url, storeId, from) {
+ *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. `top` is the
+ *  page the user is on, where that is known to be another (`from` may be a frame in it). */
+async function cookieHeader(url, storeId, from, top = from) {
   if (!chrome.cookies || !isHttp(url) || storeId === null) return undefined;
   try {
-    let list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    const where = storeId ? { url, storeId } : { url };
+    let list = await chrome.cookies.getAll(where);
+    // Some cookies are kept apart by the site of the page around (`Partitioned`; in Firefox any of
+    // another site): Cloudflare's, which file hosts sit behind, and embedded players'. The browser
+    // sends those of the page the user is on, or the file's own once the link is followed; none that
+    // this site has under still other sites are asked for.
+    for (const topLevelSite of new Set([siteOf(url), siteOf(top)])) {
+      if (!topLevelSite) continue;
+      // Chrome before 119 doesn't know of them.
+      const apart = await (async () => chrome.cookies.getAll({ ...where, partitionKey: { topLevelSite } }))().catch(() => []);
+      const same = (a, b) => a.name === b.name && a.domain === b.domain && a.path === b.path;
+      list = [...list.filter((c) => !apart.some((a) => same(a, c))), ...apart];
+    }
     if (from && !sameSite(url, from)) list = list.filter((c) => c.sameSite !== 'strict');
     if (!list.length) return undefined;
     // Longer paths first, as browsers send them.
@@ -1181,7 +1193,7 @@ async function captureLink(msg, sender) {
     // it would keep reIDM from using the server's.
     filename: choice.typed || msg.filename || undefined,
     referer: msg.noreferrer ? undefined : refererFor(from, url),
-    cookie: await cookieHeader(url, store, from),
+    cookie: await cookieHeader(url, store, from, sender.tab && sender.tab.url),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
@@ -1254,7 +1266,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
     url,
     referer: refererFor(from, url),
     filename: choice.typed || filename, // see `captureLink`
-    cookie: await cookieHeader(url, ctx.storeId, from),
+    cookie: await cookieHeader(url, ctx.storeId, from, from && ctx.url),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
@@ -1805,7 +1817,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     later: choice.action === 'later',
     referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
-    cookie: await cookieHeader(page, ctx.storeId, ctx.url),
+    cookie: await cookieHeader(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url),
     user_agent: navigator.userAgent,
     // Nothing chosen: the quality set in reIDM's Options, which one before 0.31 doesn't have.
     media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined } : status.mediaDefault ? true : { format: BEST },
@@ -1882,7 +1894,7 @@ async function downloadFormat(msg, sender) {
     url,
     filename: name,
     referer: refererFor(frameUrl, url),
-    cookie: await cookieHeader(url, ctx.storeId, frameUrl),
+    cookie: await cookieHeader(url, ctx.storeId, frameUrl, ctx.url),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
