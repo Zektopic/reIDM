@@ -3479,7 +3479,7 @@ impl Manager {
                     let (from, to) = (src.clone(), staging.clone());
                     let copied = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
                         std::fs::copy(&from, &to)?;
-                        std::fs::File::open(&to)?.sync_all()
+                        disk::flush(&std::fs::File::open(&to)?)
                     })
                     .await
                     .map_err(std::io::Error::other)?;
@@ -3972,8 +3972,10 @@ impl Manager {
     /// Have the disk hold what was written to a part file.
     fn sync_part(&self, f: &std::fs::File) -> std::io::Result<()> {
         #[cfg(test)]
-        self.0.faults.sync();
-        f.sync_data()
+        if let Some(e) = self.0.faults.sync() {
+            return disk::flush_after(Err(e), f);
+        }
+        disk::flush(f)
     }
 }
 
@@ -4015,6 +4017,9 @@ mod tests {
         /// How long every flush takes, in milliseconds, and whether one is under way.
         pub(super) sync_ms: AtomicU64,
         pub(super) syncing: AtomicBool,
+        /// The drive can't empty its cache, as a network share on a Mac.
+        #[cfg(unix)]
+        no_full_flush: AtomicBool,
         /// The next run of a download panics.
         panic: AtomicBool,
         /// Connections that gave up wait for each other, so many of them (0: not at all), before
@@ -4041,13 +4046,18 @@ mod tests {
             assert!(!self.panic.swap(false, Ordering::SeqCst), "simulated");
         }
 
-        pub(super) fn sync(&self) {
+        pub(super) fn sync(&self) -> Option<std::io::Error> {
             let ms = self.sync_ms.load(Ordering::SeqCst);
             if ms > 0 {
                 self.syncing.store(true, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(ms));
                 self.syncing.store(false, Ordering::SeqCst);
             }
+            #[cfg(unix)]
+            if self.no_full_flush.load(Ordering::SeqCst) {
+                return Some(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+            }
+            None
         }
 
         pub(super) fn write(&self, f: &std::fs::File, data: &[u8], off: u64) -> Option<std::io::Result<()>> {
@@ -4290,6 +4300,26 @@ mod tests {
         m.resume(id).unwrap();
         wait_for("the resumed download to finish", || m.get(id).unwrap().status == Status::Done);
         assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data, "the resumed file differs from the original");
+    }
+
+    /// A network share on a Mac answers the full flush with "not supported": every download to
+    /// one failed at 100 %, with nothing recorded to resume from.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drive_without_a_full_flush_can_still_be_downloaded_to() {
+        let data: Vec<u8> = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
+        let port = serve(data.clone());
+        let dir = std::env::temp_dir().join(format!("reidm-noflush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 4).unwrap();
+        m.0.faults.no_full_flush.store(true, Ordering::SeqCst);
+        let id = m.add(Request { url: format!("http://127.0.0.1:{port}/f.bin"), ..Default::default() }).unwrap();
+        wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert_eq!(it.downloaded, data.len() as u64, "and it is recorded");
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

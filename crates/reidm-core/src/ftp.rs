@@ -295,7 +295,7 @@ impl Manager {
             live.progress.store(done, Ordering::Relaxed);
             if recorded.elapsed() >= CHECKPOINT_EVERY {
                 // Recorded only once it is on disk, as for every download.
-                if let Err(e) = file.sync_data().await {
+                if let Err(e) = disk::flush_async(&mut file).await {
                     break Err(write_error(e, &part));
                 }
                 self.record_ftp(id, done, false);
@@ -303,8 +303,7 @@ impl Manager {
             }
         };
         // What arrived is kept, however the transfer ended.
-        file.flush().await?;
-        file.sync_data().await.map_err(|e| write_error(e, &part))?;
+        disk::flush_async(&mut file).await.map_err(|e| write_error(e, &part))?;
         drop(file);
         match ended {
             Ok(true) => {

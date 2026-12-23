@@ -33,6 +33,35 @@ pub fn raise_open_files() {
     }
 }
 
+/// Have the disk hold what was written to `f`.
+///
+/// On a Mac the standard library asks the drive itself to empty its cache (`F_FULLFSYNC`), and a
+/// share on the network answers that it can't. Nothing downloaded there was ever recorded, and
+/// each download failed at 100 %. The ordinary flush hands the data to the server, which is all
+/// there is to be had.
+pub(crate) fn flush(f: &File) -> io::Result<()> {
+    flush_after(f.sync_data(), f)
+}
+
+/// The second half of [`flush`], given how the first ended.
+pub(crate) fn flush_after(first: io::Result<()>, f: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    if first.as_ref().is_err_and(|e| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOTTY].iter().any(|c| e.raw_os_error() == Some(*c))) {
+        // SAFETY: a plain call on a file that stays open for it.
+        return if unsafe { libc::fsync(std::os::fd::AsRawFd::as_raw_fd(f)) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    }
+    #[cfg(not(unix))]
+    let _ = f;
+    first
+}
+
+/// [`flush`] for a file that is being written by an async task.
+pub(crate) async fn flush_async(f: &mut tokio::fs::File) -> io::Result<()> {
+    tokio::io::AsyncWriteExt::flush(f).await?;
+    let f = f.try_clone().await?.into_std().await;
+    tokio::task::spawn_blocking(move || flush(&f)).await.map_err(io::Error::other)?
+}
+
 /// Write all of `buf` at offset `off`. Positional, so the connections of one download share one
 /// file handle and none of them moves a file position the others rely on.
 pub(crate) fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
