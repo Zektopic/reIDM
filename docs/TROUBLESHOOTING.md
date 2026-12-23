@@ -62,6 +62,8 @@ reIDM through its native-messaging helper, `com.zektopic.reidm`.
   | Windows | registry `HKCU\Software\<Google\Chrome \| Microsoft\Edge \| BraveSoftware\Brave-Browser \| Vivaldi>\NativeMessagingHosts\com.zektopic.reidm` → a `.json` file (Opera reads Chrome's key) |
   | macOS | `~/Library/Application Support/<Google/Chrome \| Microsoft Edge \| BraveSoftware/Brave-Browser \| Chromium \| Vivaldi \| com.operasoftware.Opera>/NativeMessagingHosts/com.zektopic.reidm.json` |
   | Linux | `~/.config/<google-chrome \| chromium \| microsoft-edge \| BraveSoftware/Brave-Browser \| vivaldi \| opera>/NativeMessagingHosts/com.zektopic.reidm.json` (the `.deb` also installs it system-wide under `/etc/opt/chrome`, `/etc/chromium` and `/etc/opt/edge`) |
+  | Beta and developer versions | the same, in their own folders beside these (`google-chrome-beta`, `microsoft-edge-dev`, `Google/Chrome Beta` …) |
+  | Firefox, LibreWolf, Waterfox | Linux: `~/<.mozilla \| .librewolf \| .waterfox>/native-messaging-hosts/`; macOS: `~/Library/Application Support/<Mozilla \| LibreWolf \| Waterfox>/NativeMessagingHosts/`; Windows: registry `HKCU\Software\Mozilla\NativeMessagingHosts` |
 
   The `.json` file's `path` must point at an existing `reidm-host`, and its `allowed_origins`
   must list `chrome-extension://pgeonmdaagbiccimgojpafdjcipcfnlc/`.

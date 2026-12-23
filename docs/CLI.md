@@ -655,7 +655,8 @@ reidm uninstall-host
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
 Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user (on Windows, Opera uses
-Chrome's registration). reIDM's extension uses it to start the service.
+Chrome's registration). On Linux and macOS also with LibreWolf, Waterfox and the beta and developer versions of
+Chrome, Edge, Brave, Opera and Vivaldi, where they are installed. reIDM's extension uses it to start the service.
 
 It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
 Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
