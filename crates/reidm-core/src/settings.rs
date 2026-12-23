@@ -317,6 +317,12 @@ pub struct Settings {
     /// Find torrents' peers through the DHT too, not only their trackers.
     #[serde(default = "yes")]
     pub torrent_dht: bool,
+    /// Stop sharing a finished torrent once nobody has taken anything of it for this long; 0 to go on.
+    #[serde(default)]
+    pub seed_idle_minutes: u32,
+    /// Stop sharing a finished torrent after this many hours of it, whatever its ratio; 0 for no limit.
+    #[serde(default)]
+    pub seed_hours: u32,
     /// Trackers every new torrent is announced to besides its own; never a private one.
     #[serde(default)]
     pub torrent_trackers: Vec<String>,
@@ -596,6 +602,8 @@ impl Settings {
             upload_limit: 0,
             torrent_port: default_torrent_port(),
             torrent_dht: true,
+            seed_idle_minutes: 0,
+            seed_hours: 0,
             torrent_trackers: Vec::new(),
             torrent_dir: None,
             torrent_watch_dir: None,
@@ -852,6 +860,12 @@ impl Settings {
         if let Some(v) = patch.torrent_dht {
             self.torrent_dht = v;
         }
+        if let Some(v) = patch.seed_idle_minutes {
+            self.seed_idle_minutes = v;
+        }
+        if let Some(v) = patch.seed_hours {
+            self.seed_hours = v;
+        }
         if let Some(v) = patch.torrent_trackers {
             self.torrent_trackers = v.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(String::from).collect();
         }
@@ -1052,6 +1066,10 @@ pub struct SettingsPatch {
     pub torrent_port: Option<u16>,
     #[serde(default)]
     pub torrent_dht: Option<bool>,
+    #[serde(default)]
+    pub seed_idle_minutes: Option<u32>,
+    #[serde(default)]
+    pub seed_hours: Option<u32>,
     #[serde(default)]
     pub torrent_trackers: Option<Vec<String>>,
     #[serde(default)]

@@ -1960,6 +1960,10 @@ struct SettingsBody {
     #[serde(default)]
     torrent_dht: Option<bool>,
     #[serde(default)]
+    seed_idle_minutes: Option<u32>,
+    #[serde(default)]
+    seed_hours: Option<u32>,
+    #[serde(default)]
     torrent_trackers: Option<Vec<String>>,
     #[serde(default)]
     torrent_dir: Option<String>,
@@ -2277,6 +2281,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["seed_idle_minutes"] = s.seed_idle_minutes.into();
+    out["seed_hours"] = s.seed_hours.into();
     out["torrent_trackers"] = serde_json::json!(s.torrent_trackers);
     out["torrent_dir"] = s.torrent_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["extract_then_trash"] = s.extract_then_trash.into();
@@ -2350,6 +2356,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
         torrent_dht: b.torrent_dht,
+        seed_idle_minutes: b.seed_idle_minutes,
+        seed_hours: b.seed_hours,
         torrent_trackers: b.torrent_trackers,
         torrent_dir: b.torrent_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),

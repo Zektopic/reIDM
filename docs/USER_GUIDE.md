@@ -426,6 +426,7 @@ port and the DHT are under *Advanced settings*):
 | Extra trackers (with *Advanced settings*) | none. One a line; every new torrent is announced to them as well as to its own, which can find people for one whose trackers are gone. Whoever runs a tracker learns your address, as with any. A torrent marked private is never announced to them, nor is a magnet link that names a tracker until its description says that it isn't private |
 | Watched folder | `.torrent` files put here are added and start, then renamed `….torrent.added`; one that isn't a torrent is renamed `….torrent.invalid`. Looked at every few seconds |
 | Files to leave out | names of files not to download unless ticked, one a line (see above) |
+| Stop sharing a torrent after · Stop sharing a torrent nobody took from for (Advanced) | 0 · 0: no limit. Hours of sharing, and minutes in which nobody took anything. Whichever comes first, one of these or the ratio, ends it. Time reIDM was closed or waited doesn't count, and *Seed again* starts from zero |
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
 | Use the DHT to find peers (Advanced) | needed for most magnet links |
 
@@ -867,6 +868,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Give files the server's date | off | a finished file is dated when the server last changed it, not when it was downloaded; in a folder sorted by date it may then not be on top. Videos too, where the site gives a date. Properties shows the *Server's date* either way |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
+| Stop sharing a torrent after · Stop sharing a torrent nobody took from for | 0 · 0 | hours · minutes; see [Torrents](#torrents) |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
 | Use the DHT to find peers | on | needed for most magnet links |
 | Take downloads from other managers' extensions | on | see above |

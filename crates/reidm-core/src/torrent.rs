@@ -74,6 +74,9 @@ pub struct TorrentStatus {
     counted: u64,
     /// Peers connected now.
     pub peers: u32,
+    /// How long it has been shared, in seconds, since it was finished or *Seed again*.
+    #[serde(default, skip_serializing_if = "crate::is_zero")]
+    pub seeded_secs: u64,
     /// Sharing it with others now that it is complete.
     pub seeding: bool,
     pub files: Vec<TorrentFile>,
@@ -809,7 +812,9 @@ impl Manager {
         }
         if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
             t.seeding = on;
-            if !on {
+            if on {
+                t.seeded_secs = 0;
+            } else {
                 t.peers = 0;
             }
         }
@@ -1157,17 +1162,39 @@ fn torrent_share(global: u64, torrents: usize, all: usize) -> u64 {
     (global * torrents.max(1) as u64 / all as u64).max(1)
 }
 
+/// Why a torrent has been shared for long enough, if it has: `sent` times its size, for `secs`
+/// seconds, the last `quiet` of them with nobody taking anything.
+fn shared_enough(s: &crate::Settings, sent: f64, secs: u64, quiet: Duration) -> Option<String> {
+    if s.seed_ratio >= 0.0 && sent >= s.seed_ratio {
+        return Some(format!("shared to ratio {}", s.seed_ratio));
+    }
+    if s.seed_hours > 0 && secs >= u64::from(s.seed_hours) * 3600 {
+        return Some(format!("shared for {} hours", s.seed_hours));
+    }
+    (s.seed_idle_minutes > 0 && quiet >= Duration::from_secs(u64::from(s.seed_idle_minutes) * 60)).then(|| format!("nobody took anything of it for {} minutes", s.seed_idle_minutes))
+}
+
+/// How much of the time a torrent was shared may be forgotten by a crash. Written with each look, an
+/// idle one would have the list saved every three seconds.
+const COUNTS_EVERY: Duration = Duration::from_secs(60);
+
 /// Finished torrents that are seeding: keep their numbers current, and stop each once it has
 /// shared as much as the share ratio says. Ends when the manager does.
 async fn watch_seeding(me: std::sync::Weak<Inner>) {
     // Those stopped while downloads are held (a metered connection, a data quota used up).
     let mut waiting: HashSet<u64> = HashSet::new();
+    // By download: how long it was shared since that was last written down, what it had sent, and
+    // when that last grew.
+    let mut watched: HashMap<u64, (Duration, u64, Instant)> = HashMap::new();
+    let mut looked = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let Some(inner) = me.upgrade() else { return };
         let m = Manager(inner);
         let Some(s) = m.0.torrents.get().cloned() else { continue };
-        let ratio = m.0.settings.lock().unwrap().seed_ratio;
+        let settings = m.settings();
+        let since = looked.elapsed();
+        looked = Instant::now();
         // Only the seeding ones, picked out under the lock — not a copy of the whole list,
         // every few seconds, for as long as reIDM runs.
         let seeding: Vec<(u64, String)> = m
@@ -1181,6 +1208,7 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
             .filter_map(|i| i.torrent.as_ref().filter(|t| t.seeding).map(|t| (i.id, t.info_hash.clone())))
             .collect();
         let mut changed = false;
+        watched.retain(|id, _| seeding.iter().any(|(s, _)| s == id));
         for (id, hash) in seeding {
             let Some(h) = Manager::handle(&s, &hash) else { continue };
             // Sharing uses the connection as much as downloading does.
@@ -1193,16 +1221,31 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
             }
             let st = h.stats();
             changed |= m.record(id, &st);
-            let uploaded = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or(0, |t| t.uploaded);
-            let reached = ratio >= 0.0 && st.total_bytes > 0 && uploaded as f64 >= ratio * st.total_bytes as f64;
-            if reached {
+            let (uploaded, before) = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or((0, 0), |t| (t.uploaded, t.seeded_secs));
+            let w = watched.entry(id).or_insert((Duration::ZERO, uploaded, Instant::now()));
+            if uploaded != w.1 || h.is_paused() {
+                (w.1, w.2) = (uploaded, Instant::now());
+            }
+            if !h.is_paused() {
+                w.0 += since;
+            }
+            let secs = before + w.0.as_secs();
+            let enough = if st.total_bytes == 0 { None } else { shared_enough(&settings, uploaded as f64 / st.total_bytes as f64, secs, w.2.elapsed()) };
+            if w.0 >= COUNTS_EVERY || enough.is_some() {
+                if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
+                    t.seeded_secs = secs;
+                }
+                w.0 = Duration::ZERO;
+                changed = true;
+            }
+            if let Some(why) = enough {
                 let _ = bounded(s.pause(&h)).await;
                 if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
                     t.seeding = false;
                     t.peers = 0;
                 }
                 changed = true;
-                tracing::info!("torrent {id} shared to ratio {ratio}; stopped seeding");
+                tracing::info!("torrent {id}: {why}; stopped seeding");
             }
         }
         // Saved only when something changed: an idle seed used to rewrite the list every 3 s.
@@ -1295,6 +1338,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_torrent_is_shared_until_the_first_of_its_limits() {
+        let mut s = crate::Settings::new(PathBuf::from("/dl"), 1, 1);
+        let mins = |n: u64| Duration::from_secs(n * 60);
+        assert!(shared_enough(&s, 0.99, 1 << 30, mins(1 << 20)).is_none(), "neither limit is set");
+        assert!(shared_enough(&s, 1.0, 0, mins(0)).unwrap().contains("ratio"));
+        (s.seed_ratio, s.seed_hours, s.seed_idle_minutes) = (-1.0, 2, 30);
+        assert!(shared_enough(&s, 50.0, 7199, mins(29)).is_none());
+        assert!(shared_enough(&s, 0.0, 7200, mins(0)).unwrap().contains("2 hours"));
+        assert!(shared_enough(&s, 0.0, 0, mins(30)).unwrap().contains("30 minutes"));
+    }
+
+    #[test]
     fn torrents_are_recognised() {
         assert!(is_torrent_url("magnet:?xt=urn:btih:abc"));
         assert!(is_torrent_url("MAGNET:?xt=urn:btih:abc"));
@@ -1346,6 +1401,23 @@ mod tests {
         assert!(m.get(1).unwrap().torrent.unwrap().seeding, "it is not over, only waiting");
         m.set_hold(None);
         becomes(false).await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sharing_ends_after_its_hours_and_begins_from_zero_when_asked_again() {
+        let (m, d, h) = sharing("hours").await;
+        m.update_settings(crate::SettingsPatch { seed_ratio: Some(-1.0), seed_hours: Some(2), ..Default::default() }).unwrap();
+        // All but the last seconds of them, from before a restart.
+        m.0.db.lock().unwrap().items.get_mut(&1).unwrap().torrent.as_mut().unwrap().seeded_secs = 7197;
+        let end = Instant::now() + Duration::from_secs(25);
+        while m.get(1).unwrap().torrent.unwrap().seeding {
+            assert!(Instant::now() < end, "still shared: {:?}", m.get(1).unwrap().torrent);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(h.is_paused() && m.get(1).unwrap().torrent.unwrap().seeded_secs >= 7200);
+        m.set_seeding(1, true).await.unwrap();
+        assert_eq!(m.get(1).unwrap().torrent.unwrap().seeded_secs, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

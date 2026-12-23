@@ -315,7 +315,7 @@ pub struct OptionsForm {
 
 /// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
 /// text, or a list of lines.
-pub const MORE: &[&str] = &["torrent_dir", "torrent_trackers", "extract_then_trash"];
+pub const MORE: &[&str] = &["torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
 
 /// One of [`MORE`]'s values, as edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -1029,6 +1029,26 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "seed_hours",
+        label: "Stop sharing a torrent after",
+        unit: "h (0 = no limit)",
+        hint: "Whichever comes first, this or the ratio under Torrents. Only hours it was really shared count; Seed again starts from zero.",
+        kind: Kind::Num { min: 0, max: 87_600, default: 0 },
+        get: |f| f.more("seed_hours"),
+        set: |f, v| f.set_more("seed_hours", v),
+        applies: always,
+    },
+    Advanced {
+        key: "seed_idle_minutes",
+        label: "Stop sharing a torrent nobody took from for",
+        unit: "min (0 = go on)",
+        hint: "Once it has sent nothing for this long.",
+        kind: Kind::Num { min: 0, max: 525_600, default: 0 },
+        get: |f| f.more("seed_idle_minutes"),
+        set: |f, v| f.set_more("seed_idle_minutes", v),
+        applies: always,
+    },
+    Advanced {
         key: "torrent_port",
         label: "Torrent listening port (requires restart)",
         unit: "0 = any free port",
@@ -1123,6 +1143,7 @@ pub(crate) mod tests {
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
             "extract_then_trash": false, "archive_passwords": 2,
+            "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
