@@ -26,7 +26,10 @@ Besides that, and only when used:
   you turn it on) asks SponsorBlock's server about the video.
 - **Torrents:** trackers, the DHT and other people sharing the torrent. They see your IP address. A
   finished torrent is shared with others until it has sent as much as its own size, unless you
-  change that in Options › Torrents.
+  change that in Options › Torrents. One that nobody is sharing is fetched from the web site its
+  `.torrent` names, if it names one. Extra trackers are only those you enter. Torrents can be switched
+  off altogether there.
+- **Proxy scripts:** on Windows, the script your proxy settings name, which Windows fetches and runs.
 - **AI models:** the Hugging Face Hub, with your token when you give one.
 - **Debrid accounts:** the service you set up (Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link), with
   your token and the links you download through it.
