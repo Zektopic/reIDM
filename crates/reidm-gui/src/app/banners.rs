@@ -63,7 +63,7 @@ impl App {
                                     asked = Some(Do::Stop);
                                 }
                                 let got = std::fs::metadata(part).map_or(0, |m| m.len());
-                                let far = if a.size > 0 { format!("{}%", (got * 100 / a.size).min(100)) } else { size_human(got) };
+                                let far = (got * 100).checked_div(a.size).map_or_else(|| size_human(got), |p| format!("{}%", p.min(100)));
                                 ui.label(RichText::new(format!("Downloading {}: {far}", a.name)).color(p.text_dim).size(12.0));
                                 ui.ctx().request_repaint_after(Duration::from_millis(300));
                             }
