@@ -591,7 +591,7 @@ What the service is able to do right now.
 
 ```json
 {
-  "version": "0.30.1",
+  "version": "0.31.0",
   "platform": "windows",
   "ui_port": 61002,
   "extension": { "seconds_ago": 12, "version": "1.1.0", "browser": "Chrome 153" },
@@ -811,7 +811,7 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.30.1", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.31.0", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
