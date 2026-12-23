@@ -1196,7 +1196,10 @@ impl Manager {
         let Some(js) = unless_stopped(&live.cancel, js_runtime(&self.http(), &data_dir)).await else { return Ok(false) };
         // What applies to every video: subtitles beside it, and YouTube sponsor segments cut out
         // (which ffmpeg does).
-        let mut extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        let (mut extras, server_date) = {
+            let s = self.0.settings.lock().unwrap();
+            (VideoExtras::from_settings(&s), s.keep_server_date)
+        };
         // Languages chosen for this video win over the setting's.
         if let Some(l) = &media.subtitles {
             extras.subtitles = subtitle_languages(l);
@@ -1283,7 +1286,7 @@ impl Manager {
                     cmd.args(["--extractor-args", "youtube:formats=dashy"]);
                 }
             }
-            cmd.args(["--newline", "--no-colors", "--no-playlist", "--continue", "--no-mtime", "--progress", "--encoding", "utf-8"])
+            cmd.args(["--newline", "--no-colors", "--no-playlist", "--continue", if server_date { "--mtime" } else { "--no-mtime" }, "--progress", "--encoding", "utf-8"])
                 // yt-dlp's default skips a piece it can't get and joins the rest, which makes a
                 // video with a hole in it that reIDM would call finished. Stopping instead lets
                 // the next run fetch that piece from fresh addresses.

@@ -100,6 +100,8 @@ pub struct Item {
     pub added: u64,
     pub last_try: Option<u64>,
     pub finished_at: Option<u64>,
+    /// The server's date for the file.
+    pub server_date: Option<u64>,
     pub resumable: bool,
     /// This download's own speed cap, bytes per second.
     pub speed_limit: Option<u64>,
@@ -162,6 +164,8 @@ struct RowWire {
     #[serde(default)]
     finished_at: Option<u64>,
     #[serde(default)]
+    server_date: Option<u64>,
+    #[serde(default)]
     resumable: bool,
     #[serde(default)]
     speed_limit: Option<u64>,
@@ -220,6 +224,7 @@ impl From<RowWire> for Item {
             added: w.added,
             last_try: w.last_try,
             finished_at: w.finished_at,
+            server_date: w.server_date,
             resumable: w.resumable,
             speed_limit: w.speed_limit,
             scheduled: w.scheduled,
@@ -567,6 +572,8 @@ pub struct Settings {
     pub torrent_watch_dir: Option<String>,
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
+    #[serde(default)]
+    pub keep_server_date: Option<bool>,
     #[serde(default)]
     pub mark_downloads: Option<bool>,
     #[serde(default)]

@@ -128,6 +128,7 @@ Every download, in the order they were added. Cookies are never included.
 | `segments` | the byte ranges (`end` inclusive) and each one's progress; `active` while a connection is writing to it |
 | `resumable` | whether the server serves byte ranges |
 | `added`, `last_try`, `finished_at` | Unix times, in seconds |
+| `server_date` | when the server says the file was last changed, in `GET /api/downloads/rows` (from 0.31); missing when it doesn't say |
 | `etag`, `last_modified` | the validators reIDM checks when it resumes |
 | `speed_limit` | this download's own cap in bytes per second, or `null` |
 | `scheduled` | in the scheduled queue (*Download Later*) |
@@ -472,7 +473,7 @@ finished download or a queue that isn't there; `204` when done.
     "temp_dir": "/home/me/.local/share/reidm/parts",
     "temp_custom": false
   },
-  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [], "mark_downloads": true,
+  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [], "keep_server_date": false, "mark_downloads": true,
   "performance": "balanced",
   "profiles": {
     "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
@@ -535,6 +536,7 @@ a new speed limit included, to transfers already running.
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |

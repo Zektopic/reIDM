@@ -39,6 +39,9 @@ pub struct Row<'a> {
     pub added: u64,
     pub last_try: Option<u64>,
     pub finished_at: Option<u64>,
+    /// The server's date for the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_date: Option<u64>,
     pub resumable: bool,
     pub speed_limit: Option<u64>,
     pub scheduled: bool,
@@ -105,6 +108,7 @@ impl<'a> Row<'a> {
             added: it.added,
             last_try: it.last_try,
             finished_at: it.finished_at,
+            server_date: it.server_date(),
             resumable: it.resumable(),
             speed_limit: it.speed_limit,
             scheduled: it.scheduled,

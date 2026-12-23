@@ -326,6 +326,9 @@ pub struct Settings {
     /// pattern has a `/`.
     #[serde(default)]
     pub torrent_leave_out: Vec<String>,
+    /// Finished files keep the date the server gives them, instead of when they were downloaded.
+    #[serde(default)]
+    pub keep_server_date: bool,
     /// Mark finished downloads as from the internet (Windows' Mark of the Web, macOS's
     /// quarantine), as the browser would have, so the system warns before running them.
     #[serde(default = "yes")]
@@ -570,6 +573,7 @@ impl Settings {
             torrent_dht: true,
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
+            keep_server_date: false,
             mark_downloads: true,
             keep_statistics: true,
             performance: Performance::Balanced,
@@ -796,6 +800,9 @@ impl Settings {
         if let Some(v) = patch.torrent_watch_dir {
             self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
         }
+        if let Some(v) = patch.keep_server_date {
+            self.keep_server_date = v;
+        }
         if let Some(v) = patch.mark_downloads {
             self.mark_downloads = v;
         }
@@ -973,6 +980,7 @@ pub struct SettingsPatch {
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
+    pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,

@@ -819,6 +819,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
+| Give files the server's date | off | a finished file is dated when the server last changed it, not when it was downloaded; in a folder sorted by date it may then not be on top. Videos too, where the site gives a date. Properties shows the *Server's date* either way |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |

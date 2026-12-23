@@ -417,8 +417,14 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     {
         let mut ads = path.as_os_str().to_owned();
         ads.push(":Zone.Identifier");
+        // Writing the mark counts as a change to the file, whose date may be the server's or an
+        // archive's.
+        let dated = path.metadata().and_then(|m| m.modified());
         if let Err(e) = std::fs::write(std::path::PathBuf::from(ads), zone_identifier(url, referrer)) {
             tracing::debug!("cannot mark {} as downloaded: {e}", path.display());
+        }
+        if let Ok(t) = dated {
+            let _ = set_date(path, t);
         }
     }
     #[cfg(target_os = "macos")]
@@ -436,6 +442,11 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (url, referrer);
+}
+
+/// Date the file at `path`.
+pub(crate) fn set_date(path: &Path, at: std::time::SystemTime) -> io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(path)?.set_modified(at)
 }
 
 /// [`mark_from_internet`] for every file in `dir`: what an archive held came from where the

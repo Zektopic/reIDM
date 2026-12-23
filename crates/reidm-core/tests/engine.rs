@@ -1378,3 +1378,29 @@ async fn a_pasted_link_to_a_shared_file_is_the_file_without_the_page_s_cookies()
     let r = ask("https://example.com/file/d/abc/view", None);
     assert_eq!((r.url.as_str(), r.cookie.as_deref()), ("https://example.com/file/d/abc/view", Some("SID=1")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_gets_the_server_s_date_when_that_is_wanted() {
+    let srv = serve(Cfg::default());
+    for n in 1..=3 {
+        srv.cfg.files.lock().unwrap().insert(format!("/{n}.bin"), body(3 << 20, n));
+    }
+    *srv.cfg.last_modified.lock().unwrap() = Some("Mon, 05 Oct 2020 10:00:00 GMT".into());
+    let (m, _dl, _dir) = manager("dated", 2);
+    let dated = |id: u64| m.get(id).unwrap().path.metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let get = |n: u32| {
+        let id = m.add(Request { url: srv.url(&format!("/{n}.bin")), ..Default::default() }).unwrap();
+        wait_until("done", || state(&m, id) == Status::Done);
+        id
+    };
+    let a = get(1);
+    assert_eq!(m.get(a).unwrap().server_date(), Some(1_601_892_000));
+    assert!(dated(a) > 1_700_000_000, "as it is, unless asked for: the time it was downloaded");
+    m.update_settings(SettingsPatch { keep_server_date: Some(true), ..Default::default() }).unwrap();
+    assert_eq!(dated(get(2)), 1_601_892_000);
+    // A server without a clock.
+    *srv.cfg.last_modified.lock().unwrap() = Some("Thu, 01 Jan 1970 00:00:00 GMT".into());
+    let c = get(3);
+    assert_eq!(m.get(c).unwrap().server_date(), None);
+    assert!(dated(c) > 1_700_000_000);
+}

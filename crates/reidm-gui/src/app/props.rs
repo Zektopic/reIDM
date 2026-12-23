@@ -96,6 +96,9 @@ impl App {
                     if let Some(t) = it.finished_at {
                         row(ui, "Completed", since_human(t, now_secs()));
                     }
+                    if let Some(t) = it.server_date {
+                        row(ui, "Server's date", date_full(t));
+                    }
                     if let Some(t) = it.time_taken() {
                         row(ui, "Time taken", t);
                     }

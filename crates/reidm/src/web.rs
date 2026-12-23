@@ -1800,6 +1800,8 @@ struct SettingsBody {
     #[serde(default)]
     torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
+    keep_server_date: Option<bool>,
+    #[serde(default)]
     mark_downloads: Option<bool>,
     #[serde(default)]
     keep_statistics: Option<bool>,
@@ -2087,6 +2089,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
+    out["keep_server_date"] = s.keep_server_date.into();
     out["mark_downloads"] = s.mark_downloads.into();
     out["user_agent"] = s.user_agent.clone().into();
     // Never the passwords: a sign-in that is here has one.
@@ -2157,6 +2160,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         torrent_dht: b.torrent_dht,
         torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_leave_out: b.torrent_leave_out,
+        keep_server_date: b.keep_server_date,
         mark_downloads: b.mark_downloads,
         keep_statistics: b.keep_statistics,
         performance: b.performance,

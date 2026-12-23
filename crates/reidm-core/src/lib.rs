@@ -415,6 +415,16 @@ impl Item {
         self.status == Status::Done || self.placed || self.replace || self.checksum_ok == Some(false)
     }
 
+    /// When the server says the file was last changed, as unix seconds: its `Last-Modified`, or
+    /// what an FTP server answers. Not a date that can only be a mistake: from before files had
+    /// any (servers without a clock say 1970), or still to come.
+    pub fn server_date(&self) -> Option<u64> {
+        let s = self.last_modified.as_deref()?;
+        let at = chrono::DateTime::parse_from_rfc2822(s).map(|t| t.timestamp()).or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").map(|t| t.and_utc().timestamp()));
+        const YEAR_1980: u64 = 315_532_800;
+        at.ok().and_then(|t| u64::try_from(t).ok()).filter(|t| (YEAR_1980..now_secs() + 86_400).contains(t))
+    }
+
     /// Whether the server serves byte ranges, i.e. whether this download can be resumed.
     pub fn resumable(&self) -> bool {
         self.resumable
@@ -3442,8 +3452,15 @@ impl Manager {
         if !self.placed(id, &placed, live) {
             return Ok(());
         }
-        if self.settings().mark_downloads {
+        let s = self.settings();
+        if s.mark_downloads {
             disk::mark_from_internet(&placed, &url, referer.as_deref());
+        }
+        if let Some(t) = self.get(id).filter(|_| s.keep_server_date).and_then(|i| i.server_date()) {
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(t);
+            if let Err(e) = disk::set_date(&placed, at) {
+                tracing::warn!("download {id}: the server's date could not be put on {}: {e}", placed.display());
+            }
         }
         Ok(())
     }

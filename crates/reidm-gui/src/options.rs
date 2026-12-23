@@ -274,6 +274,7 @@ pub struct OptionsForm {
     pub video_sponsorblock: Option<bool>,
     pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
+    pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     pub keep_statistics: Option<bool>,
     pub remote_access: Option<bool>,
@@ -343,6 +344,7 @@ impl OptionsForm {
             video_sponsorblock: s.video_sponsorblock,
             video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
+            keep_server_date: s.keep_server_date,
             mark_downloads: s.mark_downloads,
             keep_statistics: s.keep_statistics,
             remote_access: s.remote_access,
@@ -468,6 +470,7 @@ impl OptionsForm {
         let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
         put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
         put("extract_archives", self.extract_archives.is_some() && self.extract_archives != base.extract_archives, self.extract_archives.into());
+        put("keep_server_date", self.keep_server_date.is_some() && self.keep_server_date != base.keep_server_date, self.keep_server_date.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("keep_statistics", self.keep_statistics.is_some() && self.keep_statistics != base.keep_statistics, self.keep_statistics.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
@@ -803,6 +806,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "keep_server_date",
+        label: "Give files the server's date",
+        unit: "",
+        hint: "A finished file is dated when the server last changed it, not when it was downloaded. In a folder sorted by date, a new download may then not be on top. Properties shows the server's date either way.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.keep_server_date.map(AdvValue::Flag),
+        set: |f, v| f.keep_server_date = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "mark_downloads",
         label: "Mark downloads as from the internet",
         unit: "",
@@ -985,7 +998,7 @@ pub(crate) mod tests {
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
-            "mark_downloads": true, "keep_statistics": true,
+            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
