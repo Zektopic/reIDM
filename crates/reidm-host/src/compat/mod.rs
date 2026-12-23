@@ -223,6 +223,25 @@ pub fn offer(svc: &dyn crate::service::Service, source: Caller, page: Option<Str
 /// The most links one offer carries; the service refuses more.
 pub const MAX_OFFER: usize = 5000;
 
+/// Change what reIDM keeps for these extensions (`other-extensions.json`): written whole or not at
+/// all, so a half-written file never loses everything. A browser may run several hosts and each
+/// answers several messages at once, so they take turns through a lock file; otherwise one would
+/// write back what it read before another's change.
+pub fn change_state(file: &std::path::Path, change: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let text = |e: std::io::Error| e.to_string();
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(text)?;
+    }
+    let turn = std::fs::File::create(file.with_extension("json.lock")).map_err(text)?;
+    // Where files can't be locked (some network folders) the change is still worth keeping.
+    let _ = turn.lock();
+    let mut v: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    change(&mut v);
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(text)?;
+    std::fs::rename(&tmp, file).map_err(text)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -235,6 +254,8 @@ pub mod tests {
         pub up: Mutex<bool>,
         pub can_start: bool,
         pub calls: Mutex<Vec<(String, Value)>>,
+        /// How long starting the service takes.
+        pub start_takes: Duration,
         /// What `add` answers: the service's refusal, if any.
         pub refuse: Option<String>,
         /// What `/api/media/info` answers.
@@ -267,6 +288,7 @@ pub mod tests {
             if !self.can_start {
                 return Err("reIDM was started but did not answer".into());
             }
+            std::thread::sleep(self.start_takes);
             *up = true;
             self.calls.lock().unwrap().push(("ensure".into(), Value::Null));
             Ok(true)

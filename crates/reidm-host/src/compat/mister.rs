@@ -14,10 +14,12 @@
 use super::*;
 use crate::service::Service;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a captured download may be checked against its server. The extension waits 30 s.
 const CHECK_WITHIN: Duration = Duration::from_secs(20);
+/// What reIDM may use of those 30 s, starting it included.
+const ANSWER_WITHIN: Duration = Duration::from_secs(28);
 
 fn failed(why: &str, error: impl Into<String>) -> Value {
     json!({ "ok": false, "why": why, "error": error.into() })
@@ -47,21 +49,6 @@ fn load(file: &std::path::Path) -> Sites {
     serde_json::from_value(v["mister"].clone()).unwrap_or_default()
 }
 
-fn save(file: &std::path::Path, s: &Sites) -> Result<(), String> {
-    let mut v: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
-    if !v.is_object() {
-        v = json!({});
-    }
-    v["mister"] = serde_json::to_value(s).map_err(|e| e.to_string())?;
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    // Whole or not at all: a half-written file would lose every site.
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
-}
-
 /// A host name as the popup sends it, checked: letters, digits, dots, dashes, an optional `*.`.
 fn site(s: Option<&str>) -> Option<String> {
     let s = s?.trim().trim_start_matches("www.").to_ascii_lowercase();
@@ -71,13 +58,16 @@ fn site(s: Option<&str>) -> Option<String> {
 
 /// Add or take away `site` in one of the lists.
 fn change(file: &std::path::Path, list: fn(&mut Sites) -> &mut Vec<String>, site: String, add: bool) -> Value {
-    let mut s = load(file);
-    let l = list(&mut s);
-    l.retain(|x| x != &site);
-    if add {
-        l.push(site);
-    }
-    match save(file, &s) {
+    let changed = change_state(file, |v| {
+        let mut s: Sites = serde_json::from_value(v["mister"].clone()).unwrap_or_default();
+        let l = list(&mut s);
+        l.retain(|x| x != &site);
+        if add {
+            l.push(site);
+        }
+        v["mister"] = json!(s);
+    });
+    match changed {
         Ok(()) => done(),
         Err(e) => failed("refused", format!("reIDM could not keep that: {e}")),
     }
@@ -294,7 +284,13 @@ fn video(svc: &dyn Service, m: &Value) -> Value {
     }
 }
 
+/// How long the check may take when `spent` has gone already; `None` when too little is left.
+fn check_within(spent: Duration) -> Option<Duration> {
+    ANSWER_WITHIN.checked_sub(spent).filter(|left| *left >= Duration::from_secs(2)).map(|left| left.min(CHECK_WITHIN))
+}
+
 fn download(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
+    let asked = Instant::now();
     let explicit = flag(m, "explicit");
     let Some(url) = web_url(m["url"].as_str()).or_else(|| ftp_url(m["url"].as_str())).or_else(|| magnet(m["url"].as_str())) else {
         return failed("refused", "not an http(s) or ftp(s) URL");
@@ -314,6 +310,12 @@ fn download(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
     if let Err(r) = up(svc) {
         return r;
     }
+    // An answer the extension no longer waits for would leave both downloading.
+    let within = match check_within(asked.elapsed()) {
+        Some(w) => w,
+        None if explicit => CHECK_WITHIN,
+        None => return failed("not-running", "reIDM took too long to start; the browser keeps this one"),
+    };
     let name = if flag(m, "nameGuessed") { None } else { file_name(m["filename"].as_str()) };
     let body = json!({
         "url": url,
@@ -325,9 +327,9 @@ fn download(svc: &dyn Service, m: &Value, file: &std::path::Path) -> Value {
         // the user chose from the menu is taken as it is.
         "verify": !explicit,
         "refuse_html": !explicit,
-        "within_ms": (!explicit).then_some(CHECK_WITHIN.as_millis() as u64 - 1000),
+        "within_ms": (!explicit).then_some(within.as_millis() as u64 - 1000),
     });
-    match svc.add(&body, CHECK_WITHIN) {
+    match svc.add(&body, within) {
         Ok(_) => done(),
         Err(e) => failed("refused", e),
     }
@@ -376,6 +378,15 @@ mod tests {
     }
 
     #[test]
+    fn the_time_reidm_takes_to_start_is_not_spent_twice() {
+        // 20 s for the check are what is left of the extension's 30 only while starting took less
+        // than 8; the test doesn't wait for that long, so it asks for the sum directly.
+        assert_eq!(check_within(Duration::from_secs(1)), Some(CHECK_WITHIN));
+        assert_eq!(check_within(Duration::from_secs(20)), Some(Duration::from_secs(8)));
+        assert_eq!(check_within(Duration::from_secs(28)), None, "too late: the browser keeps it");
+    }
+
+    #[test]
     fn a_refusal_or_a_post_leaves_it_to_the_browser() {
         let svc = Fake { refuse: Some("the link answers with a web page, not a file".into()), ..Fake::running() };
         let r = answer_with(&svc, &json!({ "url": "https://host/a.zip" }), &file("ref"));
@@ -401,6 +412,23 @@ mod tests {
         assert_eq!(answer_with(&svc, &json!({ "rules": true }), &f)["excludedSites"], "");
         // Not a host name: nothing is kept.
         assert_eq!(answer_with(&svc, &json!({ "excludeSite": "a b/c" }), &f)["ok"], false);
+    }
+
+    #[test]
+    fn sites_changed_at_the_same_time_are_all_kept() {
+        let f = file("together");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let f = &f;
+                s.spawn(move || {
+                    for n in 0..12 {
+                        let r = answer_with(&Fake::running(), &json!({ "excludeSite": format!("s{n}.t{t}.example") }), f);
+                        assert_eq!(r, json!({ "ok": true }));
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&f).excluded.len(), 8 * 12);
     }
 
     #[test]

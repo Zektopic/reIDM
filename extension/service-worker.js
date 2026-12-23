@@ -65,9 +65,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 const VERSION = chrome.runtime.getManifest().version;
 const NATIVE_HOST = 'com.zektopic.reidm';
+/** Firefox refuses calls with properties Chrome has and it doesn't, and the other way round. */
+const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
 /** This worker's identity, written next to every download it holds; see `reconcilePending`. */
 const INSTANCE = crypto.randomUUID();
-const api = (path, port = settings.port) => `http://127.0.0.1:${port}${path}`;
+/** Only a whole number can stand after `127.0.0.1:`; anything else there could name another host. */
+const portOr = (port, other) => (Number.isInteger(Number(port)) && port >= 1 && port <= 65535 ? Number(port) : other);
+const api = (path, port = settings.port) => `http://127.0.0.1:${portOr(port, DEFAULTS.port)}${path}`;
 const isHttp = (url) => /^https?:/i.test(url || '');
 const isIgnored = (url) => !url || (settings.ignore || []).some((p) => url.startsWith(p));
 const errText = (e) => String((e && e.message) || e || 'unknown error');
@@ -77,8 +81,10 @@ const DIALOG_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long reIDM may take to accept a link (it checks the first byte within 12 s). */
 const ADD_TIMEOUT_MS = 25000;
 const BATCH_TIMEOUT_MS = 60000;
-/** A POST that turned into a download is remembered this long. */
-const POST_MEMORY_MS = 120000;
+/** A submitted form's address is remembered this long: its server may take minutes to make the
+ *  file. A link to the same address stays with the browser meanwhile, which does no harm. */
+const POST_MEMORY_MS = 30 * 60 * 1000;
+const MAX_POSTS = 200;
 /** A "let the browser have it" mark lasts this long. */
 const BYPASS_MS = 15000;
 
@@ -131,8 +137,12 @@ function typeListed(name) {
 
 /** Files that run as programs. A page can start one without the user asking, and reIDM saves
  *  it without the browser's download protection, so these always get the dialog. */
-const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH'.split(' '));
-const isProgram = (name) => PROGRAM_EXT.has(extOf(name));
+const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
+/** By the name reIDM would save it under, which has no dots or spaces at its end. */
+const isProgram = (name) => {
+  const m = /\.([a-z0-9]+)[\s.]*$/i.exec(String(name || ''));
+  return !!m && PROGRAM_EXT.has(m[1].toUpperCase());
+};
 
 /** A sensible file name for a URL, so reIDM does not have to guess. */
 function nameFromUrl(url) {
@@ -149,30 +159,37 @@ const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() || null : null);
 
 // ── talking to reIDM ────────────────────────────────────────────────────
 
-/** The last thing we know about reIDM, mirrored to `storage.local` so content scripts can
- *  decide synchronously whether to intercept a click. */
+/** The last thing we know about reIDM. Whether it is up goes to `storage.local`, so that content
+ *  scripts can decide synchronously whether to intercept a click; the rest, the user's folders
+ *  among it, is none of theirs, and is kept for the next worker in session storage. */
 let status = { up: false, version: null };
+const STATUS_KEY = 'reidm-status';
 
 /** Seed from the stored copy: a worker that starts with reIDM down must be able to correct a
  *  stored "up" left by the previous session. Without this, `publishStatus` compares against an
  *  in-memory status that is already `false` and never writes the correction. */
-const statusSeeded = chrome.storage.local
-  .get('reidm-status')
-  .then((o) => {
-    const saved = o['reidm-status'];
-    if (saved && typeof saved.up === 'boolean') status = { ...status, ...saved };
+let publishedUp = null;
+const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.storage.session.get(STATUS_KEY)])
+  .then(([shared, own]) => {
+    if (publishedUp !== null) return; // this worker has found out for itself meanwhile
+    const { up, ...more } = shared[STATUS_KEY] || {};
+    // Versions before 1.11 left the folders there as well: that is written over.
+    if (typeof up === 'boolean' && !Object.keys(more).length) publishedUp = up;
+    status = { ...status, ...own[STATUS_KEY], up: !!up };
   })
   .catch(() => {});
 
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
 function publishStatus(next) {
-  const same = ['up', 'version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
+  const same = ['version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
     && JSON.stringify(status.folders ?? null) === JSON.stringify(next.folders ?? null);
   status = next;
-  if (same) return;
+  if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
+  if (status.up === publishedUp) return;
+  publishedUp = status.up;
   stats.statusWrites++;
-  chrome.storage.local.set({ 'reidm-status': status }).catch(() => {});
+  chrome.storage.local.set({ [STATUS_KEY]: { up: status.up } }).catch(() => {});
 }
 
 /** Ask reIDM how it is. `port` tests another port without adopting it (the options page). */
@@ -244,13 +261,16 @@ async function send(details) {
   // One id for this hand-off, the same on every attempt below: a reIDM that knows it (0.8 and
   // later) answers a repeat with its first answer instead of adding the link a second time.
   const body = { ...details, request_id: details.request_id || crypto.randomUUID() };
-  let r = await post('/ext/add', body);
-  if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add', body);
+  // reIDM stops checking a link just before this stops waiting for it (`within_ms`), or it could
+  // still take one that the browser has gone on with.
+  const add = (ms) => post('/ext/add', body.verify ? { ...body, within_ms: ms - 1000 } : body, ms);
+  let r = await add(ADD_TIMEOUT_MS);
+  if (!r.ok && r.unreachable && (await launchReidm())) r = await add(ADD_TIMEOUT_MS);
   // A timeout leaves open whether reIDM took the link. Asking once more settles it instead of
   // guessing — guessing "no" would have both reIDM and the browser download it. reIDM answers
   // the repeated `request_id` with what it made of the first; an older reIDM still answers an
   // address it already has with "existing", without checking it again.
-  if (!r.ok && r.timedOut) r = await post('/ext/add', body, BATCH_TIMEOUT_MS);
+  if (!r.ok && r.timedOut) r = await add(BATCH_TIMEOUT_MS);
   return r;
 }
 
@@ -278,9 +298,9 @@ function refreshFields(choice, armed) {
   return choice.refresh === 'yes' ? { refresh_id: armed.id } : { no_refresh: true };
 }
 
-async function sendBatch(items, referer, later, storeId) {
+async function sendBatch(items, from, later, storeId) {
   const withCookies = await Promise.all(
-    items.map(async (it) => ({ ...it, referer: it.referer || referer, cookie: await cookieHeader(it.url, storeId) })),
+    items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), cookie: await cookieHeader(it.url, storeId, from) })),
   );
   const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
@@ -315,12 +335,48 @@ async function cookieStoreFor(tabId, incognito) {
   return incognito ? null : undefined;
 }
 
+/**
+ * Whether two addresses are one site to a browser: the same scheme and registrable domain. That
+ * domain is guessed without a public-suffix list: the last two labels, or three under a
+ * two-letter country code with a short second level (`example.co.uk`). So people who share a
+ * domain such as `github.io` count as one site here, though not to the browser.
+ */
+function sameSite(a, b) {
+  const site = (url) => {
+    const { protocol, hostname } = new URL(url);
+    const labels = hostname.split('.');
+    // An IP address's numbers are not labels.
+    if (/^[\d.]+$|^\[/.test(hostname)) return protocol + hostname;
+    const cc = labels.length > 2 && labels[labels.length - 1].length === 2 && labels[labels.length - 2].length <= 3;
+    return protocol + labels.slice(cc ? -3 : -2).join('.');
+  };
+  try {
+    return site(a) === site(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a request of this worker's own may carry cookies. The browser counts such a request as
+ * coming from the site itself, so it would carry the `SameSite=Strict` cookies that sites rely on
+ * other sites' pages not being able to use; and it carries the normal profile's, in Firefox the
+ * default container's. So: only for the page's own site (`from`; `undefined` when the user gave the
+ * address, not a page), and only when the page (`store`) uses those cookies.
+ */
+function credentialsFor(url, from, store) {
+  if (FIREFOX && store && store !== 'firefox-default') return 'omit';
+  return from === undefined || sameSite(url, from) ? 'include' : 'omit';
+}
+
 /** The `Cookie` header the browser itself would send for `url`, so reIDM can fetch what the
- *  signed-in user can. Read only at the moment of a hand-off, for that one URL. */
-async function cookieHeader(url, storeId) {
+ *  signed-in user can. Read only at the moment of a hand-off, for that one URL. `from` is the page
+ *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. */
+async function cookieHeader(url, storeId, from) {
   if (!chrome.cookies || !isHttp(url) || storeId === null) return undefined;
   try {
-    const list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    let list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    if (from && !sameSite(url, from)) list = list.filter((c) => c.sameSite !== 'strict');
     if (!list.length) return undefined;
     // Longer paths first, as browsers send them.
     list.sort((a, b) => b.path.length - a.path.length);
@@ -329,6 +385,23 @@ async function cookieHeader(url, storeId) {
     console.debug('reIDM: could not read cookies', e);
     return undefined;
   }
+}
+
+/** The Referer a browser would send for `to` from the page `from`: the page's address for its own
+ *  site's files, only the site for anybody else's, nothing from https to http — and never the
+ *  part after `#`, where some sites keep keys and sign-in tokens. */
+function refererFor(from, to) {
+  let page;
+  let file;
+  try {
+    page = new URL(from);
+    file = new URL(to);
+  } catch {
+    return undefined;
+  }
+  if (!isHttp(page.href) || (page.protocol === 'https:' && file.protocol === 'http:')) return undefined;
+  if (page.origin !== file.origin) return `${page.origin}/`;
+  return page.origin + page.pathname + page.search;
 }
 
 /** Where an action from the popup, the grabber or a menu came from: the tab, whether it is
@@ -343,11 +416,28 @@ async function tabContext(tabOrId, fallbackIncognito = false) {
 
 const INCOGNITO_OFF = 'reIDM is off in incognito windows. Turn on "Also in incognito windows" in the extension\'s options to use it here.';
 
+/** Tabs of incognito windows: `webRequest` doesn't say in Chrome which its requests come from. */
+const incognitoTabs = new Set();
+const tabsKnown = chrome.tabs.query({}).then((tabs) => {
+  for (const t of tabs) if (t.incognito) incognitoTabs.add(t.id);
+}, () => {});
+chrome.tabs.onCreated.addListener((t) => {
+  if (t.incognito) incognitoTabs.add(t.id);
+});
+
 // ── things the browser must keep ────────────────────────────────────────
 
 /** Form submissions that turned into downloads. reIDM would fetch the URL with GET, which the
- *  server would answer differently (or not at all), so these stay with the browser. */
+ *  server would answer differently (or not at all), so these stay with the browser. Kept in session
+ *  storage too, as this worker may be stopped before the server answers. */
 const recentPosts = new Map(); // url -> time
+const POSTS_KEY = 'postedForms';
+const postsReady = chrome.storage.session
+  .get(POSTS_KEY)
+  .then((o) => {
+    for (const [url, t] of o[POSTS_KEY] || []) if (!recentPosts.has(url)) recentPosts.set(url, t);
+  })
+  .catch(() => {});
 
 /** URLs the user asked the browser to handle itself: Alt+click, or a hand-off reIDM refused
  *  that the content script then gave back to the browser. */
@@ -362,7 +452,11 @@ chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.method && d.method !== 'GET') {
       recentPosts.set(d.url, Date.now());
-      if (recentPosts.size > 200) prune(recentPosts, POST_MEMORY_MS);
+      postsReady.then(() => {
+        prune(recentPosts, POST_MEMORY_MS);
+        for (const url of recentPosts.keys()) if (recentPosts.size > MAX_POSTS) recentPosts.delete(url);
+        return chrome.storage.session.set({ [POSTS_KEY]: [...recentPosts] });
+      }).catch(() => {});
     }
   },
   { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] },
@@ -410,7 +504,7 @@ function keepReason(item) {
   if (!isHttp(item.url) || !isHttp(url)) return 'made by the page itself (blob/data), nothing to hand over';
   if (isIgnored(item.url) || isIgnored(url)) return 'ignored address';
   if (item.incognito && !settings.captureIncognito) return 'incognito';
-  if (hostSkipped(item.url) || hostSkipped(url)) return 'site is on the never-capture list';
+  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return 'site is on the never-capture list';
   if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
   if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
@@ -421,11 +515,54 @@ function keepReason(item) {
   return null;
 }
 
+const isHtml = (mime) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(mime || '');
+
 const callback = (fn) => new Promise((resolve) => fn(() => resolve(!chrome.runtime.lastError)));
 const cancelAndErase = async (id) => {
   await callback((done) => chrome.downloads.cancel(id, done));
   await callback((done) => chrome.downloads.erase({ id }, done));
 };
+
+/**
+ * Let the browser go on with a download held here; `item` is what the browser says about it.
+ * True when the browser has the file or is fetching it, false when nobody is: that has to be told
+ * to the user, not hoped away.
+ */
+async function giveBack(item) {
+  // Firefox settles `resume` only once the whole file has arrived, so after a moment the answer
+  // is read off the download itself.
+  const moment = new Promise((resolve) => setTimeout(resolve, 500));
+  if (await Promise.race([callback((done) => chrome.downloads.resume(item.id, done)), moment])) return true;
+  const [d] = await chrome.downloads.search({ id: item.id }).catch(() => []);
+  if (d && (d.state === 'complete' || (d.state === 'in_progress' && !d.paused))) return true;
+  // Not to be resumed. In Firefox a pause is a cancel, and one that came before the first bytes
+  // (or any on a *Save Link As*) leaves nothing to resume from. So the browser fetches the file
+  // again, as this extension's own download, which `keepReason` leaves alone.
+  const again = { url: item.url };
+  if (FIREFOX) {
+    Object.assign(again, { incognito: !!item.incognito, cookieStoreId: item.cookieStoreId || undefined });
+    const referer = refererFor(item.referrer, item.url);
+    if (referer) again.headers = [{ name: 'Referer', value: referer }];
+  } else if (item.incognito) return false; // Chrome would fetch it with the normal profile
+  // Once more without the name, should the browser object to that.
+  for (const filename of new Set([baseName(item.filename) || undefined, undefined])) {
+    try {
+      await chrome.downloads.download({ ...again, filename });
+      await cancelAndErase(item.id);
+      return true;
+    } catch (e) {
+      console.warn('reIDM: the browser would not start a download again', e);
+    }
+  }
+  return false;
+}
+
+/** Nobody is downloading `item`, and only the user can change that. */
+function sayLost(item, error) {
+  const name = baseName(item.filename) || nameFromUrl(item.url) || item.url;
+  recordCapture({ url: item.url, filename: name, error, nothing: true });
+  notify('nobody is downloading this file', `${name}: ${error}, and the browser could not go on with it. Click its link again.`);
+}
 
 /** The core hand-off. `suggest` releases Chrome's filename decision; it must be called exactly
  *  once, and — when reIDM took the download — only after the browser's copy is cancelled, or
@@ -442,9 +579,23 @@ async function takeOver(item, suggest) {
     }
   };
   let paused = false;
+  /** Decided that the browser's copy isn't wanted: nothing may bring it back. */
+  let unwanted = false;
+  /** reIDM doesn't get it after all. What the dialog, *Just now* and the notification say about
+   *  the browser's copy is what really became of it. */
+  const leave = async (error, { choice, quiet } = {}) => {
+    const kept = !paused || (await giveBack(item));
+    release();
+    await pendingDelete(item.id);
+    if (choice) choice.report({ ok: false, error, lost: !kept });
+    if (!kept) return sayLost(item, error);
+    recordCapture({ url: item.finalUrl || item.url, filename: baseName(item.filename) || nameFromUrl(item.url), error });
+    if (!quiet) notify('the browser kept the download', error);
+  };
   try {
     await settingsReady;
     await pausedReady;
+    await postsReady;
     const why = keepReason(item);
     if (why) {
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${why}`);
@@ -453,17 +604,27 @@ async function takeOver(item, suggest) {
 
     // The reversible half first: stop the transfer while reIDM is asked.
     paused = await callback((done) => chrome.downloads.pause(item.id, done));
+    // Caught on creation (Firefox), one that can't be paused has already arrived: it is the
+    // browser's, and fetching it a second time would help nobody.
+    if (!paused && !chrome.downloads.onDeterminingFilename) return release();
     await pendingSet(item.id, { url: item.url, paused, stage: 'asking' });
 
     const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
-    const store = await cookieStoreFor(null, item.incognito);
+    // Firefox says which container the download is in; its cookies are another account's.
+    const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
     const details = {
       url,
       filename: baseName(item.filename) || nameFromUrl(url),
-      referer: item.referrer || undefined,
-      cookie: await cookieHeader(url, store),
+      // Chrome gives what it sent itself; Firefox the page's whole address, whatever it sent.
+      referer: (FIREFOX ? refererFor(item.referrer, url) : item.referrer) || undefined,
+      cookie: await cookieHeader(url, store, item.referrer),
       user_agent: navigator.userAgent,
       verify: true,
+      // reIDM asks for the address a second time, and the answer may be another one: a used
+      // one-time link, "please sign in". What the browser already knows about the file tells the
+      // two apart, so the real one isn't given up for a web page about it.
+      refuse_html: !isHtml(item.mime),
+      expect_size: item.totalBytes > 0 ? item.totalBytes : undefined,
     };
     const armed = await refreshArmed(url);
     // The browser's copy stays paused, and its "Save as" unopened, while the user decides.
@@ -479,33 +640,32 @@ async function takeOver(item, suggest) {
       refresh: armed,
     });
     if (choice.action === 'cancel') {
-      // Cancel: nobody downloads it, neither reIDM nor the browser.
+      // Cancel: nobody downloads it, neither reIDM nor the browser. Noted first, as below, so
+      // that a worker that dies in between doesn't have the next one bring it back.
+      unwanted = true;
+      await pendingSet(item.id, { url: item.url, paused, stage: 'cancelled' });
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
       recordCapture({ url, filename: details.filename, outcome: 'cancelled' });
       return;
     }
-    if (choice.action === 'release') {
-      // Nobody answered: the browser downloads it, as if reIDM weren't there.
-      if (paused) await callback((done) => chrome.downloads.resume(item.id, done));
-      release();
-      await pendingDelete(item.id);
-      recordCapture({ url, filename: details.filename, error: choice.reason || 'no answer' });
-      return;
-    }
+    // Nobody answered: the browser downloads it, as if reIDM weren't there.
+    if (choice.action === 'release') return await leave(choice.reason || 'no answer', { choice, quiet: true });
     details.filename = choice.filename || details.filename;
     if (choice.action === 'later') details.later = true;
     Object.assign(details, refreshFields(choice, armed));
     let r = await send(details);
     // A redirect's target can be bound to the request that produced it; the original address
-    // is worth one more try before giving up.
-    if (!r.ok && !r.unreachable && item.url !== url && isHttp(item.url)) {
-      r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store) });
+    // is worth one more try before giving up — after a no, not after silence, which may still
+    // turn into a yes.
+    if (!r.ok && !r.unreachable && !r.timedOut && item.url !== url && isHttp(item.url)) {
+      r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store, item.referrer) });
     }
     noteOffer(r, armed, choice);
-    choice.report(r);
     if (r.ok) {
+      unwanted = true;
+      choice.report(r);
       // Noted before cancelling, so a worker that dies in between leaves a record saying the
       // browser's copy is redundant rather than one saying it should be resumed.
       await pendingSet(item.id, { url: item.url, paused, stage: 'taken' });
@@ -518,16 +678,11 @@ async function takeOver(item, suggest) {
       announce(r, details.filename || nameFromUrl(url));
       return;
     }
-    if (paused) await callback((done) => chrome.downloads.resume(item.id, done));
-    release();
-    await pendingDelete(item.id);
-    recordCapture({ url, filename: details.filename, error: r.error || 'refused' });
-    notify('the browser kept the download', r.error || 'reIDM refused it');
+    await leave(r.error || 'reIDM refused it', { choice });
   } catch (e) {
-    console.warn('reIDM: hand-off failed; the browser keeps the download', e);
-    if (paused) chrome.downloads.resume(item.id, () => void chrome.runtime.lastError);
-    release();
-    pendingDelete(item.id);
+    console.warn('reIDM: hand-off failed', e);
+    if (unwanted) release();
+    else await leave(errText(e), { quiet: true });
   }
 }
 
@@ -547,9 +702,9 @@ if (chrome.downloads.onDeterminingFilename) {
 /**
  * Downloads another worker was holding when it stopped. Chrome releases a dead worker's hold
  * on the file name but leaves the download paused, so it would wait forever. Whatever its age,
- * a record from another worker is an orphan: resumed for the browser, or — if reIDM had
- * already taken it — cancelled. The URL check guards against a download id reused after a
- * browser restart.
+ * a record from another worker is an orphan: given back to the browser, or — if reIDM had already
+ * taken it, or the user cancelled it — removed there too. The URL check guards against a download
+ * id reused after a browser restart.
  */
 async function reconcilePending() {
   let all = {};
@@ -562,14 +717,18 @@ async function reconcilePending() {
     if (!key.startsWith(PENDING_PREFIX) || !e || e.instance === INSTANCE) continue;
     const id = Number(key.slice(PENDING_PREFIX.length));
     try {
+      // Firefox calls a paused download "interrupted", as Chrome does one whose connection broke
+      // while it was held; either still has to be given back.
       const [d] = await chrome.downloads.search({ id });
-      if (d && d.url === e.url && d.state === 'in_progress') {
-        if (e.stage === 'taken') await cancelAndErase(id);
-        else if (d.paused) await callback((done) => chrome.downloads.resume(id, done));
-        console.info(`reIDM: download ${id} was left by a stopped worker; ${e.stage === 'taken' ? 'reIDM has it' : 'the browser has it now'}`);
+      if (d && d.url === e.url && d.state !== 'complete') {
+        if (e.stage !== 'asking') await cancelAndErase(id);
+        else if (!(await giveBack(d))) sayLost(d, 'the extension stopped while it held the download');
+        console.info(`reIDM: download ${id} was left by a stopped worker while ${e.stage}`);
       }
     } catch (err) {
+      // Not settled: the record stays for the next start.
       console.warn('reIDM: could not settle a left-over download', err);
+      continue;
     }
     await chrome.storage.local.remove(key).catch(() => {});
   }
@@ -606,7 +765,8 @@ function toast(title, message, id) {
   try {
     chrome.notifications.create(
       id || `reidm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      { type: 'basic', iconUrl: 'icons/128.png', title, message: String(message || '').slice(0, 300), priority: 0, silent: true },
+      // Firefox doesn't know `silent` and would refuse the whole notification for it.
+      { type: 'basic', iconUrl: 'icons/128.png', title, message: String(message || '').slice(0, 300), priority: 0, ...(FIREFOX ? {} : { silent: true }) },
       () => void chrome.runtime.lastError,
     );
   } catch {
@@ -681,6 +841,7 @@ const dialog = { windowId: null, creating: false, port: null, current: null, que
 const FALLBACK_TEXT = {
   browser: 'The browser downloads it instead.',
   none: 'Nothing was downloaded.',
+  lost: 'The browser could not go on with it either, so nobody is downloading it. Click its link again.',
 };
 
 /** The folder reIDM will save `name` in, as far as the extension knows: its category's folder
@@ -710,13 +871,15 @@ function dispositionName(cd) {
 }
 
 /** The size and the server's file name for a link nobody has requested yet. A HEAD request,
- *  which a one-time link does not count as its one download, with the browser's cookies as the
- *  download would carry. Never for incognito: that would use the normal profile's cookies. */
-async function probeSize(url) {
+ *  which a one-time link does not count as its one download, with the browser's cookies where
+ *  `credentialsFor` allows them. Never for incognito: that would use the normal profile. */
+async function probeSize(url, credentials) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 8000);
   try {
-    const r = await fetch(url, { method: 'HEAD', credentials: 'include', cache: 'no-store', signal: ctl.signal });
+    const r = await fetch(url, { method: 'HEAD', credentials, cache: 'no-store', signal: ctl.signal });
+    // A web page is the sign-in in the file's place, and its size says nothing about the file's.
+    if (isHtml(r.headers.get('content-type'))) return { size: null, filename: null };
     const size = r.ok ? Number(r.headers.get('content-length')) || null : null;
     return { size, filename: r.ok ? dispositionName(r.headers.get('content-disposition')) : null };
   } catch {
@@ -777,9 +940,9 @@ function advance() {
     ask: !!settings.askBeforeDownload || !!r.program,
   });
   if (probing) {
-    probeSize(r.url).then((p) => {
+    probeSize(r.url, credentialsFor(r.url, r.from, r.store)).then((p) => {
       if (dialog.current !== next) return;
-      dialogPost({ type: 'size', id: next.id, size: p.size, note: 'checked when it starts', filename: r.nameFromServer ? p.filename : null });
+      dialogPost({ type: 'size', id: next.id, size: p.size, note: 'checked when it starts', filename: r.nameFromServer ? p.filename : null, program: isProgram(p.filename) });
     });
   }
 }
@@ -806,6 +969,9 @@ function openDialog() {
     } finally {
       dialog.creating = false;
     }
+    // Closed before the browser had said which window it was, so `onRemoved` meant nothing then.
+    const id = dialog.windowId;
+    if (id != null && !(await chrome.windows.get(id).catch(() => null)) && dialog.windowId === id) dialogGone();
   })();
 }
 
@@ -814,8 +980,14 @@ function dialogGone() {
   const shown = !!dialog.port;
   const cur = dialog.current;
   Object.assign(dialog, { windowId: null, port: null, current: null });
-  // Closing the window while it shows a download is Cancel.
-  if (cur && !cur.answered) settle(cur, { action: 'cancel', filename: cur.req.filename, report: () => {} });
+  // Closing the window while it shows a download is Cancel. Only a second later, though: when the
+  // extension is reloaded or switched off its windows close first, and the user, who cancelled
+  // nothing, must not lose the download. This worker is gone by then, and what it held goes back
+  // to the browser.
+  if (cur && !cur.answered) {
+    clearTimeout(cur.timer);
+    cur.timer = setTimeout(() => settle(cur, { action: 'cancel', filename: cur.req.filename, report: () => {} }), 1000);
+  }
   if (!dialog.queue.length) return;
   if (shown) {
     // The others are still waiting for their answer: show them again.
@@ -867,7 +1039,7 @@ function onDialogConnect(port) {
           if (r && r.ok) advance();
           else {
             const why = (r && r.error) || 'unknown error';
-            dialogPost({ type: 'error', id: cur.id, text: `reIDM couldn't take it: ${why}. ${FALLBACK_TEXT[cur.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
+            dialogPost({ type: 'error', id: cur.id, text: `reIDM couldn't take it: ${why}. ${FALLBACK_TEXT[r && r.lost ? 'lost' : cur.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
           }
         },
       });
@@ -885,7 +1057,10 @@ function onDialogConnect(port) {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === 'confirm') onDialogConnect(port);
+  if (port.name !== 'confirm') return;
+  // Content scripts can open a port as well, and must not answer for the user.
+  if (((port.sender && port.sender.url) || '').startsWith(chrome.runtime.getURL('confirm.html'))) onDialogConnect(port);
+  else port.disconnect();
 });
 
 /** How long the request now on screen waits for an answer. Armed when it is shown, not when it
@@ -898,10 +1073,10 @@ function armDialogTimer(q) {
     // connection paused for this long); anything else is simply not downloaded.
     const i = dialog.queue.indexOf(q);
     if (i >= 0) dialog.queue.splice(i, 1);
-    settle(q, { action: 'release', reason: 'nobody answered the download dialog', report: () => {} });
-    if (dialog.current === q) {
-      dialogPost({ type: 'error', id: q.id, text: `Nobody answered for ${DIALOG_TIMEOUT_MS / 60000} minutes. ${FALLBACK_TEXT[q.req.fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
-    } else if (dialog.current) dialogPost({ type: 'waiting', waiting: dialog.queue.length });
+    const say = (fallback) => dialogPost({ type: 'error', id: q.id, text: `Nobody answered for ${DIALOG_TIMEOUT_MS / 60000} minutes. ${FALLBACK_TEXT[fallback] || FALLBACK_TEXT.none}`, waiting: dialog.queue.length });
+    settle(q, { action: 'release', reason: 'nobody answered the download dialog', report: (r) => r && r.lost && dialog.current === q && say('lost') });
+    if (dialog.current === q) say(q.req.fallback);
+    else if (dialog.current) dialogPost({ type: 'waiting', waiting: dialog.queue.length });
   }, DIALOG_TIMEOUT_MS);
 }
 
@@ -920,7 +1095,7 @@ function askUser(req) {
  * Ask when the user wants to be asked — and always for a program a page started by itself, and
  * while reIDM waits for a new address (`refresh`): the user armed that a moment ago in reIDM,
  * and whether this link is the one they meant is theirs to say, not a guess.
- * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, nameFromServer?,
+ * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, store?, nameFromServer?,
  *          fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
  * Resolves to `{action, filename, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
@@ -955,15 +1130,19 @@ async function captureLink(msg, sender) {
   if (/^magnet:/i.test(url || '')) return captureMagnet(msg, sender);
   await pausedReady;
   if (!settings.capture || !isHttp(url) || isIgnored(url) || hostSkipped(url)) return { ok: false, error: 'not captured' };
-  if (sitePaused(url) || sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
+  // The frame with the link, and the page around it, which is the one the popup's switches name.
+  const pages = [sender.url, sender.tab && sender.tab.url].filter(Boolean);
+  if (pages.some(hostSkipped)) return { ok: false, error: 'site is on the never-capture list' };
+  if ([url, ...pages].some(sitePaused)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let filename = msg.filename || nameFromUrl(url) || undefined;
   // The frame the click came from, not the top-level page: a Referer-checking host wants
   // the page hosting the link, and in an iframe that is `sender.url`.
-  const referer = sender.url || (sender.tab && sender.tab.url) || undefined;
+  const from = sender.url || (sender.tab && sender.tab.url) || undefined;
+  const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: referer, filename, incognito, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
+  const choice = await maybeAsk({ url, from, filename, incognito, store, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
   // Cancelled: the click is used up and nothing downloads. `ok` so the page doesn't hand the
   // click back to the browser.
   if (choice.action === 'cancel') {
@@ -972,12 +1151,11 @@ async function captureLink(msg, sender) {
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   filename = choice.filename || filename;
-  const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
   const r = await deliver(choice, async () => send({
     url,
     filename,
-    referer,
-    cookie: await cookieHeader(url, store),
+    referer: msg.noreferrer ? undefined : refererFor(from, url),
+    cookie: await cookieHeader(url, store, from),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
@@ -1000,7 +1178,8 @@ async function captureMagnet(msg, sender) {
   if (!settings.capture) return { ok: false, error: 'capture is off' };
   if (!settings.captureMagnets) return { ok: false, error: 'magnet links are left to another program' };
   await pausedReady;
-  if (sitePaused(sender.url || (sender.tab && sender.tab.url))) return { ok: false, error: 'paused on this site' };
+  const page = sender.url || (sender.tab && sender.tab.url);
+  if (sitePaused(page)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
   let dn = null;
@@ -1017,7 +1196,7 @@ async function captureMagnet(msg, sender) {
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   // The name is the torrent's own; an edited one is not sent, as reIDM names it from the torrent.
-  const r = await deliver(choice, () => send({ url: msg.url, referer: sender.url || (sender.tab && sender.tab.url) || undefined, later: choice.action === 'later' }));
+  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), later: choice.action === 'later' }));
   if (r.ok) {
     recordCapture({ url: msg.url, filename: name, outcome: r.outcome, id: r.id });
     flashBadge('✓', '#2ea053', 2500);
@@ -1029,14 +1208,14 @@ async function captureMagnet(msg, sender) {
 }
 
 /** A link the user handed over explicitly — a menu, the popup — so there is no browser copy:
- *  a refusal means nothing was downloaded, and says so. */
-async function addLink(url, ctx, { referer, filename } = {}) {
+ *  a refusal means nothing was downloaded, and says so. `from` is the page it was on, if any. */
+async function addLink(url, ctx, { from, filename } = {}) {
   await settingsReady;
   if (!isHttp(url)) return { ok: false, error: 'that is not an http or https link' };
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = filename || nameFromUrl(url) || undefined;
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: referer, filename: proposed, incognito: ctx.incognito, nameFromServer: !filename, fallback: 'none', refresh: armed });
+  const choice = await maybeAsk({ url, from, filename: proposed, incognito: ctx.incognito, store: ctx.storeId, nameFromServer: !filename, fallback: 'none', refresh: armed });
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: false, cancelled: true, error: 'cancelled' };
     recordResult(url, proposed, r);
@@ -1045,9 +1224,9 @@ async function addLink(url, ctx, { referer, filename } = {}) {
   const name = choice.filename || proposed;
   const r = await deliver(choice, async () => send({
     url,
-    referer,
+    referer: refererFor(from, url),
     filename: name,
-    cookie: await cookieHeader(url, ctx.storeId),
+    cookie: await cookieHeader(url, ctx.storeId, from),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
@@ -1183,7 +1362,7 @@ const mediaReady = restoreMedia();
 // ── manifest parsing, in the worker ─────────────────────────────────────
 //
 // The MAIN-world hook also parses manifests, but it can miss one — a player in a worker, a
-// frame the hook can't see. `webRequest` sees the request regardless, so the worker re-fetches
+// frame the hook can't see. `webRequest` sees the answer regardless, so the worker re-fetches
 // a manifest itself (it has host permissions) — once per address and tab, and never one it
 // fetched itself: its own requests are seen by its own listeners too (tab −1), and re-fetching
 // those fed a loop of thousands of requests a second on a live stream.
@@ -1199,47 +1378,61 @@ function codecNames(codecs) {
   };
 }
 
+// Both read a page's own text, so both go through it once, forwards, whatever is in it: while the
+// worker is busy no held download is answered, in any tab.
+
 function parseHLS(body, baseUrl) {
   const out = [];
-  const lines = body.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-    const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
-    const bw = /BANDWIDTH=(\d+)/i.exec(line);
-    const codecs = /CODECS="([^"]+)"/i.exec(line);
-    const name = /NAME="([^"]+)"/i.exec(line);
-    let uri = null;
-    for (let k = i + 1; k < lines.length; k++) {
-      const t = lines[k].trim();
-      if (t && !t.startsWith('#')) { uri = t; break; }
+  let variant = null; // described, and waiting for the line with its address
+  for (const raw of body.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
+      const bw = /BANDWIDTH=(\d+)/i.exec(line);
+      const codecs = /CODECS="([^"]+)"/i.exec(line);
+      const name = /NAME="([^"]+)"/i.exec(line);
+      const n = codecNames(codecs && codecs[1]);
+      variant = {
+        quality: name ? name[1] : res ? `${res[2]}p` : null,
+        width: res ? Number(res[1]) : null,
+        height: res ? Number(res[2]) : null,
+        bitrate: bw ? Number(bw[1]) : null,
+        videoCodec: n.video,
+        audioCodec: n.audio,
+        codecs: codecs ? codecs[1] : null,
+        kind: 'hls-variant',
+      };
+    } else if (variant && line && !line.startsWith('#')) {
+      out.push({ ...variant, url: new URL(line, baseUrl).href });
+      variant = null;
+      if (out.length >= MAX_FORMATS) break;
     }
-    const n = codecNames(codecs && codecs[1]);
-    out.push({
-      quality: name ? name[1] : res ? `${res[2]}p` : null,
-      width: res ? Number(res[1]) : null,
-      height: res ? Number(res[2]) : null,
-      bitrate: bw ? Number(bw[1]) : null,
-      videoCodec: n.video,
-      audioCodec: n.audio,
-      codecs: codecs ? codecs[1] : null,
-      url: uri ? new URL(uri, baseUrl).href : null,
-      kind: 'hls-variant',
-    });
   }
   return out;
 }
 
 function parseDASH(body, baseUrl) {
+  const OPEN = '<Representation';
+  const CLOSE = '</Representation>';
   const out = [];
-  const re = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
-  let m;
-  while ((m = re.exec(body))) {
+  for (let at = body.indexOf(OPEN); at >= 0 && out.length < MAX_FORMATS; at = body.indexOf(OPEN, at)) {
+    const end = body.indexOf('>', at);
+    if (end < 0) break;
+    const tag = body.slice(at + OPEN.length, end);
+    at = end + 1;
+    if (!/^\s/.test(tag)) continue; // another element, such as <RepresentationIndex>
+    let inside = '';
+    if (!tag.endsWith('/')) {
+      const close = body.indexOf(CLOSE, at);
+      if (close < 0) break;
+      inside = body.slice(at, close);
+      at = close + CLOSE.length;
+    }
     const attr = (n) => {
-      const r = new RegExp(`${n}="([^"]*)"`, 'i').exec(m[1]);
+      const r = new RegExp(`\\b${n}="([^"]*)"`, 'i').exec(tag);
       return r ? r[1] : null;
     };
-    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(m[2]);
+    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(inside);
     const n = codecNames(attr('codecs'));
     out.push({
       quality: attr('height') ? `${attr('height')}p` : attr('id'),
@@ -1257,23 +1450,61 @@ function parseDASH(body, baseUrl) {
   return out;
 }
 
+/** How much of a manifest is read, and for how long: one may be endless. */
+const MANIFEST_BYTES = 2 * 1024 * 1024;
+const MANIFEST_TIME_MS = 10_000;
+
+async function readStart(r, limit) {
+  if (!r.body) return '';
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let n = 0; n < limit;) {
+    const { done, value } = await reader.read();
+    if (done) return text;
+    n += value.length;
+    text += decoder.decode(value, { stream: true });
+  }
+  reader.cancel().catch(() => {});
+  return text;
+}
+
 /** Re-fetch a manifest and return its variants. Resolves to [] on anything unexpected. */
-async function formatsForManifest(url) {
+async function formatsForManifest(url, credentials) {
   stats.manifestFetches++;
-  // A rejected promise means the fetch failed (a network error, a 403 from an expired token),
-  // which `noteManifest` retries later. An OK answer with nothing to parse — a media playlist,
-  // say — is a real answer and must not be retried.
-  const r = await fetch(url, { credentials: 'include', cache: 'no-store' });
-  if (!r.ok) throw new Error(`manifest answered HTTP ${r.status}`);
-  if (Number(r.headers.get('content-length')) > 2 * 1024 * 1024) return [];
-  const body = (await r.text()).slice(0, 2 * 1024 * 1024);
-  if (body.includes('#EXTM3U')) return parseHLS(body, url);
-  if (body.includes('<MPD') || body.includes('<Representation')) return parseDASH(body, url);
-  return [];
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), MANIFEST_TIME_MS);
+  try {
+    // A rejected promise means the fetch failed (a network error, a 403 from an expired token),
+    // which `noteManifest` retries later. An OK answer with nothing to parse — a media playlist,
+    // say — is a real answer and must not be retried.
+    const r = await fetch(url, { credentials, cache: 'no-store', signal: ctl.signal });
+    if (!r.ok) throw new Error(`manifest answered HTTP ${r.status}`);
+    const body = await readStart(r, MANIFEST_BYTES);
+    if (body.includes('#EXTM3U')) return parseHLS(body, url);
+    if (body.includes('<MPD') || body.includes('<Representation')) return parseDASH(body, url);
+    return [];
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Manifests waiting to be read, two at a time, however many a page asks for at once. */
+const manifestQueue = [];
+let manifestsReading = 0;
+function readNextManifest() {
+  while (manifestsReading < 2 && manifestQueue.length) {
+    manifestsReading++;
+    manifestQueue.shift()().finally(() => {
+      manifestsReading--;
+      readNextManifest();
+    });
+  }
 }
 
 function record(tabId, url, kind, extra = {}) {
   if (tabId === undefined || tabId < 0 || !okUrl(url) || isIgnored(url)) return;
+  if (incognitoTabs.has(tabId) && !settings.captureIncognito) return;
   if (!mediaByTab.has(tabId)) mediaByTab.set(tabId, new Map());
   const tab = mediaByTab.get(tabId);
   const prev = tab.get(url);
@@ -1312,42 +1543,61 @@ function manifestKey(url) {
   }
 }
 
-function noteManifest(tabId, url, extra) {
+/** A manifest the page has been answered with. `from` is what asked for it (empty when the browser
+ *  doesn't say) and `store` its cookie store. */
+function noteManifest(tabId, url, extra, { from = '', store } = {}) {
   if (tabId === undefined || tabId < 0) return;
   record(tabId, url, 'stream', extra);
+  // This worker's requests are the normal profile's: the site would learn that both are the same
+  // person. An incognito page's manifest is listed as it is, without its qualities.
+  if (incognitoTabs.has(tabId)) return;
   const key = manifestKey(url);
   if (!manifestsFetched.has(tabId)) manifestsFetched.set(tabId, new Map());
   const done = manifestsFetched.get(tabId);
   const entry = (mediaByTab.get(tabId) || new Map()).get(url);
   if (entry && entry.formats && entry.formats.length) return;
   const retryAt = done.get(key);
-  if (retryAt !== undefined && Date.now() < retryAt) return;
+  if (retryAt === undefined ? done.size >= MAX_PER_TAB : Date.now() < retryAt) return;
   // Infinity: one successful fetch is enough, even when it held no variants (a media playlist).
   done.set(key, Infinity);
   // Fetch and parse it out-of-band; the picker can then offer real variants even if the page
   // fetched the manifest where the hook could not see it.
-  formatsForManifest(url)
-    .then(async (formats) => {
+  manifestQueue.push(async () => {
+    if (manifestsFetched.get(tabId) !== done) return; // the page has gone meanwhile
+    try {
+      const formats = await formatsForManifest(url, credentialsFor(url, from, store));
       if (!formats.length) return;
       await mediaReady;
       record(tabId, url, 'stream', { formats: cleanFormats(formats) });
-    })
-    .catch(() => done.set(key, Date.now() + MANIFEST_RETRY_MS));
+    } catch {
+      done.set(key, Date.now() + MANIFEST_RETRY_MS);
+    }
+  });
+  readNextManifest();
 }
 
-function onMediaRequest(d) {
+/** What a listener waits for: whose tab it is, and what the user wants of incognito ones. */
+const mediaRulesReady = Promise.all([settingsReady, tabsKnown]);
+
+async function onMediaRequest(d) {
   sniffed(d);
+  if (d.incognito) incognitoTabs.add(d.tabId); // Firefox says so
+  await mediaRulesReady;
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
-  if (MANIFEST_EXT.test(d.url)) noteManifest(d.tabId, d.url);
+  // Only listed for now. Any page can ask for any address, and an answer worth reading again has
+  // to come first: see `onMediaResponse`.
+  if (MANIFEST_EXT.test(d.url)) record(d.tabId, d.url, 'stream');
   else if (MEDIA_EXT.test(d.url) && !SEGMENT.test(d.url)) record(d.tabId, d.url, 'media');
 }
 
 // Many players fetch media from addresses with no recognisable extension. The response's own
 // Content-Type says what it is, and Content-Length/Content-Range how big.
-function onMediaHeaders(d) {
+async function onMediaResponse(d) {
   sniffed(d);
+  if (d.incognito) incognitoTabs.add(d.tabId);
+  await mediaRulesReady;
   if (d.tabId < 0 || SKIP_MEDIA_HOST.test(hostOf(d.url))) return;
-  if (d.statusCode >= 400 || SEGMENT.test(d.url)) return;
+  if (d.statusCode >= 300 || SEGMENT.test(d.url)) return;
   let mime = '';
   let size = null;
   for (const h of d.responseHeaders || []) {
@@ -1358,7 +1608,8 @@ function onMediaHeaders(d) {
       if (m) size = Number(m[1]);
     } else if (n === 'content-length' && size == null && d.statusCode === 200) size = Number(h.value) || null;
   }
-  if (MANIFEST_MIME.test(mime)) noteManifest(d.tabId, d.url, { mime });
+  // The extension counts in the path only: in the query (`/logout?x=.m3u8`) a page can put anything.
+  if (MANIFEST_MIME.test(mime) || MANIFEST_EXT.test(manifestKey(d.url))) noteManifest(d.tabId, d.url, { mime: mime || null }, { from: d.initiator || d.originUrl, store: d.cookieStoreId });
   else if (MEDIA_MIME.test(mime) && mime !== 'video/mp2t') {
     // Tiny responses are a player's probes and preview sprites, not something to download.
     if (size == null || size > 64 * 1024) record(d.tabId, d.url, mime.startsWith('audio/') ? 'audio' : 'video', { mime, size });
@@ -1380,10 +1631,10 @@ function applySniffing() {
   const has = chrome.webRequest.onBeforeRequest.hasListener(onMediaRequest);
   if (on && !has) {
     chrome.webRequest.onBeforeRequest.addListener(onMediaRequest, MEDIA_REQUESTS);
-    chrome.webRequest.onHeadersReceived.addListener(onMediaHeaders, MEDIA_RESPONSES, ['responseHeaders']);
+    chrome.webRequest.onResponseStarted.addListener(onMediaResponse, MEDIA_RESPONSES, ['responseHeaders']);
   } else if (!on && has) {
     chrome.webRequest.onBeforeRequest.removeListener(onMediaRequest);
-    chrome.webRequest.onHeadersReceived.removeListener(onMediaHeaders);
+    chrome.webRequest.onResponseStarted.removeListener(onMediaResponse);
   }
   syncPageHook();
 }
@@ -1392,7 +1643,7 @@ function applySniffing() {
  * The MAIN-world hook (inject.js) is a content script registered here, not a `<script>` the
  * content script adds: registered for `document_start` in the page's world it runs before the
  * page's own scripts, a page's CSP can't block it, and it needs no web-accessible resource
- * that any site could probe to see that reIDM is installed. It is registered only while media
+ * that any site could fetch. (A page that looks for it can still tell: its `fetch` is wrapped.) It is registered only while media
  * detection is on, so with it off no page has its `fetch` wrapped.
  */
 const HOOK_ID = 'reidm-hook';
@@ -1418,7 +1669,7 @@ function syncPageHook() {
 
 // Registered synchronously, as every listener must be; removed again below if the setting is off.
 chrome.webRequest.onBeforeRequest.addListener(onMediaRequest, MEDIA_REQUESTS);
-chrome.webRequest.onHeadersReceived.addListener(onMediaHeaders, MEDIA_RESPONSES, ['responseHeaders']);
+chrome.webRequest.onResponseStarted.addListener(onMediaResponse, MEDIA_RESPONSES, ['responseHeaders']);
 settingsReady.then(applySniffing);
 
 function forgetTab(tabId) {
@@ -1427,7 +1678,10 @@ function forgetTab(tabId) {
   persistMedia(tabId);
 }
 
-chrome.tabs.onRemoved.addListener(forgetTab);
+chrome.tabs.onRemoved.addListener((tabId) => {
+  forgetTab(tabId);
+  incognitoTabs.delete(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === 'loading' && info.url) {
     // A new document in the tab: the previous page's media is no longer relevant.
@@ -1515,9 +1769,9 @@ async function downloadVideoPage(page, title, f, ctx) {
     url: page,
     filename: name,
     later: choice.action === 'later',
-    referer: ctx.url || page,
+    referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
-    cookie: await cookieHeader(page, ctx.storeId),
+    cookie: await cookieHeader(page, ctx.storeId, ctx.url),
     user_agent: navigator.userAgent,
     media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f) },
   }));
@@ -1557,7 +1811,7 @@ async function downloadFormat(msg, sender) {
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = formatFilename(title, f, url);
   const armed = await refreshArmed(url);
-  const choice = await maybeAsk({ url, from: frameUrl, filename: proposed, size: f.size > 0 ? f.size : null, incognito: ctx.incognito, fallback: 'none', refresh: armed });
+  const choice = await maybeAsk({ url, from: frameUrl, filename: proposed, size: f.size > 0 ? f.size : null, incognito: ctx.incognito, store: ctx.storeId, fallback: 'none', refresh: armed });
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: true, cancelled: true };
     recordResult(url, proposed, r);
@@ -1567,8 +1821,8 @@ async function downloadFormat(msg, sender) {
   const r = await deliver(choice, async () => send({
     url,
     filename: name,
-    referer: frameUrl || undefined,
-    cookie: await cookieHeader(url, ctx.storeId),
+    referer: refererFor(frameUrl, url),
+    cookie: await cookieHeader(url, ctx.storeId, frameUrl),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',
     ...refreshFields(choice, armed),
@@ -1589,7 +1843,8 @@ async function queueMedia(items, tabId, incognito = false) {
   const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS_PER_MESSAGE).filter((it) => it && okUrl(it.url));
   const results = await Promise.all(list.map((it) => (it.video
     ? downloadVideoPage(it.url, short(it.title), null, ctx)
-    : addLink(it.url, ctx, { referer: ctx.url, filename: short(it.filename) || undefined }))));
+    // An address typed into the popup has nothing to do with the page behind it.
+    : addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined }))));
   const done = results.filter((r) => r.ok && !r.cancelled).length;
   const failed = results.filter((r) => !r.ok && !r.cancelled);
   if (done) flashBadge('✓', '#2ea053', 2500);
@@ -1627,6 +1882,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
   switch (msg.type) {
     case 'media': {
+      if (sender.tab && sender.tab.incognito) incognitoTabs.add(sender.tab.id);
       for (const m of (Array.isArray(msg.items) ? msg.items : []).slice(0, MAX_ITEMS_PER_MESSAGE)) {
         if (!m || !REPORTED_KINDS.has(m.kind)) continue;
         record(tabId, m.url, m.kind, { formats: cleanFormats(m.formats) });
@@ -1702,7 +1958,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'recent-captures':
       return answer(reply, chrome.storage.session.get(CAPTURES_KEY).then((o) => ({ items: o[CAPTURES_KEY] || [] }), () => ({ items: [] })));
     case 'open-grabber':
-      return answer(reply, tabContext(tabId).then((ctx) => openGrabber(tabId, msg.select, ctx.incognito)).then(() => ({ ok: true })));
+      return answer(reply, tabContext(tabId).then((ctx) => openGrabber(tabId, msg.select, ctx.incognito)));
     case 'wake':
       // A dialog whose worker stopped: starting this one has already settled what it held.
       return answer(reply, reconciled.then(() => ({ ok: true })));
@@ -1735,23 +1991,24 @@ chrome.runtime.onInstalled.addListener(() => {
 /** The grabber, for a tab. `select: 'files'` ticks the links to files, so "all links" is one
  *  look and one press rather than hundreds of pages queued blind. */
 async function openGrabber(tabId, select, incognito = false) {
-  if (!Number.isInteger(tabId)) return;
+  if (!Number.isInteger(tabId)) return { ok: false, error: 'there is no page to look at' };
+  await settingsReady;
+  if (incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const q = new URLSearchParams({ tab: String(tabId) });
   if (select === 'files') q.set('select', 'files');
   // The source tab may be closed before the grabber hands anything over; carry its window's
   // incognito state along so the cookies still come from the right store.
   if (incognito) q.set('inc', '1');
   await chrome.tabs.create({ url: chrome.runtime.getURL(`grabber.html?${q}`) });
+  return { ok: true };
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const ctx = await tabContext(tab);
-  const referer = ctx.url;
-
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
     const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
     if (!url) return;
-    const r = await addLink(url, ctx, { referer });
+    const r = await addLink(url, ctx, { from: ctx.url });
     if (r.cancelled) return;
     if (r.ok) {
       flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
@@ -1761,7 +2018,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   if (info.menuItemId === MENU.grab || info.menuItemId === MENU.page) {
-    if (tab) openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
+    if (!tab) return;
+    const r = await openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
+    if (!r.ok) notify('the grabber did not open', r.error);
   }
 });
 
@@ -1787,4 +2046,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, syncPageHook: () => syncPageHook() };
