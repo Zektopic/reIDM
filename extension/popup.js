@@ -164,13 +164,21 @@ async function renderRecent() {
   for (const c of list) {
     const row = el('div', 'row');
     const meta = el('span', 'meta');
-    meta.append(el('div', 'fn', c.filename || baseName(c.url)), el('div', 'sub', `${ago(c.at)} · ${c.url}`));
+    const why = c.kept || c.error;
+    const sub = el('div', 'sub', `${ago(c.at)} · ${why || c.url}`);
+    meta.append(el('div', 'fn', c.filename || baseName(c.url)), sub);
+    if (why) meta.title = `${why}\n${c.url}`;
+    // Kept by a setting: straight to it.
+    if (c.setting) {
+      const change = el('button', 'link', 'your setting');
+      change.addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL(`options.html#${c.setting}`) }));
+      sub.append(' (', change, ')');
+    }
     const res = c.outcome === 'cancelled'
       ? el('span', 'res', 'cancelled')
-      : c.error
-        ? el('span', 'res err', c.nothing ? 'not downloaded' : 'browser kept it')
+      : why
+        ? el('span', c.error ? 'res err' : 'res', c.nothing ? 'not downloaded' : 'browser kept it')
         : el('span', 'res ok', c.outcome === 'already_complete' ? 'already have it' : c.outcome === 'existing' ? 'resumed' : c.outcome === 'refreshed' ? 'address refreshed' : 'in reIDM');
-    if (c.error) res.title = c.error;
     row.append(meta, res);
     box.appendChild(row);
   }

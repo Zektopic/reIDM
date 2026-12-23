@@ -1693,6 +1693,37 @@ async function linkChecks() {
   await apartChecks();
   await choiceChecks();
   await keyChecks();
+  await keptChecks();
+}
+
+/** The popup says which rule left a download to the browser, and leads to its setting. */
+async function keptChecks() {
+  const setting = (s) => inWorker(`chrome.storage.sync.set(${JSON.stringify(s)}).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await setting({ minSizeKB: 50000 });
+  await closeTestPages();
+  await openPage(`${onRoot()}/links`);
+  await click('#scripted');
+  const kept = await waitFor('the kept download in the list', async () => (await recent()).find((r) => r.kept && /\/dl\/next/.test(r.url)));
+  check('kept by the smallest size: it is noted with its rule', !!kept && kept.kept === 'smaller than 50000 KB' && kept.setting === 'minSizeKB', JSON.stringify(kept));
+  const pop = await extensionPage('popup.html');
+  const row = await pop.run(`document.querySelector('#recent .row').innerText`);
+  check('kept: the popup says why', /smaller than 50000 KB \(your setting\)/.test(row) && /browser kept it/.test(row), row);
+  await pop.run(`document.querySelector('#recent .sub button').click(); true`);
+  const t = await waitFor('the options page', async () => (await cdp.send('Target.getTargets')).targetInfos.find((x) => x.type === 'page' && x.url.endsWith('options.html#minSizeKB')));
+  if (t) {
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: t.targetId, flatten: true });
+    const on = await waitFor('the setting', async () => (await cdp.send('Runtime.evaluate', { expression: 'document.activeElement.id' }, sessionId)).result.value === 'minSizeKB');
+    check('kept: the link leads to the setting', !!on);
+    await cdp.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
+  } else check('kept: the link leads to the setting', false);
+  await pop.close();
+  // A file the page made itself: reIDM couldn't have had it, so there is nothing to explain.
+  const before = (await recent()).length;
+  await evalPage(`(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['made here'])); a.download = 'made.bin'; document.body.append(a); a.click(); return true; })()`);
+  await waitFor('the page’s own file', async () => (await browserDownloads()).find((d) => /made/.test(d.filename) && d.state === 'complete'));
+  check('a file made by the page is not in the list', (await recent()).length === before);
+  await setting({ minSizeKB: 0 });
+  await forgetBrowserDownloads(['next', 'made']);
 }
 
 /** The folder and the queue, chosen in the browser. */

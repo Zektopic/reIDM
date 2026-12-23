@@ -27,18 +27,22 @@ says, for each download the browser kept, why:
 
 | Reason | What to do |
 |---|---|
-| *capture is off* | turn on **Take over browser downloads** |
-| *site is on the never-capture list* | remove the site in Options |
-| *file type not on the list* | turn on **Every download, whatever its type**, or add the type |
-| *smaller than the minimum size* | lower *Leave downloads smaller than* in Options |
-| *incognito* | turn on *Also in incognito windows*, and *Allow in incognito* on the extension's details page |
-| *a form submission (POST) cannot be repeated by reIDM* | by design: the server answers a form once |
-| *made by the page itself (blob/data)* | by design: the file exists only inside the page |
-| *the user asked the browser to keep it* | an Alt+click — or a clicked link reIDM couldn't take, which was handed back to the browser |
-| *started by an extension* | another extension (or reIDM's own fallback) asked for the browser's downloader |
+| *taking over downloads is off* | turn on **Take over browser downloads** |
+| *the site is on your never-take list*, *its address is on your list never to capture* | take it off the list |
+| *paused on this site until the browser closes* | untick **Pause here until the browser closes** |
+| *its type is not on your list* | turn on **Every download, whatever its type**, or add the type |
+| *smaller than … KB* | lower *Leave downloads smaller than* |
+| *only what you Alt+click is taken* | change *Which ones* at the top of the options |
+| *the browser warns about this file* | by design: the browser's own warning applies |
+| *sent with a form, which reIDM cannot repeat* | by design: the server answers a form once |
+| *an Alt+click, or a link reIDM could not take* | you left it to the browser, or it was handed back to it |
 | an error from reIDM | reIDM tried and couldn't fetch the file — the link needs something the browser has and reIDM doesn't, or it can be used only once. The browser carried on, so nothing is lost |
 
-If a download doesn't appear in *Just now* at all, the extension never saw it: check that it is
+**your setting** after a reason leads to it in the extension's options.
+
+Not listed: downloads in incognito windows while *Also in incognito windows* is off, files a page made
+itself (`blob:`, `data:`), and those another extension started. If another one doesn't appear in *Just now*,
+the extension never saw it: check that it is
 enabled, and that no other download-manager extension is installed alongside it. Two extensions
 that both take over downloads interfere with each other; disable one.
 

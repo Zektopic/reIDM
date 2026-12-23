@@ -512,27 +512,30 @@ async function pendingDelete(id) {
   await chrome.storage.local.remove(PENDING_PREFIX + id).catch(() => {});
 }
 
-/** Why a download should stay with the browser, or null to take it. */
+/** Why a download should stay with the browser, or null to take it: `why`, as the popup says it, and
+ *  the `setting` that decided it (its id on the options page), if one did. `silent`: not a download
+ *  of the user's that reIDM could have had, so the popup doesn't list it. */
 function keepReason(item) {
-  if (!settings.capture) return 'capture is off';
-  if (item.byExtensionId) return 'started by an extension'; // including our own fall-backs
-  if (item.state && item.state !== 'in_progress') return 'not a new download';
-  if (item.danger && !['safe', 'accepted'].includes(item.danger)) return 'the browser flagged it as dangerous; its own warning applies';
+  if (item.byExtensionId) return { why: 'started by an extension', silent: true }; // including our own fall-backs
+  if (item.state && item.state !== 'in_progress') return { why: 'not a new download', silent: true };
   const url = item.finalUrl || item.url;
-  if (!isHttp(item.url) || !isHttp(url)) return 'made by the page itself (blob/data), nothing to hand over';
-  if (isIgnored(item.url) || isIgnored(url)) return 'ignored address';
-  if (item.incognito && !settings.captureIncognito) return 'incognito';
-  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return 'site is on the never-capture list';
-  if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
-  if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
+  if (!isHttp(item.url) || !isHttp(url)) return { why: 'made by the page itself (blob/data), nothing to hand over', silent: true };
+  // Said nowhere: what is done in such a window leaves no trace.
+  if (item.incognito && !settings.captureIncognito) return { why: 'incognito', silent: true };
+  if (!settings.capture) return { why: 'taking over downloads is off' };
+  if (item.danger && !['safe', 'accepted'].includes(item.danger)) return { why: 'the browser warns about this file' };
+  if (isIgnored(item.url) || isIgnored(url)) return { why: 'its address is on your list never to capture', setting: 'ignore' };
+  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return { why: 'the site is on your never-take list', setting: 'skipHosts' };
+  if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return { why: 'paused on this site until the browser closes' };
+  if (bypassed(item.url, item.finalUrl)) return { why: 'an Alt+click, or a link reIDM could not take' };
   const byKey = settings.captureMode === 'key';
-  if (byKey && Date.now() > wantedUntil) return 'only what is Alt+clicked is taken';
+  if (byKey && Date.now() > wantedUntil) return { why: 'only what you Alt+click is taken', setting: 'captureMode' };
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
-  if (posted && Date.now() - posted < POST_MEMORY_MS) return 'a form submission (POST) cannot be repeated by reIDM';
+  if (posted && Date.now() - posted < POST_MEMORY_MS) return { why: 'sent with a form, which reIDM cannot repeat' };
   if (byKey) return null; // asked for by hand, whatever its size and type
   const kb = Number(settings.minSizeKB) || 0;
-  if (kb > 0 && item.totalBytes > 0 && item.totalBytes < kb * 1024) return 'smaller than the minimum size';
-  if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return 'file type not on the list';
+  if (kb > 0 && item.totalBytes > 0 && item.totalBytes < kb * 1024) return { why: `smaller than ${kb} KB`, setting: 'minSizeKB' };
+  if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return { why: 'its type is not on your list', setting: 'fileTypes' };
   return null;
 }
 
@@ -617,10 +620,12 @@ async function takeOver(item, suggest) {
     await settingsReady;
     await pausedReady;
     await postsReady;
-    const why = keepReason(item);
-    if (why) {
-      console.debug(`reIDM: leaving download ${item.id} to the browser: ${why}`);
-      return release();
+    const keep = keepReason(item);
+    if (keep) {
+      release();
+      console.debug(`reIDM: leaving download ${item.id} to the browser: ${keep.why}`);
+      if (!keep.silent) await recordCapture({ url: item.finalUrl || item.url, filename: baseName(item.filename) || nameFromUrl(item.url), kept: keep.why, setting: keep.setting });
+      return;
     }
 
     // The reversible half first: stop the transfer while reIDM is asked.

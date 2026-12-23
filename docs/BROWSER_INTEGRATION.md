@@ -181,8 +181,8 @@ Click the reIDM icon in the toolbar to see:
 - whether reIDM is running (with **Start reIDM** if it isn't);
 - **Take over browser downloads** — the master switch — **Never on *this site***, and **Pause here
   until the browser closes** (the site is taken over again the next time the browser starts);
-- **Just now** — the last downloads handed over: *in reIDM*, *cancelled*, *browser kept it* (with
-  the reason), or *not downloaded*;
+- **Just now** — the last downloads: *in reIDM*, *cancelled*, *browser kept it* (with the rule that
+  decided it, and a link to its setting), or *not downloaded*;
 - **Media on this page** — video and audio the extension has seen, with type and size.
   **Download selected** hands over what you tick, each through the *Download file info* dialog;
   it carries on after the popup closes. A stream arrives as a video, named after the page. *This page's video* is the page's address for yt-dlp to look at: ticked on the sites reIDM
