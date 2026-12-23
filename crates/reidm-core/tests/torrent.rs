@@ -601,3 +601,69 @@ async fn torrents_put_in_the_watched_folder_are_added_once() {
     m.update_settings(SettingsPatch { torrent_watch_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
     assert_eq!(m.settings().torrent_watch_dir, None, "an empty folder turns the watch off");
 }
+
+/// The same torrent, marked as private.
+fn made_private(bytes: &[u8]) -> (Vec<u8>, String) {
+    // `private` sorts last in the description, which is itself last in the file.
+    let mut b = bytes.to_vec();
+    assert!(b.ends_with(b"ee"));
+    b.splice(b.len() - 2..b.len() - 2, *b"7:privatei1e");
+    let hash = librqbit::torrent_from_bytes(&b).unwrap().info_hash.as_string();
+    (b, hash)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_trackers_hear_of_new_torrents_but_never_of_a_private_one() {
+    let dir = tmp("trackers");
+    let what = dir.join("seed").join("file.bin");
+    std::fs::create_dir_all(what.parent().unwrap()).unwrap();
+    std::fs::write(&what, vec![3u8; 50_000]).unwrap();
+    let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+    let make = |name: &str, tracker: Vec<String>| CreateTorrentOptions { name: Some(Box::leak(name.to_string().into_boxed_str())), trackers: tracker, piece_length: Some(16384) };
+
+    // Two trackers: the settings', and the torrents' own. Each keeps who asked.
+    let tracker = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut b = [0u8; 4096];
+                let n = s.read(&mut b).unwrap_or(0);
+                log.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\nd8:intervali60e5:peers0:e  ");
+            }
+        });
+        (format!("http://127.0.0.1:{port}/announce"), asked)
+    };
+    let ((extra, extra_asked), (own, own_asked)) = (tracker(), tracker());
+    let m = quiet_manager(&dir);
+    assert!(m.update_settings(SettingsPatch { torrent_trackers: Some(vec!["tracker.example".into()]), ..Default::default() }).is_err());
+    m.update_settings(SettingsPatch { torrent_trackers: Some(vec![extra.clone(), "  ".into()]), torrent_dir: Some(dir.join("shared")), ..Default::default() }).unwrap();
+
+    let created = librqbit::create_torrent(&what, make("Open.mkv", vec![own.clone()]), &spawner).await.unwrap();
+    let open = created.as_bytes().unwrap().to_vec();
+    let created = librqbit::create_torrent(&what, make("Secret.mkv", vec![own.clone()]), &spawner).await.unwrap();
+    let (secret, _) = made_private(created.as_bytes().unwrap().as_ref());
+    let id = m.add_torrent_file(&secret, None, vec![], None, Default::default()).unwrap().id;
+    m.add_torrent_file(&open, None, vec![], None, Default::default()).unwrap();
+    // The private one first, so that it has had its time when the other has been heard of.
+    let count = |a: &std::sync::Mutex<String>| a.lock().unwrap().matches("info_hash=").count();
+    wait_for("both at their own tracker", || count(&own_asked) >= 2).await;
+    wait_for("the open one at the extra tracker", || count(&extra_asked) >= 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let hashes = |a: &std::sync::Mutex<String>| {
+        let text = a.lock().unwrap().clone();
+        text.split("info_hash=").skip(1).map(|t| t.split(['&', ' ']).next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!((hashes(&own_asked).len(), hashes(&extra_asked).len()), (2, 1));
+    // And where they go: the torrents' folder, by type inside.
+    assert_eq!(m.get(id).unwrap().path.parent().unwrap(), dir.join("shared").join("Video"));
+    m.update_settings(SettingsPatch { sort_by_category: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_folder_for("x.mkv"), dir.join("shared"));
+    m.update_settings(SettingsPatch { torrent_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_folder_for("x.mkv"), m.settings().default_dir);
+}

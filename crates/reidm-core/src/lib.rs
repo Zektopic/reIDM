@@ -768,6 +768,9 @@ struct Inner {
     refresh: Mutex<Option<(u64, Instant)>>,
     /// The BitTorrent session, started by the first torrent.
     torrents: tokio::sync::OnceCell<Arc<librqbit::Session>>,
+    /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
+    /// added in the same moment get one number, and the second takes the first one's place.
+    adding_torrent: tokio::sync::Mutex<()>,
     /// The torrent limits last given to the engine. Setting the same value again rebuilds the
     /// engine's token buckets with a fresh burst, so the 500 ms share update must not repeat one
     /// (the sentinel is a value no limit can take).
@@ -1362,6 +1365,7 @@ impl Manager {
             limiter,
             refresh: Mutex::new(None),
             torrents: tokio::sync::OnceCell::new(),
+            adding_torrent: Default::default(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
@@ -1557,6 +1561,12 @@ impl Manager {
                 bail!("the temporary folder must be a full path, not {}", d.display());
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the temporary folder", d.display()))?;
+        }
+        if let Some(d) = patch.torrent_dir.as_ref().filter(|d| !d.as_os_str().is_empty()) {
+            if !d.is_absolute() {
+                bail!("the torrents' folder must be a full path, not {}", d.display());
+            }
+            std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the torrents' folder", d.display()))?;
         }
         if patch.debrid.is_some() {
             self.0.debrid_hosts.clear();
@@ -1988,6 +1998,7 @@ impl Manager {
             let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
+                _ if req.torrent.is_some() => s.torrent_folder_for(&hint),
                 _ => s.folder_for(&hint),
             });
             (dir, rule.and_then(|r| r.queue))

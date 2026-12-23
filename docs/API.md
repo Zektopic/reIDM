@@ -543,6 +543,8 @@ a new speed limit included, to transfers already running.
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
+| `torrent_dir` | the folder torrents go to instead of the download folder, a full path; `""` for none (from 0.32). With `sort_by_category`, into their type's folder inside |
+| `torrent_trackers` | trackers new torrents are announced to besides their own, a list of `udp://`, `http://` or `https://` addresses (none) (from 0.32). Private torrents never are |
 | `sign_ins` | user names and passwords for sites that ask for them (HTTP Basic, FTP), all at once (from 0.31): `[{ "site": "https://nas.example.com", "user": "me", "password": "…" }]`, one for each site (scheme, name and port). `password` left out keeps the one saved for that site and user; the answer never includes passwords |
 | `user_agent` | what reIDM calls itself to servers when the request doesn't say (from 0.31). `""`: as the browser that last checked in with reIDM's extension, else `Mozilla/5.0 (compatible; reIDM/…)` |
 | `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |

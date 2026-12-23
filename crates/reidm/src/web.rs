@@ -1959,6 +1959,10 @@ struct SettingsBody {
     torrent_port: Option<u16>,
     #[serde(default)]
     torrent_dht: Option<bool>,
+    #[serde(default)]
+    torrent_trackers: Option<Vec<String>>,
+    #[serde(default)]
+    torrent_dir: Option<String>,
     /// The folder watched for `.torrent` files; empty watches none.
     #[serde(default)]
     torrent_watch_dir: Option<String>,
@@ -2273,6 +2277,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["torrent_trackers"] = serde_json::json!(s.torrent_trackers);
+    out["torrent_dir"] = s.torrent_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["extract_then_trash"] = s.extract_then_trash.into();
     // How many, never which.
     out["archive_passwords"] = s.archive_passwords.len().into();
@@ -2344,6 +2350,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
         torrent_dht: b.torrent_dht,
+        torrent_trackers: b.torrent_trackers,
+        torrent_dir: b.torrent_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_leave_out: b.torrent_leave_out,
         keep_server_date: b.keep_server_date,

@@ -477,6 +477,11 @@ impl App {
             }
             PickFor::MoveTo(ids) => self.move_to_folder(ids, dir),
             PickFor::TempDir => self.options.form.temp = dir,
+            PickFor::TorrentDir => {
+                if let Some(d) = self.options.form.more_text("torrent_dir") {
+                    *d = dir;
+                }
+            }
             PickFor::WatchDir => self.options.form.watch_dir = Some(dir),
             PickFor::WelcomeDir => self.save_settings(serde_json::json!({ "default_dir": dir }), |app, r| {
                 if let Err(e) = r {

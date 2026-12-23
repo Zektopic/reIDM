@@ -27,6 +27,8 @@ pub(super) enum PickFor {
     TempDir,
     /// Where to move these downloads.
     MoveTo(Vec<u64>),
+    /// Options › Torrents' own folder.
+    TorrentDir,
     /// Options › Torrents' watched folder.
     WatchDir,
     Import,

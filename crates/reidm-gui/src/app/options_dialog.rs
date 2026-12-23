@@ -694,6 +694,20 @@ impl App {
             label(ui, p, if f.up_kb == 0 { "(none)" } else { "" });
         });
         caption(ui, p, "How fast torrents may send. Their download speed follows the speed limit in Downloads.");
+        let mut pick_dir = None;
+        if let Some(dir) = f.more_text("torrent_dir") {
+            section(ui, "Folder for torrents");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(dir).hint_text("with the other downloads").desired_width(400.0));
+                if ui.button(tr("Browse…")).clicked() {
+                    pick_dir = Some(dir.clone());
+                }
+                if ui.add_enabled(!dir.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("With the other downloads").clicked() {
+                    dir.clear();
+                }
+            });
+            caption(ui, p, "New torrents go here instead, into a folder for their type if Folders says so. A folder chosen for one torrent, and rules, still win.");
+        }
         let mut pick_watch = None;
         if let Some(dir) = f.watch_dir.as_mut() {
             section(ui, "Watched folder");
@@ -712,6 +726,16 @@ impl App {
             section(ui, "Files to leave out");
             ui.add(egui::TextEdit::multiline(pats).hint_text("*.nfo\nsample*\n*.txt").desired_rows(3).desired_width(400.0));
             caption(ui, p, "One name a line; * stands for any letters. A torrent's files with these names come unticked in Add torrent, and aren't downloaded from feeds, the watched folder or the browser unless ticked later in Properties.");
+        }
+        if self.prefs.advanced_settings {
+            if let Some(list) = f.more_text("torrent_trackers") {
+                section(ui, "Extra trackers");
+                ui.add(egui::TextEdit::multiline(list).hint_text("udp://tracker.example.org:1337/announce").desired_rows(3).desired_width(400.0));
+                caption(ui, p, "One a line, for torrents whose own trackers find nobody. New torrents are announced to them too, and those who run them learn your address; private torrents never are.");
+            }
+        }
+        if let Some(start) = pick_dir {
+            self.picker.open(&self.ctx, PickFor::TorrentDir, Ask::Folder { start });
         }
         if let Some(start) = pick_watch {
             self.picker.open(&self.ctx, PickFor::WatchDir, Ask::Folder { start });

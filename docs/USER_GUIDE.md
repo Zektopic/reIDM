@@ -422,6 +422,8 @@ port and the DHT are under *Advanced settings*):
 |---|---|
 | When a torrent is complete | don't share it, share it until it has sent 0.5, 1, 2 or 5 times its size, or for as long as reIDM runs |
 | Upload limit | the cap on what torrents send, in KB/s (0: none). The download limit is the speed limiter's |
+| Folder for torrents | none: with the other downloads. Set, new torrents go there, into a folder for their type if *Folders* sorts by type. A rule, or a folder chosen for one torrent, still wins |
+| Extra trackers (with *Advanced settings*) | none. One a line; every new torrent is announced to them as well as to its own, which can find people for one whose trackers are gone. Whoever runs a tracker learns your address, as with any. A torrent marked private is never announced to them, nor is a magnet link that names a tracker until its description says that it isn't private |
 | Watched folder | `.torrent` files put here are added and start, then renamed `….torrent.added`; one that isn't a torrent is renamed `….torrent.invalid`. Looked at every few seconds |
 | Files to leave out | names of files not to download unless ticked, one a line (see above) |
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
@@ -841,7 +843,7 @@ or later.
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
 | Site logins | a user name and password for each site that asks for them (HTTP Basic, as a NAS does) or FTP server. The site is its scheme, name and port, `https://nas.example.com`, and the password goes to that very site only: not where it sends a download on, and never over `http://` when it was given for `https://`. Never shown again. A sign-in page on a web site is something else: start such downloads in the browser |
 | **Torrents** tab: | |
-| When a torrent is complete, Upload limit, Watched folder, Files to leave out | see [Torrents](#torrents) |
+| When a torrent is complete, Upload limit, Folder for torrents, Watched folder, Files to leave out, Extra trackers | see [Torrents](#torrents) |
 
 **Advanced settings** (bottom left; reIDM remembers the choice) adds a sixth tab, a grid of
 everything else, each with its unit and a **Default** button. Hover over a name for what it does.

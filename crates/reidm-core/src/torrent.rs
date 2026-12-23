@@ -595,11 +595,22 @@ impl Manager {
                 Some(self.fetch_torrent_file(&item.request).await?)
             }
         };
+        let extra = self.settings().torrent_trackers;
+        let mut lent = false;
         let add = match bytes {
             Some(b) => AddTorrent::from_bytes(b),
             None => {
                 self.set_note(id, Some("asking peers for the torrent"));
-                AddTorrent::from_url(url.to_string())
+                // Whether it is private is only known from its description. One that names a
+                // tracker may be, and is announced to no other yet; one that names none has
+                // nowhere of its own to be announced to.
+                if !url.contains("&tr") && !url.contains("?tr") && !extra.is_empty() {
+                    lent = true;
+                    let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
+                    AddTorrent::from_url(extra.iter().fold(url.to_string(), |u, t| format!("{u}&tr={}", enc(t))))
+                } else {
+                    AddTorrent::from_url(url.to_string())
+                }
             }
         };
         let asked = Instant::now();
@@ -621,6 +632,11 @@ impl Manager {
         let AddTorrentResponse::ListOnly(l) = described else { bail!("the torrent could not be read") };
         let hash = hash_hex(&l.info_hash);
         let bytes = l.torrent_bytes.to_vec();
+        let private = l.info.info().private;
+        if private && lent {
+            // Its description now names the trackers from the settings, and no others.
+            bail!("this torrent is private, and its link doesn't say which tracker it belongs to: add its .torrent file, from the site it comes from");
+        }
 
         // The same torrent twice (a magnet link with its hash in base32, the .torrent from
         // another site) would share one transfer and one set of files: removing either with
@@ -703,6 +719,8 @@ impl Manager {
         let opts = AddTorrentOptions {
             output_folder: Some(target.folder.to_string_lossy().into_owned()),
             only_files: selected,
+            // Private torrents are shared by a site's members: other trackers don't hear of them.
+            trackers: (!private).then_some(extra).filter(|t| !t.is_empty()),
             // Only reIDM's own files are ever written over: those of a torrent it began, which
             // it is carrying on. A new torrent's files are created new, and the engine refuses
             // to touch any file that is already there.
@@ -711,8 +729,10 @@ impl Manager {
             ratelimits: librqbit::limits::LimitsConfig { upload_bps: None, download_bps: limit(item.speed_limit.unwrap_or(0)) },
             ..Default::default()
         };
+        let one_at_a_time = self.0.adding_torrent.lock().await;
         let adding = tokio::time::timeout(OP_WAIT, s.add_torrent(AddTorrent::from_bytes(bytes), Some(opts)));
         let Some(added) = unless_stopped(&live.cancel, adding).await else { return Ok(None) };
+        drop(one_at_a_time);
         let added = added.map_err(|_| anyhow!("the torrent engine did not answer within {}s", OP_WAIT.as_secs()))?;
         let added = added.map_err(|e| {
             // Only a file that is already there (the engine's create_new) gets the advice; a
@@ -772,8 +792,12 @@ impl Manager {
                     Some(f) => AddTorrent::from_bytes(read_torrent_file(f)?),
                     None => AddTorrent::from_url(it.request.url.clone()),
                 };
+                // The trackers of the settings, as when it was first added; a magnet link's take none.
+                let public = req.file.as_ref().and_then(|f| read_torrent_file(f).ok()).is_some_and(|b| librqbit::torrent_from_bytes(b.as_slice()).is_ok_and(|t| !t.info.data.private));
+                let trackers = Some(self.settings().torrent_trackers).filter(|t| public && !t.is_empty());
                 let folder = t.folder.clone().or_else(|| it.path.parent().map(Path::to_path_buf)).context("no folder")?;
-                let opts = AddTorrentOptions { output_folder: Some(folder.to_string_lossy().into_owned()), only_files: req.files.clone(), overwrite: true, ..Default::default() };
+                let opts = AddTorrentOptions { output_folder: Some(folder.to_string_lossy().into_owned()), only_files: req.files.clone(), overwrite: true, trackers, ..Default::default() };
+                let _one_at_a_time = self.0.adding_torrent.lock().await;
                 bounded(s.add_torrent(add, Some(opts))).await?.into_handle().context("the torrent could not be added")?
             }
             None => return Ok(()),

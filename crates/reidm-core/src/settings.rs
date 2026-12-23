@@ -317,6 +317,13 @@ pub struct Settings {
     /// Find torrents' peers through the DHT too, not only their trackers.
     #[serde(default = "yes")]
     pub torrent_dht: bool,
+    /// Trackers every new torrent is announced to besides its own; never a private one.
+    #[serde(default)]
+    pub torrent_trackers: Vec<String>,
+    /// The folder torrents go to instead of the download folder; with `sort_by_category`, into its
+    /// type's folder inside. `None`: with the other downloads.
+    #[serde(default)]
+    pub torrent_dir: Option<PathBuf>,
     /// A folder watched for `.torrent` files: each one put there is added, then renamed to
     /// `….torrent.added` so it is added once. `None`: no folder is watched.
     #[serde(default)]
@@ -589,6 +596,8 @@ impl Settings {
             upload_limit: 0,
             torrent_port: default_torrent_port(),
             torrent_dht: true,
+            torrent_trackers: Vec::new(),
+            torrent_dir: None,
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
             keep_server_date: false,
@@ -674,6 +683,17 @@ impl Settings {
         }
     }
 
+    /// Where a torrent called `name` goes when no folder was asked for.
+    pub fn torrent_folder_for(&self, name: &str) -> PathBuf {
+        match &self.torrent_dir {
+            None => self.folder_for(name),
+            Some(d) => match Category::of(name) {
+                c if self.sort_by_category && c != Category::General => d.join(c.name()),
+                _ => d.clone(),
+            },
+        }
+    }
+
     /// The cap actually in force, in bytes per second; 0 means none.
     pub fn effective_limit(&self) -> u64 {
         if self.limit_enabled {
@@ -721,6 +741,15 @@ impl Settings {
         }
         if let Some(p) = &patch.proxy {
             p.validate()?;
+        }
+        for t in patch.torrent_trackers.iter().flatten().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            let ok = url::Url::parse(t).is_ok_and(|u| matches!(u.scheme(), "udp" | "http" | "https") && u.host_str().is_some());
+            if !ok {
+                bail!("{t:?} is not a tracker's address: one looks like udp://tracker.example.org:1337/announce, or begins with http:// or https://");
+            }
+        }
+        if patch.torrent_trackers.as_ref().is_some_and(|l| l.len() > 100) {
+            bail!("that is more than 100 trackers: every torrent would ask each of them");
         }
         patch.archive_passwords.iter().flatten().try_for_each(|p| check_archive_password(p))?;
         if let Some(s) = &patch.schedule {
@@ -822,6 +851,12 @@ impl Settings {
         }
         if let Some(v) = patch.torrent_dht {
             self.torrent_dht = v;
+        }
+        if let Some(v) = patch.torrent_trackers {
+            self.torrent_trackers = v.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(String::from).collect();
+        }
+        if let Some(v) = patch.torrent_dir {
+            self.torrent_dir = (!v.as_os_str().is_empty()).then_some(v);
         }
         if let Some(v) = patch.torrent_watch_dir {
             self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
@@ -1017,6 +1052,10 @@ pub struct SettingsPatch {
     pub torrent_port: Option<u16>,
     #[serde(default)]
     pub torrent_dht: Option<bool>,
+    #[serde(default)]
+    pub torrent_trackers: Option<Vec<String>>,
+    #[serde(default)]
+    pub torrent_dir: Option<PathBuf>,
     /// The folder to watch for `.torrent` files; an empty path watches none.
     #[serde(default)]
     pub torrent_watch_dir: Option<PathBuf>,
