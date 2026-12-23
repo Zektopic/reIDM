@@ -1877,6 +1877,8 @@ struct SettingsBody {
     /// Every named queue besides *Download Later*: one left out is deleted.
     #[serde(default)]
     queues: Option<Vec<reidm_core::QueueDef>>,
+    #[serde(default)]
+    rules: Option<Vec<reidm_core::rules::Rule>>,
     /// Every RSS feed: one left out is deleted.
     #[serde(default)]
     feeds: Option<Vec<reidm_core::feeds::FeedDef>>,
@@ -1945,6 +1947,8 @@ fn folders_json(app: &App) -> serde_json::Value {
         "dirs": dirs,
         "custom": custom,
         "types": types,
+        // Those that name a folder or are an exception, for the browser's dialog to say where a file goes.
+        "rules": s.rules.iter().map(|r| serde_json::json!({ "site": r.site, "name": r.name, "dir": r.folder })).collect::<Vec<_>>(),
         "temp_dir": app.mgr.temp_dir().to_string_lossy(),
         "temp_custom": s.temp_dir.is_some(),
     })
@@ -2083,6 +2087,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether a password is set: never the password, nor its hash.
         "remote_password_set": !s.remote_password_hash.is_empty(),
         "queues": s.queues,
+        "rules": s.rules,
         "feeds": s.feeds,
         // The accounts without their tokens: only whether one is saved.
         "debrid": debrid_shown,
@@ -2198,6 +2203,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_port: b.remote_port,
         remote_password_hash,
         queues: b.queues,
+        rules: b.rules,
         feeds: b.feeds,
         debrid: match b.debrid {
             None => None,

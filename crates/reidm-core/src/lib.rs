@@ -26,6 +26,7 @@ pub mod network;
 pub mod pages;
 pub mod power;
 pub mod queue;
+pub mod rules;
 pub mod schedule;
 pub mod shared;
 pub mod stats;
@@ -1236,6 +1237,8 @@ struct Prepared {
     hint: String,
     probe: Option<Probe>,
     listed: Listed,
+    /// The queue a rule puts it into, if it is new and nobody chose one.
+    queue: Option<u32>,
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
@@ -1892,17 +1895,19 @@ impl Manager {
                 Some(_) => sanitize_filename(&u.query_pairs().find(|(k, _)| k == "v").map(|(_, v)| v.into_owned()).unwrap_or_else(|| filename_from_url(&u))),
                 None => sanitize_filename(&filename_from_url(&u)),
             });
-        let dir = req.dir.clone().unwrap_or_else(|| {
+        let (dir, queue) = {
             let s = self.0.settings.lock().unwrap();
-            match (&req.media, Category::of(&hint)) {
+            let rule = s.rule_for(&req, &hint);
+            let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
                 _ => s.folder_for(&hint),
-            }
-        });
+            });
+            (dir, rule.and_then(|r| r.queue))
+        };
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, listed: Listed::Unknown, candidates })
+        Ok(Prepared { key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
@@ -1911,7 +1916,7 @@ impl Manager {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, hint, probe, listed, candidates } = p;
+        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates } = p;
         let existing = match listed {
             Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
             // Unless it was removed since.
@@ -1971,6 +1976,10 @@ impl Manager {
             return AddOutcome { id, outcome: Outcome::Existing };
         }
 
+        let (opts, queue) = match by_rule.filter(|_| opts.queue.is_none()) {
+            Some(q) => (AddOptions { later: true, ..opts }, Some(q).filter(|q| *q != DEFAULT_QUEUE)),
+            None => (opts, queue),
+        };
         let id = db.next_id;
         db.next_id += 1;
         // The disk was read before the lock; an unusual list that has claimed all of the names
@@ -3124,6 +3133,7 @@ impl Manager {
         }
         // A file host one of the debrid accounts supports: this run fetches the account's direct
         // link (asked afresh each time, since they expire), and the list keeps the host's link.
+        let asked = item.request.clone();
         let (mut debrid_name, mut debrid_req, mut unasked) = (None, None, None);
         let accounts = self.settings().debrid;
         if !whole && accounts.iter().any(|a| a.enabled) {
@@ -3166,7 +3176,10 @@ impl Manager {
             let dir = match (&server_name, &item.request.dir) {
                 (None, _) => None,
                 (Some(_), Some(d)) => Some(d.clone()),
-                (Some(n), None) => Some(self.0.settings.lock().unwrap().folder_for(n)),
+                (Some(n), None) => {
+                    let s = self.0.settings.lock().unwrap();
+                    Some(s.rule_for(&asked, n).and_then(|r| r.folder.clone()).unwrap_or_else(|| s.folder_for(n)))
+                }
             };
             if let Some(d) = &dir {
                 std::fs::create_dir_all(d)?;

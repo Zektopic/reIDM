@@ -276,6 +276,30 @@ enum Cmd {
         /// For `set`: the user name.
         user: Option<String>,
     },
+    /// Rules by site and name: list them, `add` one, or `remove` one by its number. The first that
+    /// fits a new download decides its folder and queue.
+    Rule {
+        /// `list` (the default), `add` or `remove`.
+        action: Option<String>,
+        /// For `remove`: the rule's number in the list.
+        number: Option<usize>,
+        /// For `add`: `example.com`, its subdomains included: where the file is, or the page it came from.
+        #[arg(long)]
+        site: Option<String>,
+        /// For `add`: `*S??E??*`, or a word that is anywhere in the file's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// For `add`: the folder. With neither this nor `--queue`, what fits is left out of the rules
+        /// below.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// For `add`: the queue to wait in, by name or number.
+        #[arg(long)]
+        queue: Option<String>,
+        /// For `add`: its place in the list; the last when left out.
+        #[arg(long)]
+        at: Option<usize>,
+    },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
     Gallery {
@@ -538,6 +562,48 @@ async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -
             println!("{site}: removed");
         }
         other => bail!("{other:?}: use list, set or remove"),
+    }
+    Ok(())
+}
+
+async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rules::Rule, queue: Option<&str>, at: Option<usize>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    let mut list = v["rules"].as_array().cloned().context("this service knows no rules; restart it to use the one you have installed")?;
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no rules: `reidm rule add --site example.com --dir FOLDER`");
+            }
+            for (i, r) in list.iter().enumerate() {
+                let or = |k: &str, none: &str| r[k].as_str().unwrap_or(none).to_string();
+                let queue = match r["queue"].as_u64() {
+                    None => String::new(),
+                    Some(1) => "  queue Download Later".into(),
+                    Some(q) => format!("  queue {}", v["queues"].as_array().into_iter().flatten().find(|d| d["id"] == q).and_then(|d| d["name"].as_str()).unwrap_or("?")),
+                };
+                println!("{:>3}  {:<28} {:<24} {}{queue}", i + 1, or("site", "any site"), or("name", "any name"), or("folder", "(by type)"));
+            }
+        }
+        "add" => {
+            let mut new = new;
+            new.queue = queue_number(queue).await?;
+            // Where this command was given, not where the service runs.
+            new.folder = new.folder.map(std::path::absolute).transpose()?;
+            let at = at.map_or(list.len(), |n| n.saturating_sub(1).min(list.len()));
+            list.insert(at, serde_json::to_value(new)?);
+            api_post_empty("/api/settings", serde_json::json!({ "rules": list })).await?;
+            println!("rule {} added", at + 1);
+        }
+        "remove" | "delete" | "rm" => {
+            let n = number.context("which one? `reidm rule` numbers them")?;
+            if n == 0 || n > list.len() {
+                bail!("there is no rule {n}; `reidm rule` lists them");
+            }
+            list.remove(n - 1);
+            api_post_empty("/api/settings", serde_json::json!({ "rules": list })).await?;
+            println!("rule {n} removed");
+        }
+        other => bail!("{other:?}: use list, add or remove"),
     }
     Ok(())
 }
@@ -1713,6 +1779,10 @@ async fn main() -> Result<()> {
             if let Some(h) = st["hold"].as_str() {
                 println!("downloads are waiting: {h}");
             }
+        }
+        Cmd::Rule { action, number, site, name, dir, queue, at } => {
+            let new = reidm_core::rules::Rule { site: site.unwrap_or_default(), name: name.unwrap_or_default(), folder: dir, queue: None };
+            rule_command(action.as_deref().unwrap_or("list"), number, new, queue.as_deref(), at).await?
         }
         Cmd::SignIn { action, site, user } => sign_in_command(action.as_deref().unwrap_or("list"), site.as_deref(), user.as_deref()).await?,
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,

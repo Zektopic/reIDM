@@ -204,6 +204,21 @@ impl ProxyForm {
     }
 }
 
+/// A rule being written: see [`reidm_core::rules::Rule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RuleForm {
+    pub site: String,
+    pub name: String,
+    pub folder: String,
+    pub queue: Option<u32>,
+}
+
+impl RuleForm {
+    fn blank(&self) -> bool {
+        [&self.site, &self.name, &self.folder].iter().all(|s| s.trim().is_empty()) && self.queue.is_none()
+    }
+}
+
 /// One of the site logins as edited.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignInForm {
@@ -260,6 +275,7 @@ pub struct OptionsForm {
     pub min_free_mib: Option<u64>,
     pub user_agent: Option<String>,
     pub sign_ins: Option<Vec<SignInForm>>,
+    pub rules: Option<Vec<RuleForm>>,
     pub retry_failed: Option<bool>,
     pub continue_at_start: Option<bool>,
     pub keep_awake: Option<bool>,
@@ -329,6 +345,7 @@ impl OptionsForm {
             connect_timeout: s.connect_timeout_secs,
             min_free_mib: s.min_free_space_mib,
             user_agent: s.user_agent.clone(),
+            rules: s.rules.as_ref().map(|l| l.iter().map(|r| RuleForm { site: r.site.clone(), name: r.name.clone(), folder: r.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default(), queue: r.queue }).collect()),
             sign_ins: s.sign_ins.as_ref().map(|l| l.iter().map(|a| SignInForm { site: a.site.clone(), user: a.user.clone(), password: String::new(), saved: Some((a.site.clone(), a.user.clone())) }).collect()),
             retry_failed: s.retry_failed,
             continue_at_start: s.continue_at_start,
@@ -392,7 +409,9 @@ impl OptionsForm {
     pub fn problem(&self) -> Option<&'static str> {
         let half = |s: &SignInForm| !s.blank() && (s.site.trim().is_empty() || s.user.trim().is_empty() || s.password.is_empty() && !s.has_saved());
         let logins = self.sign_ins.iter().flatten().any(half).then_some("A site login needs the site, a user name and a password (again, when the site or the name changes).");
-        self.proxy.as_ref().and_then(ProxyForm::problem).or(logins)
+        let aimless = |r: &RuleForm| !r.blank() && r.site.trim().is_empty() && r.name.trim().is_empty();
+        let rules = self.rules.iter().flatten().any(aimless).then_some("A rule in Folders needs a site or a name to go by.");
+        self.proxy.as_ref().and_then(ProxyForm::problem).or(logins).or(rules)
     }
 
     /// The settings patch for `POST /api/settings`: the fields that differ from `base`, the
@@ -456,6 +475,10 @@ impl OptionsForm {
                 })
                 .collect();
             put("sign_ins", true, list.into());
+        }
+        if let Some(list) = self.rules.as_ref().filter(|_| self.rules != base.rules) {
+            let rule = |r: &RuleForm| serde_json::json!({ "site": r.site.trim(), "name": r.name.trim(), "folder": Some(r.folder.trim()).filter(|f| !f.is_empty()), "queue": r.queue });
+            put("rules", true, list.iter().filter(|r| !r.blank()).map(rule).collect());
         }
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
@@ -1276,5 +1299,22 @@ pub(crate) mod tests {
         assert_eq!(AT_ONCE, 1..=64);
         let conn = ADVANCED.iter().find(|a| a.key == "connections").unwrap();
         assert!(matches!(conn.kind, Kind::Num { min: 1, max: 32, .. }));
+    }
+
+    #[test]
+    fn rules_are_sent_whole_and_in_order() {
+        let mut s = loaded_08();
+        assert_eq!(OptionsForm::from_settings(&s).rules, None, "a service that knows none");
+        s.rules = Some(vec![reidm_core::rules::Rule { site: "uni.example".into(), folder: Some("/home/me/Study".into()), ..Default::default() }]);
+        let base = OptionsForm::from_settings(&s);
+        let mut f = base.clone();
+        assert!(f.changes(&base).is_empty());
+        f.rules.as_mut().unwrap().insert(0, RuleForm { name: " *.iso ".into(), queue: Some(2), ..Default::default() });
+        f.rules.as_mut().unwrap().push(RuleForm::default());
+        assert_eq!(f.problem(), None, "an empty line is no rule");
+        let want = json!({ "rules": [{ "site": "", "name": "*.iso", "folder": null, "queue": 2 }, { "site": "uni.example", "name": "", "folder": "/home/me/Study", "queue": null }] });
+        assert_eq!(serde_json::Value::Object(f.changes(&base)), want);
+        f.rules.as_mut().unwrap()[2].folder = "/x".into();
+        assert!(f.problem().is_some());
     }
 }

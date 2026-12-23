@@ -1427,3 +1427,40 @@ async fn a_folder_reidm_may_not_write_to_is_said_to_be_one() {
     m.resume(id).unwrap();
     wait_until("done", || state(&m, id) == Status::Done);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_by_site_and_name_come_before_the_type() {
+    use reidm_core::rules::Rule;
+    let srv = serve(Cfg::default());
+    for n in ["/Show.S01E02.mkv", "/plain.zip", "/keep.zip", "/night.iso"] {
+        srv.cfg.files.lock().unwrap().insert(n.into(), body(9_000, 1));
+    }
+    let (m, dl, dir) = manager("rules", 2);
+    let rule = |site: &str, name: &str, folder: Option<&Path>, queue| Rule { site: site.into(), name: name.into(), folder: folder.map(Path::to_path_buf), queue };
+    let (series, rest) = (dir.join("Series"), dir.join("Local"));
+    m.update_settings(SettingsPatch {
+        queues: Some(vec![serde_json::from_value(serde_json::json!({ "id": 2, "name": "Night" })).unwrap()]),
+        rules: Some(vec![rule("", "keep", None, None), rule("", "*S??E??*", Some(&series), None), rule("", "*.iso", None, Some(2)), rule("127.0.0.1", "", Some(&rest), None)]),
+        ..Default::default()
+    })
+    .unwrap();
+    let get = |name: &str, to: Option<PathBuf>| m.add(Request { url: srv.url(name), dir: to, ..Default::default() }).unwrap();
+    let folder = |id: u64| m.get(id).unwrap().path.parent().unwrap().to_path_buf();
+    assert_eq!(folder(get("/Show.S01E02.mkv", None)), series, "the first that fits, though the last does too");
+    let plain = get("/plain.zip", None);
+    assert_eq!(folder(plain), rest);
+    wait_until("done", || state(&m, plain) == Status::Done);
+    assert_eq!(folder(plain), rest, "nor does the server's answer change it");
+    assert_eq!(folder(get("/keep.zip", None)), dl.join("Compressed"), "an exception: by type");
+    let night = get("/night.iso", None);
+    let it = m.get(night).unwrap();
+    assert_eq!((it.status, it.scheduled, it.queue), (Status::Paused, true, Some(2)));
+    // Asked for again, it starts: the rule is for new ones.
+    assert_eq!(get("/night.iso", None), night);
+    wait_until("done", || state(&m, night) == Status::Done);
+    srv.cfg.files.lock().unwrap().insert("/S01E03.x".into(), body(9_000, 1));
+    assert_eq!(folder(get("/S01E03.x", Some(dir.join("mine")))), dir.join("mine"), "a folder that was asked for wins");
+    // A queue that is deleted is no longer a rule's.
+    m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().rules[2].queue, None);
+}

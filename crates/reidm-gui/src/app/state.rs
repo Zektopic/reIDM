@@ -22,6 +22,8 @@ pub(super) enum PickFor {
     GrabDir,
     DownloadDir,
     CategoryDir(&'static str),
+    /// A rule's, by its place in the list.
+    RuleDir(usize),
     TempDir,
     /// Options › Torrents' watched folder.
     WatchDir,

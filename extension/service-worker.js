@@ -927,14 +927,35 @@ const FALLBACK_TEXT = {
 
 /** The folder reIDM will save `name` in, as far as the extension knows: its category's folder
  *  when reIDM sorts by category, else the download folder. */
-function folderFor(name) {
+function folderFor(name, url, from) {
   const f = status.folders;
+  // reIDM's rules, first to last (from 0.31).
+  const at = (address, site) => {
+    const h = hostOf(address) || '';
+    return h === site || h.endsWith(`.${site}`);
+  };
+  const rule = ((f && f.rules) || []).find((r) => (!r.site || at(url, r.site) || at(from, r.site)) && (!r.name || nameFits(r.name, String(name || ''))));
+  if (rule && rule.dir) return rule.dir;
   if (f && f.sort && f.dirs) {
     const ext = String(name || '').split('.').pop().toLowerCase();
     for (const [cat, exts] of Object.entries(f.types || {})) if (exts.includes(ext) && f.dirs[cat]) return f.dirs[cat];
     if (f.dirs.General) return f.dirs.General;
   }
   return status.dir || null;
+}
+
+/** As reIDM reads a rule's name: a pattern with `*` and `?`, or a word anywhere in it. */
+function nameFits(pattern, name) {
+  const [p, n] = [pattern.toLowerCase(), name.toLowerCase()];
+  if (!/[*?]/.test(p)) return n.includes(p);
+  let [i, j, star, from] = [0, 0, -1, 0];
+  while (j < n.length) {
+    if (p[i] === '*') [star, from] = [i++, j];
+    else if (i < p.length && (p[i] === '?' || p[i] === n[j])) [i, j] = [i + 1, j + 1];
+    else if (star >= 0) [i, j] = [star + 1, ++from];
+    else return false;
+  }
+  return /^\**$/.test(p.slice(i));
 }
 
 /** The folders the dialog offers besides that one: each category's, then those used lately. They go to
@@ -1021,7 +1042,7 @@ function advance() {
     filename: r.filename,
     size: r.size,
     sizeNote: r.sizeNote,
-    dir: folderFor(r.filename || r.like),
+    dir: folderFor(r.filename || r.like, r.url, r.from),
     named: r.named || null,
     folders: r.torrent ? [] : folderChoices(),
     queues: status.queues || [],
@@ -2260,4 +2281,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, idOnly, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, idOnly, folderFor, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };

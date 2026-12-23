@@ -786,6 +786,7 @@ or later.
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
 | One folder per type | each defaults to the folder of that name under the download folder (shown greyed), and follows it if the download folder moves; *Browse…* puts it anywhere, *Default* puts it back |
+| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder, a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |

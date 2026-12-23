@@ -517,6 +517,9 @@ pub struct Settings {
     pub min_free_space_mib: Option<u64>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// Folders and queues by site and name; `None` from a service that knows none (before 0.31).
+    #[serde(default)]
+    pub rules: Option<Vec<reidm_core::rules::Rule>>,
     /// The sites a user name and password are saved for; `None` from a service that saves none.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,

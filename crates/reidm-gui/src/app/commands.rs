@@ -448,6 +448,11 @@ impl App {
                     *d = dir;
                 }
             }
+            PickFor::RuleDir(i) => {
+                if let Some(r) = self.options.form.rules.as_mut().and_then(|l| l.get_mut(i)) {
+                    r.folder = dir;
+                }
+            }
             PickFor::TempDir => self.options.form.temp = dir,
             PickFor::WatchDir => self.options.form.watch_dir = Some(dir),
             PickFor::WelcomeDir => self.save_settings(serde_json::json!({ "default_dir": dir }), |app, r| {

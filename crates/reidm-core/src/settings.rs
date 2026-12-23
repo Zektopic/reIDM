@@ -438,6 +438,9 @@ pub struct Settings {
     /// Named queues besides *Download Later*.
     #[serde(default)]
     pub queues: Vec<QueueDef>,
+    /// Folders and queues by site and name, before sorting by type; the first that fits.
+    #[serde(default)]
+    pub rules: Vec<crate::rules::Rule>,
     /// RSS and Atom feeds to watch.
     #[serde(default)]
     pub feeds: Vec<crate::feeds::FeedDef>,
@@ -608,6 +611,7 @@ impl Settings {
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
             queues: Vec::new(),
+            rules: Vec::new(),
             feeds: Vec::new(),
             debrid: Vec::new(),
             browser_cookies: CookiePolicy::default(),
@@ -746,6 +750,10 @@ impl Settings {
             if !v.container.is_empty() && !crate::media::CONTAINERS.contains(&v.container.as_str()) {
                 bail!("videos can be saved as {}, not {:?}", crate::media::CONTAINERS.join(", "), v.container);
             }
+        }
+        if let Some(rs) = &patch.rules {
+            let queues = patch.queues.as_ref().unwrap_or(&self.queues);
+            crate::rules::validate(rs, |q| q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q))?;
         }
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
@@ -905,6 +913,9 @@ impl Settings {
         if let Some(q) = patch.queues {
             self.queues = q;
         }
+        if let Some(r) = patch.rules {
+            self.rules = r.into_iter().map(crate::rules::Rule::tidy).collect();
+        }
         if let Some(f) = patch.feeds {
             self.feeds = f;
         }
@@ -922,6 +933,10 @@ impl Settings {
         }
         if let Some(v) = patch.data_quota_per {
             self.data_quota_per = v;
+        }
+        // A rule whose queue was deleted no longer names one.
+        for r in &mut self.rules {
+            r.queue = r.queue.filter(|q| *q == DEFAULT_QUEUE || self.queues.iter().any(|d| d.id == *q));
         }
         // A feed whose queue was deleted fills Download Later instead.
         for f in &mut self.feeds {
@@ -1057,6 +1072,9 @@ pub struct SettingsPatch {
     /// downloads move to *Download Later*).
     #[serde(default)]
     pub queues: Option<Vec<QueueDef>>,
+    /// Every rule, all at once and in order.
+    #[serde(default)]
+    pub rules: Option<Vec<crate::rules::Rule>>,
     /// Every feed, all at once; one left out is deleted.
     #[serde(default)]
     pub feeds: Option<Vec<crate::feeds::FeedDef>>,

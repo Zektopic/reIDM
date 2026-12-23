@@ -1883,6 +1883,12 @@ async function nameChecks() {
     ['videoplayback-guide.pdf', 'Ubuntu-24-04-desktop-amd64.iso', 'AnnualReport2024FinalVersion.docx', 'deadbeef.bin', 'holiday_photos_from_the_beach.zip', '20261223.log', '']].map((l) => l.map((n) => reidm.idOnly(n)))`);
   check('what is a name and what only an id', says[0].every((x) => x) && !says[1].some((x) => x), JSON.stringify(says));
 
+  const put = await inWorker(`(() => { const s = reidm.status(), was = s.folders;
+    s.folders = { ...was, rules: [{ site: '', name: 'keep', dir: null }, { site: 'uni.test', name: '', dir: '/study' }, { site: '', name: '*S??E??*', dir: '/series' }] };
+    const r = [reidm.folderFor('a.pdf', 'https://cdn.test/a.pdf', 'https://www.uni.test/x'), reidm.folderFor('Show.s01e02.mkv', 'https://a.test/'), reidm.folderFor('keep.pdf', 'https://uni.test/'), reidm.folderFor('x.pdf', 'https://notuni.test/')];
+    s.folders = was; return r; })()`);
+  check('the dialog names the folder that a rule gives', put[0] === '/study' && put[1] === '/series' && [put[2], put[3]].every((d) => /Documents$/.test(d)), JSON.stringify(put));
+
   // The dialog, answered before the server has said the name; and with a name of the user's own.
   await ask(true);
   for (const [id, own] of [[3, null], [4, 'mine.pdf']]) {
