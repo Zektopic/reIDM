@@ -6,6 +6,7 @@
 //! not decide how long the whole file takes.
 
 mod again;
+pub mod backup;
 mod carry_on;
 pub mod category;
 pub mod checksum;

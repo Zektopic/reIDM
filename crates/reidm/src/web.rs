@@ -1186,6 +1186,45 @@ async fn import(State(app): State<App>, h: HeaderMap, Json(file): Json<reidm_cor
     }
 }
 
+#[derive(Deserialize)]
+struct BackupBody {
+    /// The ZIP file, a full path on this computer.
+    path: std::path::PathBuf,
+    #[serde(default)]
+    unfinished: bool,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn back_up(State(app): State<App>, h: HeaderMap, Json(b): Json<BackupBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.back_up(&b.path, b.unfinished, b.replace)).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RestoreBody {
+    path: std::path::PathBuf,
+    #[serde(default)]
+    options: bool,
+}
+
+async fn restore(State(app): State<App>, h: HeaderMap, Json(b): Json<RestoreBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.restore(&b.path, b.options)).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
 // ── endpoints for reIDM's own browser extension ──────────────────────────
 //
 // These are reached from an extension service worker, which has no API token. The origin check
@@ -2618,6 +2657,8 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
         .route("/api/export", get(export))
+        .route("/api/backup", post(back_up))
+        .route("/api/restore", post(restore))
         .route("/api/import", post(import).layer(big(LIST_BODY)))
         .route("/api/settings", get(settings).post(set_settings))
         .route("/api/status", get(status))

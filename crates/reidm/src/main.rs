@@ -141,6 +141,23 @@ enum Cmd {
         #[arg(long)]
         with_passwords: bool,
     },
+    /// The list, options, queues, rules and feeds in one ZIP file, for `reidm restore` here or on
+    /// another computer. Passwords, tokens and cookies are left out.
+    Backup {
+        /// The file to write; it must not exist.
+        file: PathBuf,
+        /// What unfinished downloads have so far, too.
+        #[arg(long)]
+        unfinished: bool,
+    },
+    /// Put back what `reidm backup` wrote: its downloads are added to the list, the unfinished ones
+    /// paused, and nothing in it is replaced.
+    Restore {
+        file: PathBuf,
+        /// The list only: the options stay as they are here.
+        #[arg(long)]
+        list_only: bool,
+    },
     /// Show or set the global speed limit: `reidm limit 500K`, `reidm limit off`.
     Limit {
         /// A rate like `800K`, `2M` or `1.5MB` (per second), `on`, or `off`.
@@ -1549,6 +1566,25 @@ async fn main() -> Result<()> {
                     std::fs::write(f, &text)?;
                     println!("wrote {f}");
                 }
+            }
+        }
+        Cmd::Backup { file, unfinished } => {
+            let path = std::path::absolute(&file)?;
+            // However long the unfinished data takes to copy.
+            let text = api_call(reqwest::Method::POST, "/api/backup", Some(serde_json::json!({ "path": path, "unfinished": unfinished })), Duration::from_secs(6 * 3600)).await?;
+            let r: reidm_core::backup::BackupReport = serde_json::from_str(&text)?;
+            println!("wrote {}: {} download(s), the data of {} unfinished", path.display(), r.downloads, r.parts);
+            if r.passwords_left_out > 0 {
+                eprintln!("the password in {} address(es) is left out", r.passwords_left_out);
+            }
+        }
+        Cmd::Restore { file, list_only } => {
+            let path = std::path::absolute(&file)?;
+            let text = api_call(reqwest::Method::POST, "/api/restore", Some(serde_json::json!({ "path": path, "options": !list_only })), Duration::from_secs(6 * 3600)).await?;
+            let r: reidm_core::backup::RestoreReport = serde_json::from_str(&text)?;
+            println!("{} finished, {} paused to download ({} with what they had), {} already in the list", r.list.finished, r.list.paused, r.carried_on, r.list.already);
+            for f in &r.list.failed {
+                eprintln!("not restored: {f}");
             }
         }
         Cmd::Limit { rate } => {

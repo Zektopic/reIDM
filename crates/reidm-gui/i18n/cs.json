@@ -58,6 +58,8 @@
  "Exit reIDM": "Ukončit reIDM",
  "Export as a URL list (.txt)…": "Exportovat jako seznam URL (.txt)…",
  "Export the whole list (.json)…": "Exportovat celý seznam (.json)…",
+ "Back up…": "Zálohovat…",
+ "Restore a backup…": "Obnovit zálohu…",
  "File": "Soubor",
  "File Name": "Název souboru",
  "Filter": "Filtr",

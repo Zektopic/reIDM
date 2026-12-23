@@ -58,6 +58,8 @@
  "Exit reIDM": "Thoát reIDM",
  "Export as a URL list (.txt)…": "Xuất thành danh sách URL (.txt)…",
  "Export the whole list (.json)…": "Xuất toàn bộ danh sách (.json)…",
+ "Back up…": "Sao lưu…",
+ "Restore a backup…": "Khôi phục bản sao lưu…",
  "File": "Tệp",
  "File Name": "Tên tệp",
  "Filter": "Lọc",

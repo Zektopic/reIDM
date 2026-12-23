@@ -58,6 +58,8 @@
  "Exit reIDM": "退出 reIDM",
  "Export as a URL list (.txt)…": "导出为网址列表 (.txt)…",
  "Export the whole list (.json)…": "导出整个列表 (.json)…",
+ "Back up…": "备份…",
+ "Restore a backup…": "恢复备份…",
  "File": "文件",
  "File Name": "文件名",
  "Filter": "筛选",

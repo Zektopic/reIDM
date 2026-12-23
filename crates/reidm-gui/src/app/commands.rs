@@ -469,6 +469,8 @@ impl App {
                 }
                 self.prefs.save();
             }
+            PickFor::Backup { unfinished } => self.backup_to(path, unfinished),
+            PickFor::Restore => self.restore_picked(path),
             PickFor::Import => self.import_path(&path),
             PickFor::Export => self.export_list_to(path),
             PickFor::ExportWhole => self.export_whole_to(path),

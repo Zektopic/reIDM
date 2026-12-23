@@ -14,6 +14,7 @@ reidm <command> [options]
 | [`add`](#add) | yes | queue addresses |
 | [`batch`](#batch) | yes | queue a numbered or lettered series |
 | [`import`](#import) | yes | queue a list of addresses, or bring back a whole list |
+| [`backup`](#backup), [`restore`](#restore) | yes | everything in one file, to keep or for another computer |
 | [`export`](#export) | no¹ | write the list as addresses, or whole (`--full`) |
 | [`list`](#list) | no¹ | show the downloads |
 | [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
@@ -218,6 +219,25 @@ scheduled queue, not started), *Done* and *Failed*.
 
 It asks the service for the live list, in order of number. When the service isn't running it
 reads the list as last saved instead.
+
+### `backup`
+
+```text
+reidm backup FILE [--unfinished]
+```
+
+The list, options, queues, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
+have so far too. Passwords, tokens and cookies are left out, as are the options that belong to one computer
+(proxy, remote control, aria2 RPC). An existing file is never overwritten.
+
+### `restore`
+
+```text
+reidm restore FILE [--list-only]
+```
+
+Adds a backup's downloads to the list, the unfinished ones paused; nothing in the list is replaced. Its
+options replace those here, queues, rules and feeds are added, unless `--list-only` is given.
 
 ### `export`
 

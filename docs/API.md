@@ -659,6 +659,16 @@ cookies or user agent. The password in an address (`ftp://me:password@…`) is l
 `passwords_left_out` says of how many addresses (from 0.31); `&passwords=true` keeps them. The plain list
 does the same, and says so in a comment.
 
+#### `POST /api/backup` and `POST /api/restore`
+
+From 0.31. `{ "path": "/home/me/reidm.zip", "unfinished": true, "replace": false }` writes a ZIP file on this
+computer with the list, the options and, with `unfinished`, the data of unfinished downloads. Answers
+`{ "downloads": 12, "parts": 2, "passwords_left_out": 0 }`. Without `replace`, a file that is there is an error.
+
+`{ "path": "/home/me/reidm.zip", "options": true }` restores one: the answer is that of `/api/import`, with
+`carried_on` (unfinished downloads that kept what they had) and `options`. Without `options`, only the list.
+Either answers `400` with the reason, and once it is done, which can take minutes.
+
 #### `POST /api/import`
 
 That JSON back. A finished download whose file is at `path` is listed as finished; the others are

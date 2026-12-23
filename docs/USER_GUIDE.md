@@ -757,6 +757,17 @@ comes back as finished; the others come back paused, and start again from the be
 holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
 window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
+**Tasks › Back up…** puts the list, the options, queues, rules and feeds into one ZIP file, and, if you tick
+it, what unfinished downloads have so far. **Tasks › Restore a backup…** brings it back, here or on another
+computer: its downloads are added to the list, those that aren't finished paused, and carry on where they
+were if their data is in the file (videos and torrents start again). Nothing in the list is replaced. Its
+options replace yours unless you untick that; queues, rules and feeds are added to those there are, and a
+folder this computer doesn't have becomes one of that name in the download folder.
+
+Left out are passwords, tokens and cookies, and what belongs to one computer: the proxy, remote control, aria2
+RPC, the temporary and the watched folder. Finished files aren't in it either. The addresses are, and some hold a
+key to what they lead to, a private feed's for example: keep the file to yourself.
+
 ## Options
 
 Options has five tabs, each option with a line under it saying what it does. Save sends only what

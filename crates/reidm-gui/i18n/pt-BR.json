@@ -58,6 +58,8 @@
  "Exit reIDM": "Sair do reIDM",
  "Export as a URL list (.txt)…": "Exportar como lista de URLs (.txt)…",
  "Export the whole list (.json)…": "Exportar a lista inteira (.json)…",
+ "Back up…": "Fazer backup…",
+ "Restore a backup…": "Restaurar um backup…",
  "File": "Arquivo",
  "File Name": "Nome do arquivo",
  "Filter": "Filtro",

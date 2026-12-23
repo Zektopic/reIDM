@@ -58,6 +58,8 @@
  "Exit reIDM": "reIDM を終了",
  "Export as a URL list (.txt)…": "URL リストとしてエクスポート (.txt)…",
  "Export the whole list (.json)…": "リスト全体をエクスポート (.json)…",
+ "Back up…": "バックアップ…",
+ "Restore a backup…": "バックアップを復元…",
  "File": "ファイル",
  "File Name": "ファイル名",
  "Filter": "フィルター",

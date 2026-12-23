@@ -28,6 +28,8 @@ pub(super) enum PickFor {
     /// Options › Torrents' watched folder.
     WatchDir,
     Import,
+    Backup { unfinished: bool },
+    Restore,
     Export,
     /// The whole list, as JSON.
     ExportWhole,

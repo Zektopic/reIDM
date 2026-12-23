@@ -7,6 +7,7 @@
 
 mod about;
 mod add;
+mod backup;
 mod banners;
 mod browser_links;
 mod commands;
@@ -128,6 +129,7 @@ pub struct App {
     // "Download complete" windows, oldest first, and what each download was last seen doing.
     completed: Vec<u64>,
     watch: crate::notify::Watch,
+    backup: backup::BackupState,
     /// Whether finished files are still there.
     files: crate::presence::Files,
     /// Ticked in their Properties to open when they finish.
@@ -296,6 +298,7 @@ impl App {
             ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
+            backup: Default::default(),
             files: crate::presence::Files::start(ctx.clone()),
             open_when_done: HashSet::new(),
             notifying: Vec::new(),
@@ -706,6 +709,7 @@ impl eframe::App for App {
         }
         self.about_dialog(&ctx, &p);
         self.confirm_dialog(&ctx, &p);
+        self.backup_window(&ctx, &p);
         self.grabber_window(&ctx, &p);
         self.browser_links_window(&ctx, &p);
         self.models_window(&ctx, &p);
