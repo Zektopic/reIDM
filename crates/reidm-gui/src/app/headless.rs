@@ -618,3 +618,23 @@ fn no_look_for_a_new_version_when_it_is_off() {
     w.settle();
     assert!(w.app.checked_on_start && w.app.update_rx.is_none() && w.app.update.is_none());
 }
+
+#[test]
+fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
+    let d = std::env::temp_dir().join(format!("reidm-headless-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("a.zip"), b"x").unwrap();
+    let mut rows = vec![row(1, "a.zip", "Done", 1000), row(2, "b.zip", "Done", 1000)];
+    rows[0].path = d.join("a.zip");
+    rows[1].path = d.join("b.zip");
+    let mut w = Window::new(rows);
+    w.wait_for("File missing");
+    assert_eq!(w.texts.iter().filter(|(t, _)| t == "File missing").count(), 1, "only the one that has gone");
+    let at = w.at("b.zip");
+    w.right_click(at);
+    w.settle();
+    assert!(!w.shows("Open file"));
+    w.click(w.at("Download again"));
+    assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
+    let _ = std::fs::remove_dir_all(&d);
+}

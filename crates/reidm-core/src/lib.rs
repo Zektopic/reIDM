@@ -1087,12 +1087,23 @@ fn is_fatal(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ChangedOnServer>().is_some() || e.downcast_ref::<std::io::Error>().is_some()
 }
 
+/// The system refused to let reIDM write somewhere. What does that on Windows, in the user's own
+/// folders, is most often its protection against ransomware, which says nothing of it by itself.
+fn not_allowed() -> &'static str {
+    if cfg!(windows) {
+        "reIDM may not write there. Windows' Controlled folder access may be blocking it: allow reidm.exe in Windows Security › Virus & threat protection › Ransomware protection, or choose another folder; then resume the download"
+    } else {
+        "reIDM may not write there: choose another folder, or change that one's permissions, then resume the download"
+    }
+}
+
 /// A failed write to the part file, said in a way that tells the user what to do.
 fn write_error(e: std::io::Error, part: &Path) -> anyhow::Error {
     let what = match e.kind() {
         std::io::ErrorKind::NotFound => "it isn't there: connect the drive it is on, then resume the download; if it was deleted, start the download again from the beginning",
         std::io::ErrorKind::StorageFull => "the disk is full: free some space, then resume the download; what it has so far is kept",
         std::io::ErrorKind::FileTooLarge => "the drive can't hold a file this large (FAT32 drives stop at 4 GB): choose a folder on another drive",
+        std::io::ErrorKind::PermissionDenied => not_allowed(),
         _ => "check the disk, then resume the download; what it has so far is kept",
     };
     anyhow::Error::new(e).context(format!("cannot write the download to {} — {what}", part.display()))
@@ -3461,7 +3472,10 @@ impl Manager {
                     }
                     src = staging;
                 }
-                Err(e) => return Err(anyhow::Error::new(e).context(format!("cannot move the finished file to {}", dest.display()))),
+                Err(e) => {
+                    let hint = if e.kind() == std::io::ErrorKind::PermissionDenied { format!(" — {}", not_allowed()) } else { String::new() };
+                    return Err(anyhow::Error::new(e).context(format!("cannot move the finished file to {}{hint}", dest.display())));
+                }
             }
         };
         if src != part {

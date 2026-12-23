@@ -583,6 +583,12 @@ impl App {
         self.open_id(id, reveal);
     }
 
+    /// Fetch a finished download whose file has gone once more.
+    pub(super) fn download_again(&mut self, id: u64) {
+        self.files.forget(id);
+        self.action(id, "restart");
+    }
+
     pub(super) fn open_id(&mut self, id: u64, reveal: bool) {
         let Some(it) = self.item(id) else { return };
         if !matches!(it.status, Status::Done) && !reveal {

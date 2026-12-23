@@ -24,6 +24,7 @@ mod picker;
 mod playlist;
 mod torrent;
 mod prefs;
+mod presence;
 mod queue;
 mod room;
 mod sound;

@@ -36,6 +36,7 @@ impl App {
         let mut apply_files: Option<Vec<usize>> = None;
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
+        let gone = self.files.known(id).filter(|_| it.status == Status::Done);
         let mut open_after = self.open_when_done.contains(&id);
         egui::Window::new(it.file_name())
             .id(egui::Id::unique("props"))
@@ -75,9 +76,13 @@ impl App {
                     }
                     let status = match &it.status {
                         Status::Failed(e) => format!("Error: {e}"),
+                        Status::Done if gone.is_some() => tr("File missing").to_string(),
                         s => s.label().to_string(),
                     };
                     row(ui, "Status", status);
+                    if let Some(g) = gone {
+                        row(ui, "", g.why().to_string());
+                    }
                     let size = match it.size {
                         Some(sz) => format!("{} ({} bytes)", size_human(sz), sz),
                         None => "Unknown — the server did not say".into(),
@@ -307,7 +312,10 @@ impl App {
                     if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
-                    if it.status == Status::Done && ui.button(tr("Open")).clicked() {
+                    if gone.is_some() && ui.button(tr("Download again")).clicked() {
+                        cmd = Some("again");
+                    }
+                    if it.status == Status::Done && gone.is_none() && ui.button(tr("Open")).clicked() {
                         cmd = Some("open");
                     }
                     if ui.button(tr("Open folder")).clicked() {
@@ -382,7 +390,9 @@ impl App {
             });
         }
         if let Some(c) = cmd {
-            if c == "restart" {
+            if c == "again" {
+                self.download_again(id);
+            } else if c == "restart" {
                 self.confirm = Some(Confirm::Restart(vec![id]));
             } else {
                 self.action(id, c);

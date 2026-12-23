@@ -246,6 +246,16 @@ than the system's wait there, on the drive they are for. It goes with the last o
 download says that its data *isn't there: connect the drive it is on*, do that and press *Resume*;
 if the folder was deleted, *Restart from the beginning* fetches the file again.
 
+**The status says *File missing*.** The finished file was moved, renamed or deleted; *Download again*, in its
+right-click menu, fetches it once more. If it went within a minute of finishing and you didn't touch it, a
+security program probably removed it: look in *Windows Security › Protection history*, or in your antivirus,
+first. A file whose folder is gone too is not reported: its drive may only be unplugged.
+
+**"reIDM may not write there".** On Windows, *Controlled folder access* stops programs it doesn't know from
+writing to Documents, Pictures and the like. Allow `reidm.exe` in *Windows Security › Virus & threat
+protection › Ransomware protection › Allow an app through Controlled folder access*, or choose another
+folder. Then press *Resume*: what was downloaded is kept.
+
 **A finished file isn't where I expected.** reIDM files downloads by type — `Video`,
 `Compressed`, `Programs`… under the download folder. Right-click › *Open containing folder* shows where one
 went; Options › Folders sets each type's folder, or turns sorting off.

@@ -1405,3 +1405,25 @@ async fn a_file_gets_the_server_s_date_when_that_is_wanted() {
     assert_eq!(m.get(c).unwrap().server_date(), None);
     assert!(dated(c) > 1_700_000_000);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_reidm_may_not_write_to_is_said_to_be_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = serve(Cfg::default());
+    srv.cfg.files.lock().unwrap().insert("/a.bin".into(), body(10_000, 1));
+    let (m, _dl, dir) = manager("refused", 1);
+    let shut = dir.join("shut");
+    std::fs::create_dir_all(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(shut.join("probe"), b"").is_ok() {
+        return; // root, whom no mode stops
+    }
+    let id = m.add(Request { url: srv.url("/a.bin"), dir: Some(shut.clone()), ..Default::default() }).unwrap();
+    wait_until("failed", || failed_with(&m, id).is_some());
+    let why = failed_with(&m, id).unwrap();
+    assert!(why.contains("may not write there") && why.contains("choose another folder"), "{why}");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    m.resume(id).unwrap();
+    wait_until("done", || state(&m, id) == Status::Done);
+}

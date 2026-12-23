@@ -128,6 +128,8 @@ pub struct App {
     // "Download complete" windows, oldest first, and what each download was last seen doing.
     completed: Vec<u64>,
     watch: crate::notify::Watch,
+    /// Whether finished files are still there.
+    files: crate::presence::Files,
     /// Ticked in their Properties to open when they finish.
     open_when_done: HashSet<u64>,
     /// Notifications on their way, with what to show instead if they can't be.
@@ -294,6 +296,7 @@ impl App {
             ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
+            files: crate::presence::Files::start(ctx.clone()),
             open_when_done: HashSet::new(),
             notifying: Vec::new(),
             noted_rev: 0,

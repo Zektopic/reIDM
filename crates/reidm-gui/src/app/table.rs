@@ -270,12 +270,14 @@ impl App {
                                     }
                                     Col::Status => {
                                         row.col(|ui| {
-                                            let c = p.status_color(&it.status);
+                                            let gone = if it.status == Status::Done { self.files.gone(ctx, id, it.on_disk(), it.finished_at, now) } else { None };
+                                            let c = if gone.is_some() { p.warn } else { p.status_color(&it.status) };
                                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                                             icons::dot(ui.painter(), dr, c);
                                             let n = it.connections;
                                             let (state, why) = it.state_text();
                                             let label = match &it.note {
+                                                _ if gone.is_some() => tr("File missing").to_string(),
                                                 Some(_) if it.status == Status::Running => state,
                                                 _ if it.waiting_for_space => state,
                                                 _ if it.seeding() => {
@@ -289,7 +291,7 @@ impl App {
                                                 _ if it.status == Status::Running && n > 1 => format!("{} ({n})", it.status.label()),
                                                 _ => state,
                                             };
-                                            let tip = if !why.is_empty() { why } else if n > 1 { format!("{n} connections") } else { String::new() };
+                                            let tip = if let Some(g) = gone { g.why().to_string() } else if !why.is_empty() { why } else if n > 1 { format!("{n} connections") } else { String::new() };
                                             ui.label(RichText::new(label).size(12.0).color(c)).on_hover_text(tip);
                                         });
                                     }
@@ -478,7 +480,9 @@ impl App {
                                             ctx_cmd = Some(cmd);
                                         }
                                     };
-                                    if it.status == Status::Done {
+                                    if it.status == Status::Done && self.files.known(id).is_some() {
+                                        pick(ui, tr("Download again"), CtxCmd::Again);
+                                    } else if it.status == Status::Done {
                                         pick(ui, tr("Open file"), CtxCmd::Open);
                                     }
                                     pick(ui, tr("Open containing folder"), CtxCmd::Folder);
@@ -562,6 +566,11 @@ impl App {
                     Some(CtxCmd::Stop) => self.stop_selected(),
                     Some(CtxCmd::Start) => self.start_selected(),
                     Some(CtxCmd::Restart) => self.restart_selected(),
+                    Some(CtxCmd::Again) => {
+                        if let Some(id) = self.focus {
+                            self.download_again(id);
+                        }
+                    }
                     Some(CtxCmd::Refresh) => {
                         if let Some(id) = self.focus {
                             self.open_refresh(id);
@@ -625,6 +634,8 @@ pub(super) enum CtxCmd {
     Stop,
     Start,
     Restart,
+    /// The finished file has gone: fetch it once more. Nothing is lost by it, so nothing is asked.
+    Again,
     Refresh,
     Queue,
     Unqueue,

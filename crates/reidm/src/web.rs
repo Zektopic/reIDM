@@ -561,6 +561,10 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             let reveal = what == "folder";
             blocking(move || {
                 if let Some(it) = m.get(id) {
+                    // Said here: the system's own words for it, if any, would come from another program.
+                    if !reveal && it.status == reidm_core::Status::Done && !it.path.exists() {
+                        anyhow::bail!("{} isn't there any more: it was moved, renamed or deleted. Restart downloads it again", it.path.display());
+                    }
                     // A torrent's files are in a folder of their own: that folder is what
                     // "open folder" means, and what "open" means for more than one file.
                     let folder = it.torrent.as_ref().and_then(|t| t.folder.clone().filter(|_| reveal || t.files.len() > 1));
