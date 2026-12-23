@@ -207,7 +207,8 @@ connections, downloads at once and this buffer together.
 
 **Network.** Every request goes through one `reqwest` client built from the settings: the proxy
 (`system`, `none` or a manual HTTP/HTTPS/SOCKS5 one with a bypass list) and the two time limits.
-A change builds a new client; a running download takes it at its next connection. yt-dlp is
+A change builds a new client; a running download takes it at its next connection. It trusts the web's
+certificates, built in, and the system's own, read when a client is built (FTPS likewise). yt-dlp is
 given the proxy in a private options file (never on its command line), and torrents' peer
 connections go through a SOCKS5 proxy when asked, from the next torrent session.
 

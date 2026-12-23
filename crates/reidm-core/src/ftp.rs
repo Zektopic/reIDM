@@ -4,7 +4,7 @@
 //! it stopped. Its size (`SIZE`) and modification time (`MDTM`) are recorded the first time and
 //! checked on every resume: FTP has no `ETag`, and a file that changed on the server must never
 //! be continued onto the old one's bytes. `ftps://` is explicit FTPS (`AUTH TLS` on the control
-//! connection, `PROT P` on the data), checked against the usual web certificate roots.
+//! connection, `PROT P` on the data), checked against the certificates the web's connections are.
 //!
 //! The address's user name and password are used to sign in; without them, `anonymous`. FTP
 //! goes directly to the server: the HTTP proxy in Options doesn't carry it.
@@ -61,6 +61,8 @@ pub(crate) fn target(url: &str) -> Result<Target> {
 fn tls() -> Result<AsyncRustlsConnector> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // The computer's own as well, as for the web. Such stores hold ancient and broken ones too.
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     // rustls deprecates *ring* for lacking post-quantum key exchange; the rest of reIDM's TLS
     // (reqwest) uses *ring* too, and aws-lc would need a C toolchain on every platform.
     #[allow(deprecated)]

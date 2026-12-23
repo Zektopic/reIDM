@@ -134,6 +134,8 @@ the rest.
 | *… could not be found* | the name in the address is wrong, or the computer is offline |
 | *this computer does not let reIDM connect* | a firewall or security program blocks it: allow `reidm` (`reidm.exe`) there. That is the service, not the window |
 | *the proxy … does not answer* | the proxy set in Options › Network isn't running |
+| *the certificate of … was issued by somebody this computer doesn't know* | something between you and the site opens the connection: a security program or a company's network. reIDM trusts what the system trusts, so its certificate has to be installed there, not only in a browser; quit reIDM completely and start it again afterwards. If you know of no such thing, don't download from there |
+| *the certificate of … has expired*, *… is another site's* | the site's own mistake, or a sign-in page of the network you are on: open the site in the browser |
 | *… does not take the connection*, *… does not answer* | the site is down, or a VPN, a proxy or a security program is in the way |
 
 **A YouTube download fails.** Its error is yt-dlp's own, in the list's tooltip and in

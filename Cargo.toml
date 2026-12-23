@@ -14,7 +14,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "io-std", "net", "sync", "time", "signal", "process"] }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli", "cookies", "blocking", "json", "socks"] }
+# Trusts the web's certificates, which it carries, and the computer's own: a company, or a security
+# program that checks connections, adds one there.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "gzip", "brotli", "cookies", "blocking", "json", "socks"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 tracing = "0.1"
