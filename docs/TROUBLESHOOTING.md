@@ -154,8 +154,8 @@ Properties:
 | *Video unavailable*, *Private video* | the video can't be watched from your account or country, so it can't be downloaded either |
 
 When YouTube changes something, yt-dlp usually follows within days. reIDM checks for a newer
-yt-dlp once a day (an hour after a check that failed); to force it, delete the `tools` folder in
-the [data folder](USER_GUIDE.md#where-reidm-keeps-things).
+yt-dlp once a day (an hour after a check that failed). To have it look now: Options › Downloads › *Videos* › **Update now**,
+or `reidm tools --update`. Both show the versions, and why a fetch failed.
 
 A long video download can outlive the addresses YouTube gave for it (they expire after about six
 hours), or lose its connection partway. reIDM then runs yt-dlp again by itself: it reads the

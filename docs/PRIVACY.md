@@ -21,7 +21,8 @@ Besides that, and only when used:
   environment, as `GH_TOKEN`, it is used). A new version is never downloaded or installed by itself.
 - **Videos and galleries:** the first time they are needed, it fetches yt-dlp, Deno, ffmpeg (Windows
   only) and gallery-dl from GitHub, and checks each against its published SHA-256. It looks for a
-  newer yt-dlp and gallery-dl at most once a day, when you use them. They then contact the site
+  newer yt-dlp and gallery-dl at most once a day and a newer Deno and ffmpeg once a month, when you use them,
+  and whenever you press *Update now*. They then contact the site
   itself, with your cookies for it when the browser gave them. *Cut sponsor segments* (off unless
   you turn it on) asks SponsorBlock's server about the video.
 - **Torrents:** trackers, the DHT and other people sharing the torrent. They see your IP address. A

@@ -110,7 +110,8 @@ sends the selection to `/ext/add-batch`.
 missing, so the extension sends `/ext/add` the *page* and a yt-dlp format selector (`media`)
 instead of a file address. The engine runs such a download through yt-dlp instead of its own
 connections (`media.rs`): it fetches yt-dlp (and Deno, and on Windows ffmpeg) into `tools/`,
-checked against each release's published SHA-256, and runs it with a progress template it can
+checked against each release's published SHA-256 and tried before it takes an older copy's place (`tools.rs` lists them
+and updates them on request), and runs it with a progress template it can
 parse, a cookies file made from the browser's cookies, and the page after `--`. yt-dlp reports
 the file name before downloading and the final path after merging; progress goes into the same
 fields as any download's. Stopping kills yt-dlp's whole process tree (its process group on Unix,

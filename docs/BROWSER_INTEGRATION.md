@@ -275,7 +275,7 @@ against the SHA-256 the release publishes:
 | | Size | When |
 |---|---|---|
 | yt-dlp | about 20–40 MB | the first time; checked for a newer release once a day |
-| Deno, the JavaScript runtime yt-dlp needs to read YouTube's player | about 40 MB download | only if no Deno, Node or Bun is installed |
+| Deno, the JavaScript runtime yt-dlp needs to read YouTube's player | about 40 MB download | only if no Deno, Node or Bun is installed; checked for a newer release once a month |
 | ffmpeg (Windows only) | about 90 MB download | the first time a quality above 360p is chosen. On macOS and Linux, install it yourself: `brew install ffmpeg`, `sudo apt install ffmpeg` (the `.deb` recommends it) |
 
 `reidm add --video URL` does the same from a terminal, for YouTube and the

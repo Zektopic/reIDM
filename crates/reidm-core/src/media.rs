@@ -8,7 +8,7 @@
 //!
 //! reIDM fetches yt-dlp itself the first time it needs it, from the project's GitHub releases,
 //! checks it against the release's published SHA-256 sums, and looks for a newer release once a
-//! day. yt-dlp also needs a JavaScript runtime to read YouTube's player: an installed Deno,
+//! day (for Deno and ffmpeg, once a month). A new copy takes the old one's place only once it runs. yt-dlp also needs a JavaScript runtime to read YouTube's player: an installed Deno,
 //! Node or Bun, or else Deno, fetched and checked the same way. ffmpeg, which joins the
 //! separate video and audio streams of higher qualities, is taken from the system (`apt install
 //! ffmpeg`, `brew install ffmpeg`); on Windows, where there is rarely one, reIDM fetches
@@ -449,10 +449,13 @@ pub fn valid_format(s: &str) -> bool {
 }
 
 const YTDLP_REPO: &str = "https://github.com/yt-dlp/yt-dlp/releases";
-const DENO_REPO: &str = "https://github.com/denoland/deno/releases";
-const FFMPEG_REPO: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases";
+pub(crate) const DENO_REPO: &str = "https://github.com/denoland/deno/releases";
+pub(crate) const FFMPEG_REPO: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases";
 /// How often to look for a newer yt-dlp. YouTube breaks old versions; a day is soon enough.
 pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// How often to look for a newer Deno and ffmpeg: sites don't break them, but both read what strangers
+/// send, so a copy must not stay for years. ffmpeg is a large download.
+pub(crate) const RENEW_EVERY: Duration = Duration::from_secs(30 * 24 * 3600);
 /// After a failed look for a newer yt-dlp, how long to keep using the copy there is before
 /// asking again. Offline or behind a captive portal, asking at every video made each one wait
 /// for GitHub's timeouts first — minutes for a queue of them.
@@ -526,6 +529,67 @@ pub(crate) fn clear_failure(tool: &Path) {
 /// Whether `path` was modified within `within`.
 pub(crate) fn modified_within(path: &Path, within: Duration) -> bool {
     std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < within))
+}
+
+/// Have the next look for a newer release of what `stamp` belongs to happen now. The stamp stays, as it
+/// says which release is there.
+pub(crate) fn due_now(stamp: &Path) {
+    if let Ok(f) = std::fs::File::options().write(true).open(stamp) {
+        let _ = f.set_modified(std::time::UNIX_EPOCH);
+    }
+}
+
+/// How long a new tool may take to say its version. The standalone builds unpack themselves first, which
+/// takes a slow machine a while, and a Mac checks a new program before it runs.
+const RUNS_WITHIN: Duration = Duration::from_secs(120);
+
+/// Run `exe` with `arg`, which makes it say its version: the first line of what it says. An error when it
+/// doesn't run here.
+pub(crate) async fn first_words(exe: &Path, arg: &str) -> Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(exe)?.permissions().mode();
+        if mode & 0o100 == 0 {
+            std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    let mut tries = 0;
+    let out = loop {
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.arg(arg).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        match tokio::time::timeout(RUNS_WITHIN, cmd.output()).await.context("it did not answer")? {
+            // Just written: another program that reIDM started at that moment can hold it open for a
+            // little longer, and a file open for writing can't be run.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            r => break r?,
+        }
+    };
+    if !out.status.success() {
+        bail!("it stopped with {}", out.status);
+    }
+    let said = String::from_utf8_lossy(&out.stdout);
+    Ok(said.lines().next().unwrap_or("").trim().chars().take(200).collect())
+}
+
+/// Where a new copy of the tool at `path` waits until it has shown that it runs. With `path`'s own
+/// ending, which Windows goes by.
+pub(crate) fn on_trial(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.new{EXE}", path.file_stem().and_then(|s| s.to_str()).unwrap_or("tool")))
+}
+
+/// Move the verified new copy `new` to `path`, if it runs; otherwise it goes, and what is at `path` stays.
+pub(crate) async fn place_if_it_runs(new: &Path, path: &Path) -> Result<()> {
+    if let Err(e) = first_words(new, "--version").await {
+        let _ = std::fs::remove_file(new);
+        return Err(e.context("the new version doesn't run here"));
+    }
+    place_executable(new, path)
 }
 
 /// The unit [`with_retries`] pauses in: seconds, and in unit tests hundredths of one, so the
@@ -786,9 +850,9 @@ async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Resu
         }
         tracing::info!("fetching yt-dlp {tag}");
         std::fs::create_dir_all(&dir)?;
-        let tmp = path.with_extension("download");
+        let tmp = on_trial(&path);
         fetch_verified(http, &format!("{repo}/download/{tag}/{asset}"), &format!("{repo}/download/{tag}/SHA2-256SUMS"), asset, &tmp).await?;
-        place_executable(&tmp, &path)?;
+        place_if_it_runs(&tmp, &path).await?;
         anyhow::Ok(tag)
     }
     .await;
@@ -811,53 +875,86 @@ async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Resu
     }
 }
 
+/// Look for a newer copy of the tool at `own` while the one there does its work, if a month has gone by
+/// since the last look. Not over a metered connection.
+fn renew_meanwhile(own: &Path, stamp: &Path, look: impl std::future::Future<Output = Result<()>> + Send + 'static) {
+    if modified_within(stamp, RENEW_EVERY) || failed_recently(own, RECHECK_AFTER_FAILURE).is_some() {
+        return;
+    }
+    tokio::spawn(async move {
+        if tokio::task::spawn_blocking(crate::network::metered).await.ok().flatten() == Some(true) {
+            return;
+        }
+        if let Err(e) = look.await {
+            tracing::warn!("keeping the video tool there is: {e:#}");
+        }
+    });
+}
+
 /// ffmpeg for joining video and audio: the system's, or on Windows one reIDM fetches.
 pub(crate) async fn ffmpeg(http: &reqwest::Client, data_dir: &Path) -> Result<Option<PathBuf>> {
     let own = tools_dir(data_dir).join("ffmpeg");
-    let found = || {
-        if own.join(format!("ffmpeg{EXE}")).is_file() {
-            Some(own.clone())
-        } else {
-            find_on_path("ffmpeg")
+    if own.join(format!("ffmpeg{EXE}")).is_file() {
+        if cfg!(windows) {
+            let (h, d) = (http.clone(), data_dir.to_path_buf());
+            renew_meanwhile(&own, &tools_dir(data_dir).join("ffmpeg.version"), async move { update_ffmpeg(&h, &d, FFMPEG_REPO).await });
         }
-    };
-    if let Some(p) = found() {
+        return Ok(Some(own));
+    }
+    if let Some(p) = find_on_path("ffmpeg") {
         return Ok(Some(p));
     }
     if !cfg!(windows) {
         return Ok(None);
     }
-    if let Some(why) = failed_recently(&own, REFETCH_AFTER_FAILURE) {
-        bail!("{why}");
-    }
-    let _one = FFMPEG_LOCK.lock().await;
-    if let Some(p) = found() {
-        return Ok(Some(p));
-    }
-    if let Some(why) = failed_recently(&own, REFETCH_AFTER_FAILURE) {
-        bail!("{why}");
-    }
-    let r = fetch_ffmpeg(http, data_dir, &own).await;
-    match &r {
-        Ok(_) => clear_failure(&own),
-        Err(e) => note_failure(&own, e),
-    }
-    r.map(Some)
+    update_ffmpeg(http, data_dir, FFMPEG_REPO).await?;
+    Ok(Some(own))
 }
 
-async fn fetch_ffmpeg(http: &reqwest::Client, data_dir: &Path, own: &Path) -> Result<PathBuf> {
+/// Fetch ffmpeg, or the newest build of it when the one there was last looked at a month ago.
+pub(crate) async fn update_ffmpeg(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Result<()> {
+    let tools = tools_dir(data_dir);
+    let (own, stamp) = (tools.join("ffmpeg"), tools.join("ffmpeg.version"));
+    let _one = FFMPEG_LOCK.lock().await;
+    let there = || own.join("ffmpeg.exe").is_file();
+    // Another download may have done it, or failed to, while this one waited.
+    if there() && modified_within(&stamp, RENEW_EVERY) {
+        return Ok(());
+    }
+    if let Some(why) = failed_recently(&own, REFETCH_AFTER_FAILURE) {
+        bail!("{why}");
+    }
+    let r = fetch_ffmpeg(http, &tools, repo, there().then(|| std::fs::read_to_string(&stamp).unwrap_or_default())).await;
+    match &r {
+        Ok(sum) => {
+            clear_failure(&own);
+            let _ = std::fs::write(&stamp, sum);
+        }
+        Err(e) => note_failure(&own, e),
+    }
+    r.map(drop)
+}
+
+/// Put the newest ffmpeg into `tools`, unless it is the one with the checksum `have`. Its builds have no
+/// numbers, only the latest: the checksum, returned, tells them apart.
+async fn fetch_ffmpeg(http: &reqwest::Client, tools: &Path, repo: &str, have: Option<String>) -> Result<String> {
     // The "shared" build: half the size of the static one, its DLLs beside ffmpeg.exe.
     let asset = if std::env::consts::ARCH == "aarch64" { "ffmpeg-master-latest-winarm64-gpl-shared.zip" } else { "ffmpeg-master-latest-win64-gpl-shared.zip" };
+    let sums_url = format!("{repo}/download/latest/checksums.sha256");
+    let sums = String::from_utf8_lossy(&fetch_small(http, &sums_url).await?).into_owned();
+    let sum = expected_hash(&sums, asset).with_context(|| format!("{asset} is not in the release's checksums"))?;
+    if have.is_some_and(|h| h.trim() == sum) {
+        return Ok(sum);
+    }
     tracing::info!("fetching ffmpeg ({asset})");
-    let tools = tools_dir(data_dir);
-    std::fs::create_dir_all(&tools)?;
+    std::fs::create_dir_all(tools)?;
     let zip = tools.join("ffmpeg.zip.download");
-    fetch_verified(http, &format!("{FFMPEG_REPO}/download/latest/{asset}"), &format!("{FFMPEG_REPO}/download/latest/checksums.sha256"), asset, &zip).await?;
+    fetch_verified(http, &format!("{repo}/download/latest/{asset}"), &sums_url, asset, &zip).await?;
     // Unpacked into a folder of its own and renamed into place only when complete: a disk that
     // filled halfway used to leave an ffmpeg.exe without its DLLs, taken for installed, and
     // every merge failed from then on.
     let staging = tools.join("ffmpeg.partial");
-    let (z, s, dest) = (zip.clone(), staging.clone(), own.to_path_buf());
+    let (z, s) = (zip.clone(), staging.clone());
     let unpacked = tokio::task::spawn_blocking(move || -> Result<()> {
         let _ = std::fs::remove_dir_all(&s);
         std::fs::create_dir_all(&s)?;
@@ -871,17 +968,56 @@ async fn fetch_ffmpeg(http: &reqwest::Client, data_dir: &Path, own: &Path) -> Re
             ((dir.ends_with("/bin") || dir == "bin") && wanted).then(|| s.join(file))
         })?;
         anyhow::ensure!(s.join("ffmpeg.exe").is_file(), "the archive did not contain ffmpeg.exe");
-        let _ = std::fs::remove_dir_all(&dest);
-        std::fs::rename(&s, &dest)?;
         Ok(())
     })
     .await?;
     let _ = std::fs::remove_file(&zip);
-    if unpacked.is_err() {
+    let placed = async {
+        unpacked.with_context(|| format!("unpacking {asset}"))?;
+        first_words(&staging.join("ffmpeg.exe"), "-version").await.context("the new ffmpeg doesn't run here")?;
+        // The old one steps aside first, whole: Windows doesn't let a folder go whose program runs, and
+        // then it stays as it is until the next look.
+        let (own, old) = (tools.join("ffmpeg"), tools.join("ffmpeg.old"));
+        let _ = std::fs::remove_dir_all(&old);
+        if own.exists() {
+            std::fs::rename(&own, &old).context("ffmpeg is in use")?;
+        }
+        // A virus scanner looks at new programs for a moment, and Windows holds the folder until it is done.
+        let mut tries = 0;
+        let moved = loop {
+            match std::fs::rename(&staging, &own) {
+                Err(_) if cfg!(windows) && tries < 10 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                r => break r,
+            }
+        };
+        if let Err(e) = moved {
+            let _ = std::fs::rename(&old, &own);
+            return Err(e.into());
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        anyhow::Ok(())
+    }
+    .await;
+    if placed.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
-    unpacked.with_context(|| format!("unpacking {asset}"))?;
-    Ok(own.to_path_buf())
+    placed?;
+    Ok(sum)
+}
+
+/// The Deno build that runs here, if there is one.
+pub(crate) fn deno_target() -> Option<&'static str> {
+    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", _) => "x86_64-pc-windows-msvc",
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", _) => "x86_64-apple-darwin",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        _ => return None,
+    })
 }
 
 /// The JavaScript runtime yt-dlp needs to read YouTube's player, as yt-dlp's `--js-runtimes`
@@ -889,59 +1025,75 @@ async fn fetch_ffmpeg(http: &reqwest::Client, data_dir: &Path, own: &Path) -> Re
 /// Deno fetched now. `None` when there is none to be had: yt-dlp then finds few formats or none.
 pub(crate) async fn js_runtime(http: &reqwest::Client, data_dir: &Path) -> Option<String> {
     let own = tools_dir(data_dir).join(format!("deno{EXE}"));
-    let found = || {
-        let f = if own.is_file() { Some(("deno", own.clone())) } else { ["deno", "node", "bun"].into_iter().find_map(|n| find_on_path(n).map(|p| (n, p))) };
-        f.map(|(name, path)| format!("{name}:{}", path.display()))
-    };
-    if let Some(f) = found() {
-        return Some(f);
+    if own.is_file() {
+        let (h, d) = (http.clone(), data_dir.to_path_buf());
+        renew_meanwhile(&own, &tools_dir(data_dir).join("deno.version"), async move { update_deno(&h, &d, DENO_REPO).await });
+        return Some(format!("deno:{}", own.display()));
+    }
+    if let Some((name, path)) = js_on_path() {
+        return Some(format!("{name}:{}", path.display()));
     }
     // Without a runtime yt-dlp still runs (with fewer formats), so a failed fetch is not
     // retried at every video.
-    if failed_recently(&own, REFETCH_AFTER_FAILURE).is_some() {
+    if deno_target().is_none() || failed_recently(&own, REFETCH_AFTER_FAILURE).is_some() {
         return None;
     }
-    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", _) => "x86_64-pc-windows-msvc",
-        ("macos", "aarch64") => "aarch64-apple-darwin",
-        ("macos", _) => "x86_64-apple-darwin",
-        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
-        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
-        _ => return None,
-    };
+    match update_deno(http, data_dir, DENO_REPO).await {
+        Ok(()) => Some(format!("deno:{}", own.display())),
+        Err(e) => {
+            tracing::warn!("no JavaScript runtime for yt-dlp: {e:#}");
+            None
+        }
+    }
+}
+
+/// The JavaScript runtime installed on this computer, if there is one: its name and where it is.
+pub(crate) fn js_on_path() -> Option<(&'static str, PathBuf)> {
+    ["deno", "node", "bun"].into_iter().find_map(|n| find_on_path(n).map(|p| (n, p)))
+}
+
+/// Fetch Deno, or a newer one when the one there was last looked at a month ago.
+pub(crate) async fn update_deno(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Result<()> {
+    let target = deno_target().context("Deno publishes no build for this system")?;
+    let tools = tools_dir(data_dir);
+    let (own, stamp) = (tools.join(format!("deno{EXE}")), tools.join("deno.version"));
     let _one = DENO_LOCK.lock().await;
-    if let Some(f) = found() {
-        return Some(f);
+    // Another download may have done it, or failed to, while this one waited.
+    if own.is_file() && modified_within(&stamp, RENEW_EVERY) {
+        return Ok(());
     }
-    if failed_recently(&own, REFETCH_AFTER_FAILURE).is_some() {
-        return None;
+    if let Some(why) = failed_recently(&own, REFETCH_AFTER_FAILURE) {
+        bail!("{why}");
     }
     let fetched = async {
-        let tag = latest_tag(DENO_REPO).await?;
+        let tag = latest_tag(repo).await?;
+        if own.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|t| t.trim() == tag) {
+            return Ok(tag); // still the newest
+        }
         let asset = format!("deno-{target}.zip");
         tracing::info!("fetching Deno {tag}, which yt-dlp needs for YouTube");
-        let tools = tools_dir(data_dir);
         std::fs::create_dir_all(&tools)?;
         let zip = tools.join("deno.zip.download");
-        fetch_verified(http, &format!("{DENO_REPO}/download/{tag}/{asset}"), &format!("{DENO_REPO}/download/{tag}/{asset}.sha256sum"), &asset, &zip).await?;
-        let (z, o) = (zip.clone(), own.clone());
+        fetch_verified(http, &format!("{repo}/download/{tag}/{asset}"), &format!("{repo}/download/{tag}/{asset}.sha256sum"), &asset, &zip).await?;
+        let new = on_trial(&own);
+        let (z, o) = (zip.clone(), new.clone());
         let exe = format!("deno{EXE}");
         let unpacked = tokio::task::spawn_blocking(move || unzip(&z, |name| (name == exe).then(|| o.clone()))).await?;
         let _ = std::fs::remove_file(&zip);
-        unpacked?;
-        anyhow::ensure!(own.is_file(), "{asset} did not contain deno{EXE}");
-        anyhow::Ok(())
+        anyhow::ensure!(unpacked? == 1, "{asset} did not contain deno{EXE}");
+        place_if_it_runs(&new, &own).await?;
+        anyhow::Ok(tag)
     }
     .await;
     match fetched {
-        Ok(()) => {
+        Ok(tag) => {
             clear_failure(&own);
-            Some(format!("deno:{}", own.display()))
+            let _ = std::fs::write(&stamp, tag);
+            Ok(())
         }
         Err(e) => {
-            tracing::warn!("no JavaScript runtime for yt-dlp: {e:#}");
             note_failure(&own, &e);
-            None
+            Err(e)
         }
     }
 }
@@ -1037,6 +1189,9 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
     }
     if msg.contains("Sign in to confirm") {
         return format!("{msg} (YouTube wants a signed-in browser: open the video while signed in to YouTube and try again)");
+    }
+    if msg.to_ascii_lowercase().contains("unable to extract") || msg.contains("Requested format is not available") {
+        return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”)");
     }
     if msg.contains("Unsupported URL") {
         return "yt-dlp finds no video on this page; if one plays there, open the list of the reIDM button over it (or the extension's popup) and pick a stream".into();
@@ -2015,6 +2170,7 @@ mod tests {
         let _f = FFMPEG_LOCK.lock().await;
         let d = tools_with_ytdlp("fast", true);
         std::fs::write(tools_dir(&d).join(format!("deno{EXE}")), b"").unwrap();
+        std::fs::write(tools_dir(&d).join("deno.version"), "test").unwrap();
         let http = reqwest::Client::new();
         let quick = Duration::from_secs(1);
         assert!(tokio::time::timeout(quick, ytdlp_from(&http, &d, "http://127.0.0.1:9/never")).await.is_ok(), "yt-dlp waited on the lock");

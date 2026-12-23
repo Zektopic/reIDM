@@ -728,6 +728,23 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
 
+#### `GET /api/tools`, `POST /api/tools/update`
+
+The programs videos and galleries are fetched with (from 0.32):
+
+```json
+{ "updating": false, "tools": [
+  { "name": "yt-dlp", "purpose": "finds the videos", "own": true, "path": "/home/me/.local/share/reIDM/tools/yt-dlp",
+    "version": "2026.12.12", "checked": 1798000000, "error": null } ] }
+```
+
+`own` is `true` for reIDM's own copy, `false` for one installed on the computer; `path` and `version` are `null` where there is
+none. `checked` is when reIDM last looked for a newer one, `error` why that failed. The first answer can take some
+seconds, as each program is asked for its version.
+
+`POST /api/tools/update` (`{}`) gets the newest of reIDM's own copies, and yt-dlp if there is none. It answers `202` at once;
+`updating` in the list says when it is done.
+
 ## Torrents
 
 A magnet link, or the address of a `.torrent` file, given to `POST /api/downloads` (or

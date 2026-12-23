@@ -184,8 +184,7 @@ macOS: `brew install ffmpeg`. On Debian and Ubuntu: `sudo apt install ffmpeg`.
 ### Videos worked yesterday and now fail
 
 YouTube changes often, and yt-dlp follows, usually within days. reIDM looks for a new yt-dlp once a day; to
-have it look now, delete the `tools` folder in the
-[data folder](USER_GUIDE.md#where-reidm-keeps-things).
+have it look now: Options › Downloads › *Videos* › **Update now**, where the versions are too.
 [What the errors mean](TROUBLESHOOTING.md#downloads).
 
 ## Torrents

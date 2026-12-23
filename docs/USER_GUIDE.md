@@ -234,6 +234,13 @@ segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-p
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
 
+**The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
+yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
+reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, Deno and (on Windows) ffmpeg once a
+month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
+when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
+place only once it runs here. One installed on this computer is updated with the computer.
+
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
 address — Options › Advanced › *Cookies file for video sites* takes the full path of a

@@ -638,3 +638,26 @@ fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
     assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn options_shows_the_video_tools_and_updates_them() {
+    let mut w = Window::new(four());
+    w.app.open_options();
+    let tool = |name: &str, own: bool| serde_json::json!({ "name": name, "purpose": "", "own": own, "path": "/x", "version": "2026.12.12", "checked": 1_790_000_000, "error": own.then_some("GitHub did not answer") });
+    w.settle();
+    w.app.options.videos = serde_json::from_value(serde_json::json!({ "video_default": { "height": 0, "codec": "Any", "container": "" }, "video_metadata": true })).ok();
+    w.app.options.tools.answer = serde_json::from_value(serde_json::json!({ "updating": false, "tools": [tool("yt-dlp", true), tool("ffmpeg", false)] })).ok();
+    w.app.options.tab = options_dialog::OptTab::Downloads;
+    w.settle();
+    // Further down than the dialog is tall.
+    w.frame(vec![Event::PointerMoved(w.at("Speed"))]);
+    w.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -400.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
+    for _ in 0..10 {
+        w.settle();
+    }
+    assert!(w.shows("yt-dlp 2026.12.12 · looked for a newer one") && w.shows("ffmpeg 2026.12.12 · this computer's own"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(w.shows("yt-dlp: GitHub did not answer"));
+    assert!(!w.shows("Getting the newest versions"));
+    w.click(w.at("Update now"));
+    assert!(w.shows("Getting the newest versions"));
+}

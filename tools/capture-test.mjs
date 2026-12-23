@@ -520,6 +520,7 @@ echo "REIDM-FILE $file"
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(TOOLS, 'yt-dlp.version'), 'test');
   fs.writeFileSync(path.join(TOOLS, 'deno'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(TOOLS, 'deno.version'), 'test');
 }
 let daemon = null;
 async function startDaemon() {

@@ -135,6 +135,7 @@ fn setup(tag: &str, mode: &str) -> (Manager, PathBuf, PathBuf, AutoCleanDir) {
     exe(&tools.join("yt-dlp"), FAKE_YTDLP);
     std::fs::write(tools.join("yt-dlp.version"), "test").unwrap();
     exe(&tools.join("deno"), "#!/bin/sh\n");
+    std::fs::write(tools.join("deno.version"), "test").unwrap();
     std::fs::write(tools.join("mode"), mode).unwrap();
     let dl = dir.join("dl");
     let m = Manager::open(&state, dl.clone(), 4).unwrap();

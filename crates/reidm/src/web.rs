@@ -2503,6 +2503,30 @@ async fn pick_lookup(State(app): State<App>, h: HeaderMap, Path(token): Path<Str
 // ── what reIDM learnt about servers ─────────────────────────────────────
 
 /// How many connections each server allows, as learnt from its refusals.
+/// The programs videos and galleries are fetched with: whose copy, which version, and how the last
+/// look for a newer one went.
+async fn tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // Before the list: an update that ends in between is then asked about once more.
+    let updating = app.mgr.video_tools_updating();
+    Json(serde_json::json!({ "updating": updating, "tools": app.mgr.video_tools().await })).into_response()
+}
+
+/// Get the newest of them. Answers at once: `GET /api/tools` says when it is done, and how it went.
+async fn update_tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    // Marked as at work before the answer, so that whoever asks next sees it.
+    if let Some(work) = mgr.update_video_tools() {
+        tokio::spawn(work);
+    }
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "updating": true }))).into_response()
+}
+
 async fn host_limits(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
@@ -2714,6 +2738,8 @@ pub fn router(app: App) -> Router {
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))
         .route("/api/window/show", post(show_window))
+        .route("/api/tools", get(tools))
+        .route("/api/tools/update", post(update_tools))
         .route("/api/hosts", get(host_limits).delete(forget_hosts))
         .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))

@@ -442,6 +442,13 @@ enum Cmd {
     },
     /// Open the web UI in your browser (starts the daemon if needed).
     Ui,
+    /// The programs videos and galleries are fetched with (yt-dlp, Deno, ffmpeg, gallery-dl), and their
+    /// versions.
+    Tools {
+        /// Get the newest of those that are reIDM's own copies now.
+        #[arg(long)]
+        update: bool,
+    },
     /// Check GitHub for a newer release.
     UpdateCheck,
     /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers, and
@@ -1957,6 +1964,35 @@ async fn main() -> Result<()> {
             let url = format!("http://127.0.0.1:{}/#{}", web::ui_port(), v["ticket"].as_str().unwrap_or_default());
             println!("opening {url}\nThe address works once, for two minutes.");
             launch::open_url(&url);
+        }
+        Cmd::Tools { update } => {
+            if update {
+                api_post("/api/tools/update", serde_json::json!({})).await?;
+                println!("getting the newest versions…");
+            }
+            let tools = loop {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::GET, "/api/tools", None, Duration::from_secs(150)).await?)?;
+                if !(update && v["updating"] == true) {
+                    break v["tools"].as_array().cloned().unwrap_or_default();
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            let mut failed = false;
+            for t in &tools {
+                let whose = match (t["path"].as_str(), t["own"] == true) {
+                    (None, _) => "none yet".to_string(),
+                    (Some(p), true) => format!("reIDM's own, {p}"),
+                    (Some(p), false) => format!("this computer's, {p}"),
+                };
+                println!("{:12} {:28} {whose}", t["name"].as_str().unwrap_or(""), t["version"].as_str().unwrap_or("-"));
+                if let Some(e) = t["error"].as_str() {
+                    failed = true;
+                    println!("{:12} {e}", "");
+                }
+            }
+            if update && failed {
+                std::process::exit(1);
+            }
         }
         Cmd::UpdateCheck => {
             let current = env!("CARGO_PKG_VERSION");

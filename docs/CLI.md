@@ -690,6 +690,17 @@ The address ends in a code that lets one browser tab in, once, within two minute
 in until it is closed or the service restarts; the bare address shows a page that asks you to run
 `reidm ui`. Without the code, every user of the computer could use your list.
 
+### `tools`
+
+```sh
+reidm tools
+reidm tools --update
+```
+
+The programs videos and galleries are fetched with (yt-dlp, Deno, ffmpeg, gallery-dl): the version of each, whether it
+is reIDM's own copy or this computer's, and why the last look for a newer one failed. `--update` gets the newest of
+reIDM's own copies now, and yt-dlp if there is none yet; the exit status is 1 if one of them failed.
+
 ### `update-check`
 
 ```text

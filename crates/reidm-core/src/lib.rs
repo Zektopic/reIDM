@@ -36,6 +36,7 @@ mod settings;
 pub mod signin;
 mod space;
 mod store;
+pub mod tools;
 pub mod torrent;
 mod trouble;
 pub mod update;
