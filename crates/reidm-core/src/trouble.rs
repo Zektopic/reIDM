@@ -19,6 +19,8 @@ pub(crate) enum Trouble {
         /// It wants a browser that runs its page's scripts (Cloudflare says so in a header).
         challenge: bool,
     },
+    /// Asked for a part, the server sends the whole file, or says that it has no such part.
+    NoParts,
     /// No answer, or one that broke off.
     Broken { host: String, error: reqwest::Error },
     /// Not a word from the server in all the time it had.
@@ -136,9 +138,9 @@ impl Trouble {
     }
 
     /// `429 Too Many Requests` / `503 Service Unavailable`: how servers that cap connections per
-    /// client usually refuse an extra one.
+    /// client usually refuse an extra one. Some send it the whole file instead.
     pub(crate) fn busy(&self) -> bool {
-        matches!(self, Trouble::Refused { status, .. } if matches!(status.as_u16(), 429 | 503))
+        matches!(self, Trouble::NoParts) || matches!(self, Trouble::Refused { status, .. } if matches!(status.as_u16(), 429 | 503))
     }
 
     /// Whether the same request may well work later: the server is busy or in trouble, or the
@@ -147,6 +149,7 @@ impl Trouble {
         match self {
             Trouble::Refused { status, .. } => status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429),
             Trouble::Broken { error, .. } => !(error.is_builder() || error.is_redirect() || matches!(Cause::of(error), Cause::Certificate(_) | Cause::ProxySignIn)),
+            Trouble::NoParts => false,
             Trouble::Silent { .. } | Trouble::Quiet(_) => true,
         }
     }
@@ -183,6 +186,7 @@ impl Trouble {
                 };
                 (format!("{what} (HTTP {code})"), todo)
             }
+            Trouble::NoParts => ("the server now sends this file only whole".into(), "this download can't go on from where it is; try again later, or restart it to begin again"),
             Trouble::Broken { error, .. } if error.is_redirect() => ("the link leads in circles".into(), "look for a new link on the page it came from"),
             Trouble::Broken { host, error } => {
                 let own = (proxy.mode == ProxyMode::Manual && !proxy.passes_by(host)).then(|| format!("{}:{}", proxy.host, proxy.port));
@@ -215,6 +219,7 @@ impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Trouble::Refused { status, .. } => write!(f, "HTTP {status}"),
+            Trouble::NoParts => f.write_str("the server doesn't serve this part of the file"),
             Trouble::Broken { host, .. } => write!(f, "no answer from {host}"),
             Trouble::Silent { host, within } => write!(f, "{host} did not answer within {}s", within.as_secs()),
             Trouble::Quiet(what) => f.write_str(what),
@@ -253,6 +258,11 @@ pub(crate) fn what(e: &anyhow::Error, proxy: &Proxy) -> String {
 
 pub(crate) fn may_pass(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Trouble>().is_some_and(Trouble::may_pass)
+}
+
+/// `403 Forbidden` or `401`: a no, unless others are being served at that moment.
+pub(crate) fn is_forbidden(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, .. }) if matches!(status.as_u16(), 401 | 403))
 }
 
 pub(crate) fn is_busy(e: &anyhow::Error) -> bool {

@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use store::{Db, DbCell};
-use trouble::{accepted, is_busy, Trouble};
+use trouble::{accepted, is_busy, is_forbidden, Trouble};
 
 const MIN_SPLIT: u64 = 1 << 20; // don't split files under 1 MiB
 /// Dynamic segmentation never hands a connection less than this: below it, the cost of a new
@@ -86,6 +86,11 @@ const REFRESH_WINDOW: Duration = Duration::from_secs(180);
 const SPACE_RETRY_EVERY: Duration = Duration::from_secs(30);
 /// How often a video or torrent download (whose writes reIDM doesn't see) checks the space left.
 const SPACE_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often a connection that met another version of the file asks again, and how soon. The
+/// machines behind one address may each name the same file their own way; the one whose name the
+/// download began with answers one in so many times.
+const ASK_AGAIN: u32 = 8;
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 /// Queue positions start here, so that *Move to top* has room below them for a very long time
 /// before the list has to be numbered again.
 const ORDER_BASE: u64 = 1 << 32;
@@ -188,6 +193,19 @@ impl std::fmt::Display for ChangedOnServer {
 }
 
 impl std::error::Error for ChangedOnServer {}
+
+/// An answer of another version than the one this download began with, though just as long: the
+/// file has changed, or another of the server's machines answered. Its bytes are never used.
+#[derive(Debug)]
+struct OtherVersion(String);
+
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the server offers another version of the file ({})", self.0)
+    }
+}
+
+impl std::error::Error for OtherVersion {}
 
 /// What removing a download does with what it downloaded. Its unfinished data, reIDM's own
 /// scratch space, always goes.
@@ -429,6 +447,10 @@ struct Plan {
     refused: Option<usize>,
     /// Connections whose request the server has accepted, and is answering now.
     served: usize,
+    /// Another version of the file was offered in this run.
+    other: bool,
+    /// ...and the one this download has after it: both are there, on different machines.
+    both: bool,
 }
 
 /// One connection being served, counted in its [`Plan`] until dropped.
@@ -464,6 +486,11 @@ impl Drop for Extracting {
 }
 
 impl Plan {
+    /// Whether the server has sent nothing yet but the beginning of the file.
+    fn nothing_further_on(&self) -> bool {
+        self.segs.iter().all(|s| s.start == 0 || s.done == 0)
+    }
+
     /// Whether one more connection is to stop, those already stopping aside.
     fn one_too_many(&self) -> bool {
         self.workers.saturating_sub(self.leaving) > self.target.max(1)
@@ -476,6 +503,8 @@ impl Plan {
 #[derive(Default)]
 struct Cancel {
     flag: AtomicBool,
+    /// The stop came from outside, not from a connection of the run itself.
+    asked: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
@@ -490,8 +519,25 @@ impl std::ops::Deref for Cancel {
 
 impl Cancel {
     fn set(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        self.halt();
+    }
+
+    /// One connection failed for good: stop the others.
+    fn halt(&self) {
         self.flag.store(true, Ordering::SeqCst);
         self.wake.notify_waiters();
+    }
+
+    /// Go on after a [`Cancel::halt`]. False when the download was told to stop as well.
+    fn go_on(&self) -> bool {
+        self.flag.store(false, Ordering::SeqCst);
+        // Looked at afterwards: a `set` before is seen here, and one after sets the flag again.
+        if self.asked.load(Ordering::SeqCst) {
+            self.flag.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
     }
 
     /// Completes once the download has been told to stop.
@@ -607,6 +653,8 @@ struct RunCtx {
     file: Arc<std::fs::File>,
     resumable: bool,
     size: Option<u64>,
+    /// Nothing was on disk when the run began.
+    fresh: bool,
     /// `If-Range` value: the strong `ETag` from the first response, when there was one.
     validator: Option<String>,
     /// The first response's `Last-Modified`: without an `ETag`, a different date on a later
@@ -617,6 +665,24 @@ struct RunCtx {
     live: Live,
     /// The settings when the run began: retries, time limits, the write buffer.
     opts: Settings,
+}
+
+impl RunCtx {
+    /// How an answer with headers `h` shows that it is of another version than the one this
+    /// download has: by its ETag, or for a server that gives none, by its date. Parts of
+    /// different versions are never put together, however alike they may be.
+    fn other_version(&self, h: &HeaderMap) -> Option<String> {
+        let text = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok());
+        match (&self.validator, &self.last_modified) {
+            (Some(was), _) => {
+                // `W/` says that it isn't meant for this; the name is still the name.
+                let now = text(header::ETAG)?.trim_start_matches("W/");
+                (now != was).then(|| format!("its ETag is {now}, it was {was}"))
+            }
+            (None, Some(was)) => text(header::LAST_MODIFIED).filter(|now| now != was).map(|now| format!("it was modified {now}; the download began with the version of {was}")),
+            (None, None) => None,
+        }
+    }
 }
 
 pub(crate) fn yes() -> bool {
@@ -2795,6 +2861,40 @@ impl Manager {
 
     /// Returns Ok(true) when finished, Ok(false) when paused/cancelled.
     async fn run(&self, id: u64, live: Live) -> Result<bool> {
+        let fresh = self.get(id).is_some_and(|i| !i.segments.iter().any(|s| s.done > 0 || s.finished));
+        match self.run_once(id, live.clone()).await {
+            Err(e) if fresh && self.fetch_whole(id, &live, &e) => self.run_once(id, live).await,
+            r => r,
+        }
+    }
+
+    /// Whether download `id`, which began in this run and has just failed with `e`, starts over
+    /// with one request for the whole file. A server may promise parts and then give none, or
+    /// name every answer differently, so that no two can be put together; one answer needs no
+    /// other. Not once parts from further on have come, or much of the file: then there is
+    /// something to lose, and what is here is kept.
+    fn fetch_whole(&self, id: u64, live: &Live, e: &anyhow::Error) -> bool {
+        if !(e.is::<ChangedOnServer>() || matches!(e.downcast_ref(), Some(Trouble::NoParts))) {
+            return false;
+        }
+        let mut db = self.0.db.lock().unwrap();
+        let Some(it) = db.items.get_mut(&id) else { return false };
+        let Some(size) = it.size.filter(|_| it.resumable) else { return false };
+        let mut plan = live.plan.lock().unwrap();
+        let little = plan.nothing_further_on() && plan.segs.iter().map(|s| s.done).sum::<u64>() <= size / 2;
+        if !little || !live.cancel.go_on() {
+            return false;
+        }
+        tracing::info!("download {id}: {e:#}; fetching the file whole, over one connection");
+        it.resumable = false;
+        it.segments = initial_segments(Some(size), false, 1);
+        it.downloaded = 0;
+        // The parts of this run are shown over the list's for as long as there are any.
+        *plan = Plan::default();
+        true
+    }
+
+    async fn run_once(&self, id: u64, live: Live) -> Result<bool> {
         #[cfg(test)]
         self.0.faults.run();
         let mut item = self.get(id).ok_or_else(|| anyhow!("vanished"))?;
@@ -2978,6 +3078,7 @@ impl Manager {
             p.workers = workers;
             p.target = connections;
             p.leaving = 0;
+            (p.other, p.both) = (false, false);
         }
         live.limiter.set_rate(item.speed_limit.unwrap_or(0));
 
@@ -2989,6 +3090,7 @@ impl Manager {
             file: file.clone(),
             resumable: item.resumable,
             size: item.size,
+            fresh: !item.segments.iter().any(|s| s.done > 0 || s.finished),
             validator: if item.resumable { item.etag.clone() } else { None },
             last_modified: item.last_modified.clone(),
             splittable,
@@ -3028,7 +3130,7 @@ impl Manager {
                     Some(r) => {
                         if let Err(e) = r.map_err(|e| anyhow!(e)).and_then(|r| r) {
                             first_err.get_or_insert(e);
-                            live.cancel.set(); // stop siblings
+                            live.cancel.halt(); // stop siblings
                         }
                     }
                 },
@@ -3294,6 +3396,8 @@ impl Manager {
     /// Fetch range `idx` until it is complete, retrying transient failures.
     async fn fetch_segment(&self, idx: usize, ctx: &RunCtx) -> Result<()> {
         let mut attempt = 0;
+        // Answers in a row that were of another version.
+        let mut other = 0;
         loop {
             if ctx.live.cancel.load(Ordering::SeqCst) {
                 return Ok(());
@@ -3330,8 +3434,31 @@ impl Manager {
                     // breaks against it made long downloads lose their connections one by one.
                     let advanced = ctx.live.plan.lock().unwrap().segs[idx].done > before;
                     if advanced && ctx.resumable {
-                        attempt = 0;
+                        (attempt, other) = (0, 0);
                         tracing::debug!("download {} range {idx} broke off ({e:#}); continuing", ctx.id);
+                        continue;
+                    }
+                    if let Some(OtherVersion(why)) = e.downcast_ref() {
+                        other += 1;
+                        if other <= ASK_AGAIN {
+                            nap(ASK_AGAIN_AFTER, &ctx.live.cancel).await;
+                            continue;
+                        }
+                        // The version this download has is gone, unless it was seen since: then
+                        // others get the range, or this one goes on asking, less often.
+                        let (both, alone) = {
+                            let p = ctx.live.plan.lock().unwrap();
+                            (p.both, p.workers <= 1)
+                        };
+                        if both && !alone {
+                            return Err(e);
+                        }
+                        attempt += 1;
+                        if !both || ctx.opts.out_of_retries(attempt) {
+                            return Err(ChangedOnServer(why.clone()).into());
+                        }
+                        other = 0;
+                        nap(ctx.opts.retry_wait(attempt), &ctx.live.cancel).await;
                         continue;
                     }
                     // A server refusing an extra connection will keep refusing it; when others
@@ -3344,6 +3471,13 @@ impl Manager {
                         }
                         // Alone and refused all the same: it isn't their number.
                         p.refused = None;
+                        // Nor will it give a part to one that has none from it yet.
+                        if ctx.fresh && matches!(e.downcast_ref(), Some(Trouble::NoParts)) && p.nothing_further_on() {
+                            return Err(e);
+                        }
+                    }
+                    if is_forbidden(&e) && ctx.live.plan.lock().unwrap().served > 0 {
+                        return Err(e);
                     }
                     attempt += 1;
                     if ctx.opts.out_of_retries(attempt) {
@@ -3361,6 +3495,10 @@ impl Manager {
     /// server stops sending, or the download is cancelled.
     async fn transfer(&self, idx: usize, ctx: &RunCtx, from: u64, end: u64) -> Result<()> {
         let open_ended = end == u64::MAX;
+        // What comes back without a range begins at the file's first byte, and belongs nowhere else.
+        if !ctx.resumable && from != 0 {
+            bail!("this server sends the file only whole, and byte {from} was to be next; restart the download");
+        }
         // Taken for each request, so a new proxy applies from the next connection on.
         let mut rb = self.http().get(&ctx.url).headers(ctx.headers.clone());
         if ctx.resumable {
@@ -3374,20 +3512,33 @@ impl Manager {
             _ = ctx.live.cancel.cancelled() => return Ok(()),
         };
         let resp = if ctx.resumable {
-            // With `If-Range`, a full `200` instead of `206` is the server saying the file is no
-            // longer the one the validator describes.
-            if resp.status() == reqwest::StatusCode::OK && ctx.validator.is_some() {
-                return Err(ChangedOnServer("the server no longer recognises the version being resumed".into()).into());
-            }
-            // The bytes being resumed are past the end of the file: it got shorter.
+            let head = resp.headers().clone();
+            let text = |k: header::HeaderName| head.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+            // The bytes asked for are past the end of the file: it got shorter, or the server
+            // doesn't give this part of it.
             if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-                return Err(ChangedOnServer("it no longer has the bytes being resumed".into()).into());
+                let total: Option<u64> = text(header::CONTENT_RANGE).and_then(|v| v.rsplit_once('/').and_then(|(_, t)| t.trim().parse().ok()));
+                return Err(if total.map_or(ctx.fresh, |t| ctx.size == Some(t)) { Trouble::NoParts.into() } else { ChangedOnServer("it no longer has the bytes being resumed".into()).into() });
             }
             let resp = accepted(resp)?;
             if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                bail!("server stopped honouring Range (HTTP {})", resp.status());
+                // The whole file: of another length it is another file, and of another name it may
+                // be. (To `If-Range` it is the server's way of saying that the version isn't the
+                // one asked for.) Otherwise the server just doesn't give parts.
+                if let (Some(size), Some(len)) = (ctx.size, resp.content_length().filter(|_| resp.status() == reqwest::StatusCode::OK)) {
+                    if len != size {
+                        return Err(ChangedOnServer(format!("it is now {len} bytes, it was {size}")).into());
+                    }
+                }
+                let unnamed = ctx.validator.is_some() && !head.contains_key(header::ETAG);
+                return Err(match ctx.other_version(&head).or(unnamed.then(|| "the server no longer recognises the version being resumed".into())) {
+                    Some(why) => {
+                        ctx.live.plan.lock().unwrap().other = true;
+                        OtherVersion(why).into()
+                    }
+                    None => Trouble::NoParts.into(),
+                });
             }
-            let text = |k: header::HeaderName| resp.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
             // Writing bytes that start somewhere else at `from` would corrupt the file, so a
             // part that doesn't say which part it is can't be used.
             let Some((start, last, total)) = text(header::CONTENT_RANGE).as_deref().and_then(parse_content_range) else {
@@ -3401,13 +3552,15 @@ impl Manager {
             if start != from || last < start {
                 bail!("the server sent bytes {start}-{last} when asked for {from}-{end}");
             }
-            // Without an ETag to send as `If-Range`, the date is what shows a new version.
-            if ctx.validator.is_none() {
-                if let (Some(was), Some(now)) = (&ctx.last_modified, text(header::LAST_MODIFIED)) {
-                    if *was != now {
-                        return Err(ChangedOnServer(format!("it was modified {now}; the download began with the version of {was}")).into());
-                    }
-                }
+            // Looked at even though `If-Range` was sent: not every server heeds it.
+            let other = ctx.other_version(&head);
+            {
+                let mut p = ctx.live.plan.lock().unwrap();
+                p.other |= other.is_some();
+                p.both |= p.other && other.is_none();
+            }
+            if let Some(why) = other {
+                return Err(OtherVersion(why).into());
             }
             resp
         } else {

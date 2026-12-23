@@ -227,8 +227,17 @@ hashes the file again instead of downloading.
 
 **Correctness checks.** Range requests carry `If-Range` with the strong `ETag` from the probe,
 so a server whose file has changed answers with the whole new file (`200`) instead of the range.
-That, or a `Content-Range` reporting a different total size, stops the download with *the file
-changed on the server* rather than splicing two versions together. A response that starts at a
+Every answer's own ETag (its date, where there is none) is compared too, since not every server heeds
+`If-Range`. No byte of an answer that names another version is written. Several machines behind one
+address may each name the same file differently, so the connection asks again, up to 8 times: the
+machine whose name the download has will answer one of them. If it was seen again after another had
+answered, the others' answers only cost a try; if not, or if the total size differs, the download
+stops with *the file changed on the server*. Nothing is concluded from the bytes being alike.
+
+A server that answers a range with the whole file, or `416`, though it is the same version, doesn't
+serve that part: the range goes to the others, as for a refused connection. A run that began with
+nothing and has nothing from further on in the file (at most half of it, from the start) then starts
+over with one plain request (`Manager::fetch_whole`), whose one answer needs no other. A response that starts at a
 different byte than the one asked for is rejected before anything is written. Responses are
 never transparently decompressed: the bytes on disk are the bytes the server stores.
 

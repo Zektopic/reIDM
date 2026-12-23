@@ -216,7 +216,10 @@ window or with `reidm when-done none`, and is forgotten when reIDM stops. If it 
 the status banner says why the system refused (on Linux, logind's permission for the session).
 
 **Resume capability: No.** The server doesn't serve byte ranges. The download uses one connection,
-and stopping it means starting again. Nothing in reIDM can change that.
+and stopping it means starting again. Nothing in reIDM can change that. Some servers promise ranges
+and then don't give them: reIDM notices and fetches the file over one connection. If a server stops
+giving them part way (*the server now sends this file only whole*), what is here is kept: try again
+later, or restart the download.
 
 **It's slower than expected.**
 
