@@ -294,6 +294,7 @@ pub struct OptionsForm {
     pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     pub keep_statistics: Option<bool>,
+    pub forget_finished_after_days: Option<u32>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
     pub pause_when_metered: Option<bool>,
@@ -366,6 +367,7 @@ impl OptionsForm {
             keep_server_date: s.keep_server_date,
             mark_downloads: s.mark_downloads,
             keep_statistics: s.keep_statistics,
+            forget_finished_after_days: s.forget_finished_after_days,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
             pause_when_metered: s.pause_when_metered,
@@ -499,6 +501,7 @@ impl OptionsForm {
         put("keep_server_date", self.keep_server_date.is_some() && self.keep_server_date != base.keep_server_date, self.keep_server_date.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("keep_statistics", self.keep_statistics.is_some() && self.keep_statistics != base.keep_statistics, self.keep_statistics.into());
+        put("forget_finished_after_days", self.forget_finished_after_days.is_some() && self.forget_finished_after_days != base.forget_finished_after_days, self.forget_finished_after_days.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
@@ -689,6 +692,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Num { min: 0, max: 1_048_576, default: 200 },
         get: |f| f.min_free_mib.map(AdvValue::Num),
         set: |f, v| f.min_free_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "forget_finished_after_days",
+        label: "Take finished downloads off the list after",
+        unit: "days (0 = never)",
+        hint: "Only the entries in the list: the files stay. Torrents still sharing, and downloads that failed, stay in the list too. An address added again after that is downloaded again, since reIDM no longer knows it.",
+        kind: Kind::Num { min: 0, max: 3650, default: 0 },
+        get: |f| f.forget_finished_after_days.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.forget_finished_after_days = Some(num(v) as u32),
         applies: always,
     },
     Advanced {
@@ -1034,7 +1047,7 @@ pub(crate) mod tests {
             "video_subtitles": "", "video_auto_subtitles": false, "video_embed_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
-            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
+            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true, "forget_finished_after_days": 0,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },

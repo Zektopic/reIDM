@@ -865,6 +865,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Take finished downloads off the list after | 0 (never) | days since they finished. Only the entries go, not the files; torrents still sharing and downloads that failed stay. An address added again afterwards is downloaded again |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |

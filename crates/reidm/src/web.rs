@@ -1881,6 +1881,8 @@ struct SettingsBody {
     #[serde(default)]
     keep_statistics: Option<bool>,
     #[serde(default)]
+    forget_finished_after_days: Option<u32>,
+    #[serde(default)]
     performance: Option<Performance>,
     #[serde(default)]
     write_buffer_kib: Option<usize>,
@@ -2180,6 +2182,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["retry_failed"] = s.retry_failed.into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
+    out["forget_finished_after_days"] = s.forget_finished_after_days.into();
     out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
@@ -2246,6 +2249,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         keep_server_date: b.keep_server_date,
         mark_downloads: b.mark_downloads,
         keep_statistics: b.keep_statistics,
+        forget_finished_after_days: b.forget_finished_after_days,
         performance: b.performance,
         write_buffer_kib: b.write_buffer_kib,
         retries: b.retries,

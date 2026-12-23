@@ -337,6 +337,9 @@ pub struct Settings {
     /// is kept; the data quota counts from when reIDM started.
     #[serde(default = "yes")]
     pub keep_statistics: bool,
+    /// Take finished downloads off the list this many days after they finished; 0 never. The files stay.
+    #[serde(default)]
+    pub forget_finished_after_days: u32,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -582,6 +585,7 @@ impl Settings {
             keep_server_date: false,
             mark_downloads: true,
             keep_statistics: true,
+            forget_finished_after_days: 0,
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -821,6 +825,9 @@ impl Settings {
         if let Some(v) = patch.keep_statistics {
             self.keep_statistics = v;
         }
+        if let Some(v) = patch.forget_finished_after_days {
+            self.forget_finished_after_days = v.min(3650);
+        }
         if let Some(v) = patch.torrent_leave_out {
             self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
         }
@@ -1006,6 +1013,8 @@ pub struct SettingsPatch {
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
+    #[serde(default)]
+    pub forget_finished_after_days: Option<u32>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]

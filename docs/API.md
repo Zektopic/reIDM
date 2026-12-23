@@ -549,6 +549,7 @@ a new speed limit included, to transfers already running.
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `forget_finished_after_days` | take finished downloads off the list this many days after they finished, `0` (the default) never; at most 3650. The files stay. A torrent still sharing stays, and a download that failed, or whose extraction did (from 0.32) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
 | `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |

@@ -14,6 +14,7 @@ pub mod debrid;
 mod disk;
 pub mod extract;
 pub mod feeds;
+mod forget;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -2682,6 +2683,7 @@ impl Manager {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let now = chrono::Local::now().naive_local();
                 let s = me.settings();
+                me.forget_finished();
                 // *Download Later*'s schedule, then each named queue's.
                 let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
                 // Feeds whose time has come, each checked on its own.

@@ -593,6 +593,8 @@ pub struct Settings {
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
+    #[serde(default)]
+    pub forget_finished_after_days: Option<u32>,
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
