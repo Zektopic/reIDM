@@ -71,3 +71,141 @@ async fn an_expired_link_says_so_and_what_to_do_and_never_its_key() {
     let e = m.refresh_address(id, Request { url: srv.url("/f.bin?X-Signature=SECRET2"), ..Default::default() }).await.unwrap_err();
     assert!(format!("{e:#}").contains("the new address does not work: the site refuses this link") && !format!("{e:#}").contains("SECRET"), "{e:#}");
 }
+
+const FILE: usize = 300_000;
+
+/// A server that is down (it answers 503) while `down` is set, and has a file otherwise.
+fn sometimes_down(down: &Arc<AtomicBool>) -> Http {
+    let (down, data) = (down.clone(), vec![9; FILE]);
+    http(move |a, _, s| if down.load(Ordering::SeqCst) { reply(s, "503 Service Unavailable", "", b"") } else { ranged(a, s, &data) })
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_busy_at_first_is_asked_again() {
+    let data = vec![9; FILE];
+    let srv = http(move |a, n, s| if n < 2 { reply(s, "503 Service Unavailable", "Retry-After: 2\r\n", b"") } else { ranged(a, s, &data) });
+    let (m, _d) = manager("busy");
+    m.update_settings(SettingsPatch { retries: Some(5), ..Default::default() }).unwrap();
+    let began = Instant::now();
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    let it = until(&m, id, "it says so", |i| i.note.is_some()).await;
+    assert_eq!((it.status, it.note.as_deref()), (Status::Running, Some("the server is busy (HTTP 503); trying again in 2 s")));
+    let it = ended(&m, id).await;
+    assert_eq!((it.status, it.note), (Status::Done, None));
+    assert!(began.elapsed() >= Duration::from_secs(4), "it asked to be left alone for 2 s, twice");
+    assert_eq!(std::fs::read(&it.path).unwrap().len(), FILE);
+
+    // Paused while it waits, it stops at once, and stays so.
+    let down = Arc::new(AtomicBool::new(true));
+    let srv = sometimes_down(&down);
+    let id = m.add(Request { url: srv.url("/g.bin"), ..Default::default() }).unwrap();
+    until(&m, id, "it waits", |i| i.note.is_some()).await;
+    let began = Instant::now();
+    m.pause(id);
+    until(&m, id, "it stops", |i| i.status == Status::Paused).await;
+    assert!(began.elapsed() < Duration::from_millis(500));
+    assert_eq!(m.get(id).unwrap().retry_at(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_server_says_no_to_is_asked_for_once() {
+    let srv = http(|_, _, s| reply(s, "404 Not Found", "", b""));
+    let (m, _d) = manager("404");
+    m.spawn_scheduler();
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    let it = ended(&m, id).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("HTTP 404")), "{:?}", it.status);
+    assert_eq!(srv.count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_failed_for_a_passing_reason_starts_again_by_itself() {
+    let down = Arc::new(AtomicBool::new(true));
+    let srv = sometimes_down(&down);
+    let (m, _d) = manager("again");
+    m.spawn_scheduler();
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    // After 1, 5, 15, 30 and 60 minutes; then it has failed.
+    for (tries, mins) in [(1, 1), (2, 5), (3, 15), (4, 30), (5, 60)] {
+        let it = until(&m, id, "it waits", |i| i.retry_at().is_some() && i.retry.unwrap().tries == tries).await;
+        let at = it.retry_at().unwrap();
+        assert!((now() + mins * 60 - 5..=now() + mins * 60).contains(&at), "try {tries}: in {} s", at - now());
+        assert!(it.note.as_deref().unwrap().starts_with("the server is busy (HTTP 503); trying again at "), "{:?}", it.note);
+        assert_eq!(m.retry_due(at - 1), 0, "not before its time");
+        assert_eq!(m.retry_due(at), 1);
+    }
+    let it = ended(&m, id).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("the server is busy")), "{:?}", it.status);
+
+    // Resumed by the user, it has all its tries again, and gets there when the server is back.
+    m.resume(id).unwrap();
+    let it = until(&m, id, "it waits", |i| i.retry_at().is_some()).await;
+    assert_eq!(it.retry.unwrap().tries, 1);
+    down.store(false, Ordering::SeqCst);
+    m.retry_due(it.retry_at().unwrap());
+    let it = ended(&m, id).await;
+    assert_eq!((it.status, it.retry), (Status::Done, None));
+    assert_eq!(std::fs::read(&it.path).unwrap().len(), FILE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_waiting_to_be_tried_again_is_the_users_to_stop() {
+    let srv = sometimes_down(&Arc::new(AtomicBool::new(true)));
+    let (m, d) = manager("mine");
+    let add = |n: &str| m.add(Request { url: srv.url(n), ..Default::default() }).unwrap();
+    // Nobody would start it again: it has failed (as in `reidm get`).
+    let id = add("/get.bin");
+    assert!(matches!(ended(&m, id).await.status, Status::Failed(_)));
+
+    m.spawn_scheduler();
+    let (paused, kept) = (add("/a.bin"), add("/b.bin"));
+    for id in [paused, kept] {
+        until(&m, id, "it waits", |i| i.retry_at().is_some()).await;
+    }
+    m.pause(paused);
+    let it = m.get(paused).unwrap();
+    assert_eq!((it.status, it.note, it.retry), (Status::Paused, None, None));
+
+    m.update_settings(SettingsPatch { retry_failed: Some(false), ..Default::default() }).unwrap();
+    let id = add("/off.bin");
+    assert!(matches!(ended(&m, id).await.status, Status::Failed(_)), "not with the setting off");
+
+    // The time is kept over a restart.
+    let at = m.get(kept).unwrap().retry_at();
+    assert!(m.flush());
+    let again = Manager::open(&d.0.join("state"), d.0.join("dl"), 1).unwrap();
+    assert!(at.is_some() && again.get(kept).unwrap().retry_at() == at);
+    assert_eq!(again.get(paused).unwrap().retry_at(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn getting_further_starts_the_count_again() {
+    // Every other request breaks off after 50,000 bytes more; the rest are refused.
+    let data = vec![3; FILE];
+    let n = AtomicUsize::new(0);
+    let srv = http(move |a, i, s| {
+        let from = a.range().map_or(0, |(f, _)| f);
+        if i == 0 {
+            return ranged(a, s, &data);
+        }
+        if !n.fetch_add(1, Ordering::SeqCst).is_multiple_of(3) {
+            return reply(s, "500 Internal Server Error", "", b"");
+        }
+        let _ = s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{FILE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", FILE - 1, FILE - from).as_bytes());
+        let _ = s.write_all(&data[from..(from + 50_000).min(FILE)]);
+    });
+    let (m, _d) = manager("further");
+    m.spawn_scheduler();
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    for round in 0..5 {
+        let it = until(&m, id, "it waits", |i| i.retry_at().is_some()).await;
+        assert_eq!(it.retry.unwrap().tries, 1, "round {round}, at {}", it.downloaded);
+        m.retry_due(it.retry_at().unwrap());
+        until(&m, id, "it runs", |i| i.retry_at().is_none()).await;
+    }
+    assert_eq!(ended(&m, id).await.status, Status::Done);
+}

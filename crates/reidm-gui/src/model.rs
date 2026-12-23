@@ -119,6 +119,9 @@ pub struct Item {
     /// Paused because a drive is too full; it carries on by itself when there is room, and
     /// `note` says which drive and how much.
     pub waiting_for_space: bool,
+    /// It failed for a reason that may pass, and is started again by itself at this time (unix
+    /// seconds); `note` says why and when.
+    pub retry_at: Option<u64>,
     /// A finished archive's extraction, when there has been one.
     pub extracted: Option<reidm_core::extract::Extraction>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
@@ -177,6 +180,8 @@ struct RowWire {
     #[serde(default)]
     waiting_for_space: bool,
     #[serde(default)]
+    retry_at: Option<u64>,
+    #[serde(default)]
     extracted: Option<reidm_core::extract::Extraction>,
 }
 
@@ -216,6 +221,7 @@ impl From<RowWire> for Item {
             order: w.order,
             checksum_ok: w.checksum_ok,
             waiting_for_space: w.waiting_for_space,
+            retry_at: w.retry_at,
             extracted: w.extracted,
         }
     }
@@ -264,6 +270,7 @@ impl Item {
         let note = self.note.clone().unwrap_or_default();
         match &self.status {
             Status::Paused if self.waiting_for_space => ("Waiting for disk space".into(), note),
+            Status::Paused if self.retry_at.is_some() => (tr("Trying again later").into(), note),
             Status::Failed(e) if e.starts_with("checksum mismatch") => ("Checksum mismatch".into(), e.clone()),
             Status::Running if !note.is_empty() => {
                 let mut c = note.chars();
@@ -272,6 +279,11 @@ impl Item {
             Status::Failed(e) => (self.status.label().to_string(), e.clone()),
             s => (s.label().to_string(), String::new()),
         }
+    }
+
+    /// Pause has something to stop: it runs, waits its turn, or would start by itself later.
+    pub fn can_pause(&self) -> bool {
+        self.status.is_active() || self.waiting_for_space || self.retry_at.is_some()
     }
 
     /// It failed because its address no longer works, and a fresh one is all it needs: the
@@ -459,6 +471,8 @@ pub struct Settings {
     pub keep_awake_seeding: Option<bool>,
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
+    #[serde(default)]
+    pub retry_failed: Option<bool>,
     #[serde(default)]
     pub continue_at_start: Option<bool>,
     /// Take downloads from other download managers' browser extensions; `None` from a service
@@ -781,6 +795,9 @@ mod tests {
         let waiting = row(serde_json::json!({ "waiting_for_space": true, "note": "not enough space on /dl: needs 2.0 GB more free space, 1.0 GB free" }));
         assert_eq!(waiting.state_text(), ("Waiting for disk space".to_string(), "not enough space on /dl: needs 2.0 GB more free space, 1.0 GB free".to_string()));
         assert_eq!(row(serde_json::json!({})).state_text().0, "Paused", "paused by the user");
+        let again = row(serde_json::json!({ "retry_at": 1_800_000_000u64, "note": "the server is busy (HTTP 503); trying again at 03:20" }));
+        assert_eq!(again.state_text(), ("Trying again later".to_string(), "the server is busy (HTTP 503); trying again at 03:20".to_string()));
+        assert!(again.can_pause() && waiting.can_pause() && !row(serde_json::json!({})).can_pause(), "they would start by themselves");
         let bad = row(serde_json::json!({ "status": { "state": "Failed", "error": "checksum mismatch: expected 00, got 11" } }));
         assert_eq!(bad.state_text().0, "Checksum mismatch");
         let why = "the link has expired (HTTP 403): get a fresh link with Refresh download address; what is here so far is kept";

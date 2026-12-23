@@ -415,7 +415,7 @@ impl App {
                                     }
                                     pick(ui, tr("Open containing folder"), CtxCmd::Folder);
                                     ui.separator();
-                                    if it.status.is_active() {
+                                    if it.can_pause() {
                                         pick(ui, tr("Pause"), CtxCmd::Stop);
                                     }
                                     // What this one needs comes first: Resume would only be refused again.

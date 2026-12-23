@@ -100,7 +100,7 @@ impl App {
     }
 
     pub(super) fn stop_selected(&mut self) {
-        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.status.is_active()).map(|i| i.id).collect();
+        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.can_pause()).map(|i| i.id).collect();
         if ids.is_empty() {
             return self.toast("Select a running download to pause");
         }
@@ -108,7 +108,7 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
-        let ids: Vec<u64> = self.snap.items.iter().filter(|i| i.status.is_active()).map(|i| i.id).collect();
+        let ids: Vec<u64> = self.snap.items.iter().filter(|i| i.can_pause()).map(|i| i.id).collect();
         if ids.is_empty() {
             return self.toast("Nothing is downloading");
         }

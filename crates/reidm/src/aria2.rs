@@ -345,7 +345,7 @@ impl Aria2 {
                 Ok(json!(gid(it.id)))
             }
             "aria2.pauseAll" | "aria2.forcePauseAll" => {
-                for it in self.all().into_iter().filter(|i| matches!(i.status, Status::Running | Status::Queued)) {
+                for it in self.all().into_iter().filter(|i| matches!(i.status, Status::Running | Status::Queued) || i.waiting_for_space || i.retry_at().is_some()) {
                     self.mgr.pause(it.id);
                 }
                 ok()

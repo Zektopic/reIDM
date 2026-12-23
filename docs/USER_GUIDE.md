@@ -95,11 +95,11 @@ downloading. Opening reIDM while its window is open or in the notification area 
 back rather than opening a second one.
 
 If the service stops while the window is open (*Background service not running*, top right),
-**Start it again** beside it does; downloads carry on from where they were with *Resume*.
+**Start it again** beside it does; downloads carry on from where they were.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
 sleep, hibernate or shut down the computer once nothing is downloading, waiting or being extracted
-(paused, failed and sharing torrents don't count). It waits until something has run since you chose it, so
+(paused, failed and sharing torrents don't count; one that reIDM tries again later does). It waits until something has run since you chose it, so
 choosing *Shut down* with nothing to do doesn't shut the computer down a minute later. A
 60-second countdown with **Cancel** comes up first, and the window comes to the front for it;
 anything starting again stops the countdown. It happens once, and the choice goes back to *Do
@@ -246,7 +246,15 @@ splicing two versions together. Use **Restart** to fetch the new version.
 **Retrying.** A connection that drops is retried five times, waiting 3 seconds, then twice as long
 each time (up to a minute). A server that stops sending entirely for 60 seconds counts as a dropped
 connection, and one that doesn't answer within 30 seconds too. All four numbers are in the
-Advanced settings (retries 0 means for ever).
+Advanced settings (retries 0 means for ever). A server that is busy or can't be reached when a
+download starts is asked again in the same way.
+
+When that doesn't help, the download gives its place to the next one and says *Trying again later*
+(hover over it for why and when): after 1, 5, 15, 30 and 60 minutes, then it has failed. Getting further
+starts the count again, *Resume* tries at once, and *Pause* leaves it to you. A download the server
+refuses (an expired link, a sign-in), whose file changed, whose checksum is wrong or that has no room on
+the disk is not tried again: it needs you. Videos and torrents have retries of their own. Options ›
+Advanced › *Try downloads that failed again later* turns this off.
 
 **How hard reIDM works.** The *performance* choice sets connections per download, downloads at the
 same time, the disk-write buffer and the peers per torrent together: *Light* (4, 2, 64 KiB, 40) for
@@ -740,6 +748,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
+| Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |

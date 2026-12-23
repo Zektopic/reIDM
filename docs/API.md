@@ -134,7 +134,8 @@ Every download, in the order they were added. Cookies are never included.
 | `order` | its place in the queue: of the downloads waiting, the lowest starts first (see [Queue order](#queue-order)) |
 | `checksum_ok` | `true`/`false` once the finished file has been checked against `request.checksum`; left out when there was none |
 | `waiting_for_space` | stopped because a drive is too full; it carries on by itself when there is room (see [Not enough space](#not-enough-space)). Left out when not |
-| `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space |
+| `retry` | it failed for a reason that may pass (from 0.31): `{"at": 1766480000, "tries": 1, "had": 0}`. While it is `Paused` it is started again by itself at `at`; `tries` counts the failures in a row, `had` is what it had at the last. Left out when not |
+| `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space or to be tried again |
 | `queue` | with `scheduled`: the number of its [named queue](#get-apiqueues); left out for *Download Later* |
 | `max_connections` | its own number of [connections](#per-download-connections), when one was chosen |
 | `active_secs` | the seconds it has spent downloading, over every run |
@@ -183,7 +184,7 @@ of downloads removed since in `removed`. When the cursor is too old, or from bef
 restarted, the answer is the whole list again with `"full": true`: replace what you had.
 
 Rows carry `order`, `checksum_ok` (`null` when there is no checksum to check) and, when set,
-`waiting_for_space`. The service rebuilds only the rows of the downloads that changed since the
+`waiting_for_space` or `retry_at` (when a failed one is started again). The service rebuilds only the rows of the downloads that changed since the
 last request (`Manager::changed_since`), so with 50,000 downloads and one running a poll costs
 about what it does with five.
 
@@ -509,6 +510,7 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
 | `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |

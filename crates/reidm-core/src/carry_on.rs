@@ -1,7 +1,7 @@
 //! Carrying on after a restart: what was running or waiting when reIDM stopped, for whatever
 //! reason, goes on by itself when it starts again. What the user paused stays paused.
 
-use crate::{Manager, Status, DEFAULT_QUEUE};
+use crate::{Manager, Status};
 use std::time::Duration;
 
 /// Counts the starts that did not last. It goes once reIDM has run for [`SETTLED`], or was
@@ -21,6 +21,9 @@ impl Manager {
         let ids = std::mem::take(&mut *self.0.interrupted.lock().unwrap());
         let crashes = self.count_start();
         let s = self.settings();
+        if !s.continue_at_start || crashes >= CRASHES {
+            self.forget_retries();
+        }
         if ids.is_empty() || !s.continue_at_start {
             return 0;
         }
@@ -33,19 +36,14 @@ impl Manager {
             self.0.warnings.lock().unwrap().push(msg);
             return 0;
         }
-        let now = chrono::Local::now().naive_local();
-        // A queue with hours of its own keeps to them: outside them its downloads wait for the
-        // next start, as they would have if reIDM had been running.
-        let open = |queue: u32| match queue {
-            DEFAULT_QUEUE => s.schedule.open_at(now),
-            q => s.queues.iter().find(|d| d.id == q).is_none_or(|d| d.schedule.open_at(now)),
-        };
         let mut n = 0;
         {
             let mut db = self.0.db.lock().unwrap();
             for id in ids {
                 let Some(it) = db.items.get(&id) else { continue };
-                if it.scheduled && !open(it.queue.unwrap_or(DEFAULT_QUEUE)) {
+                // Outside the hours of its queue it waits for the next start, as it would have if
+                // reIDM had been running.
+                if !Self::in_its_hours(&s, it) {
                     continue;
                 }
                 if let Some(it) = db.items.get_mut(&id) {

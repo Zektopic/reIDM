@@ -1011,8 +1011,8 @@ fn print_list(mut items: Vec<serde_json::Value>) {
         if let Some(e) = it["status"]["error"].as_str() {
             println!("      {e}");
         }
-        if let Some(n) = it["note"].as_str().filter(|_| state == "Running") {
-            println!("      {n}…");
+        if let Some(n) = it["note"].as_str() {
+            println!("      {n}{}", if state == "Running" { "…" } else { "" });
         }
     }
 }
@@ -1245,6 +1245,7 @@ async fn main() -> Result<()> {
                     }
                     Status::Failed(e) => bail!("failed: {e}"),
                     Status::Paused => bail!("paused"),
+                    _ if it.note.is_some() => eprint!("\r{}   ", it.note.unwrap_or_default()),
                     _ => {
                         let pct = it.size.filter(|s| *s > 0).map(|s| it.downloaded * 100 / s);
                         eprint!("\r{} / {} {}", human(it.downloaded), it.size.map(human).unwrap_or("?".into()), pct.map(|p| format!("({p}%)")).unwrap_or_default());

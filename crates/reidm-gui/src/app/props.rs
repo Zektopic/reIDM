@@ -280,7 +280,7 @@ impl App {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if it.status.is_active() && ui.button(tr("Pause")).clicked() {
+                    if it.can_pause() && ui.button(tr("Pause")).clicked() {
                         cmd = Some("pause");
                     }
                     if it.address_expired() && ui.button(tr("Refresh download address…")).clicked() {

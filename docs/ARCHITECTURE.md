@@ -233,8 +233,16 @@ never transparently decompressed: the bytes on disk are the bytes the server sto
 
 **Failures.** A failed connection is retried `retries` times (5; 0 for ever), waiting
 `retry_wait_secs` (3) first and twice as long each time, up to a minute; a connection that
-delivers nothing for `idle_timeout_secs` counts as failed. Errors that retrying can't fix (a changed file,
-a disk error) stop the download at once.
+delivers nothing for `idle_timeout_secs` counts as failed. A run's first request is repeated the same
+way. `Retry-After` is followed, up to 5 minutes. Errors that retrying can't fix (a changed file, a
+disk error, a refusal) stop the download at once.
+
+What a server answered instead of the file, or that it didn't answer, is a `Trouble` (`trouble.rs`): a
+type that says whether the cause may pass, and the one place that puts it in words, with what to do
+and never with the address. A run that ends in one that may pass leaves the download `Paused` with
+`Item::retry`, the time it is started again (`again.rs`, five times in two hours, setting
+`retry_failed`); a task looks every 15 seconds. Only the service does this: elsewhere (`reidm get`)
+nobody would start it, so it fails.
 
 **Speed limits.** A token bucket (half a second of burst) shared by every connection of every
 download enforces the global limit; each download has its own bucket for its own limit; a named

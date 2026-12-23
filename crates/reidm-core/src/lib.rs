@@ -5,6 +5,7 @@
 //! connection is still working on — dynamic segmentation — so one slow connection does
 //! not decide how long the whole file takes.
 
+mod again;
 mod carry_on;
 pub mod category;
 pub mod checksum;
@@ -33,6 +34,7 @@ pub mod torrent;
 mod trouble;
 pub mod update;
 
+pub use again::Retry;
 pub use category::Category;
 pub use checksum::Checksum;
 pub use power::WhenDone;
@@ -362,6 +364,10 @@ pub struct Item {
     /// is room (see [`Manager::spawn_space_watch`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_space: bool,
+    /// It failed for a reason that may pass: when it is started again by itself, and how often it
+    /// was. Kept while it runs, to count; see [`Item::retry_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
 }
 
 impl Item {
@@ -632,6 +638,8 @@ struct Inner {
     saving_settings: Mutex<()>,
     /// What was running or waiting its turn when reIDM last stopped; see [`Manager::carry_on`].
     interrupted: Mutex<Vec<u64>>,
+    /// The service looks for downloads to try again (see `again.rs`): nobody else does.
+    watching: AtomicBool,
     /// Archives being extracted now.
     extracting: std::sync::atomic::AtomicUsize,
     /// Built from the settings (proxy, time limits), and built again when they change. A
@@ -1167,6 +1175,7 @@ impl Manager {
             settings: Mutex::new(settings),
             saving_settings: Mutex::default(),
             interrupted: Mutex::new(interrupted),
+            watching: AtomicBool::default(),
             extracting: Default::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
@@ -1697,6 +1706,7 @@ impl Manager {
                     // carry on an interrupted download. *Download Later* leaves it where it is.
                     None if matches!(it.status, Status::Paused | Status::Failed(_)) => {
                         it.status = Status::Queued;
+                        it.retry = None;
                         fx.pump = true;
                     }
                     Some(l) if l.cancel.load(Ordering::SeqCst) => l.requeue.store(true, Ordering::SeqCst),
@@ -1740,6 +1750,7 @@ impl Manager {
             order: db.next_order,
             checksum_ok: None,
             waiting_for_space: false,
+            retry: None,
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -1912,6 +1923,7 @@ impl Manager {
                 it.status = Status::Queued;
                 // It looks at the space again when it starts.
                 it.waiting_for_space = false;
+                it.retry = None;
             }
         }
         self.save_now();
@@ -1941,6 +1953,7 @@ impl Manager {
         it.placed = false;
         it.checksum_ok = None;
         it.waiting_for_space = false;
+        it.retry = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;
@@ -1998,10 +2011,12 @@ impl Manager {
                     }
                     true
                 }
-                // Waiting for space: paused by the user, it waits for the user instead.
-                None if db.items.get(&id).is_some_and(|i| i.waiting_for_space) => {
+                // Waiting for space, or to be tried again: paused by the user, it waits for the
+                // user instead.
+                None if db.items.get(&id).is_some_and(|i| i.waiting_for_space || i.retry_at().is_some()) => {
                     if let Some(it) = db.items.get_mut(&id) {
                         it.waiting_for_space = false;
+                        it.retry = None;
                         it.note = None;
                     }
                     true
@@ -2228,6 +2243,7 @@ impl Manager {
                 if let Some(it) = db.items.get_mut(id) {
                     it.status = Status::Queued;
                     it.waiting_for_space = false;
+                    it.retry = None;
                 }
             }
             ids.len()
@@ -2242,10 +2258,12 @@ impl Manager {
         let running: Vec<u64> = {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
-            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, queue) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
+            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, queue) && (live.contains_key(&i.id) || i.status == Status::Queued || i.retry_at().is_some())).map(|i| i.id).partition(|id| live.contains_key(id));
             for id in queued {
                 if let Some(it) = db.items.get_mut(&id) {
                     it.status = Status::Paused;
+                    it.note = None;
+                    it.retry = None;
                 }
             }
             running
@@ -2260,43 +2278,12 @@ impl Manager {
     /// Start every stopped download in the scheduled queue (*Start queue*). They still go
     /// through the concurrency limit. Returns how many were started.
     pub fn start_queue(&self) -> usize {
-        let n = {
-            let mut db = self.0.db.lock().unwrap();
-            let live = self.0.live.lock().unwrap();
-            // Found first, then taken for changing one by one: taking every item would count
-            // all of them as changed.
-            let ids: Vec<u64> = db.items.values().filter(|it| Self::in_queue(it, DEFAULT_QUEUE) && !live.contains_key(&it.id) && matches!(it.status, Status::Paused | Status::Failed(_))).map(|it| it.id).collect();
-            for id in &ids {
-                if let Some(it) = db.items.get_mut(id) {
-                    it.status = Status::Queued;
-                    it.waiting_for_space = false;
-                }
-            }
-            ids.len()
-        };
-        self.save();
-        self.pump();
-        n
+        self.start_queue_id(DEFAULT_QUEUE)
     }
 
     /// Stop every download in the scheduled queue (*Stop queue*). Returns how many were stopped.
     pub fn stop_queue(&self) -> usize {
-        let running: Vec<u64> = {
-            let mut db = self.0.db.lock().unwrap();
-            let live = self.0.live.lock().unwrap();
-            let (running, queued): (Vec<u64>, Vec<u64>) = db.items.values().filter(|i| Self::in_queue(i, DEFAULT_QUEUE) && (live.contains_key(&i.id) || i.status == Status::Queued)).map(|i| i.id).partition(|id| live.contains_key(id));
-            for id in queued {
-                if let Some(it) = db.items.get_mut(&id) {
-                    it.status = Status::Paused;
-                }
-            }
-            running
-        };
-        for id in &running {
-            self.pause(*id);
-        }
-        self.save();
-        running.len()
+        self.stop_queue_id(DEFAULT_QUEUE)
     }
 
     /// Drop the browser's cookies from `req` unless the cookie setting lets its site have them.
@@ -2398,6 +2385,7 @@ impl Manager {
     /// downloads waiting for space. Call once, from the daemon.
     pub fn spawn_scheduler(&self) {
         self.spawn_space_watch();
+        self.spawn_retry_watch();
         self.spawn_network_watch();
         self.spawn_torrent_watch();
         let me = self.clone();
@@ -2586,6 +2574,7 @@ impl Manager {
                 it.segments = initial_segments(p.size, p.resumable, connections);
             }
             it.status = Status::Queued;
+            it.retry = None;
             db.set_url(id, new_url);
         }
         self.save_now();
@@ -2606,12 +2595,14 @@ impl Manager {
             // A panic would leave the download running for ever, and its place taken.
             let res = std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again")));
             let took = began.elapsed().as_secs();
+            let mut again = None;
             let st = match res {
                 Ok(true) => Status::Done,
                 Ok(false) => Status::Paused,
                 Err(e) => {
                     tracing::warn!("download {id} failed: {e:#}");
-                    Status::Failed(me.explain(id, &e))
+                    again = me.next_try(id, &e);
+                    if again.is_some() { Status::Paused } else { Status::Failed(me.explain(id, &e)) }
                 }
             };
             let done = st == Status::Done;
@@ -2637,6 +2628,7 @@ impl Manager {
                         it.downloaded = live.progress.load(Ordering::Relaxed);
                     }
                     it.note = None;
+                    it.retry = None;
                     if st == Status::Done {
                         it.finished_at = Some(now_secs());
                         // A finished download leaves the scheduled queue.
@@ -2655,6 +2647,11 @@ impl Manager {
                             tracing::info!("download {id}: {why}");
                             it.note = Some(why);
                             it.waiting_for_space = true;
+                        }
+                        if let Some((r, why)) = again {
+                            tracing::info!("download {id}: {why}");
+                            it.note = Some(why);
+                            it.retry = Some(r);
                         }
                         st
                     };
@@ -2817,10 +2814,7 @@ impl Manager {
             let found = self.0.debrid_hosts.account_for(&http, &accounts, &item.request.url).await;
             unasked = found.as_ref().err().cloned();
             if let Ok(Some(a)) = found {
-                let d = tokio::select! {
-                    d = debrid::unrestrict(&http, &a, &item.request.url) => d?,
-                    _ = live.cancel.cancelled() => return Ok(false),
-                };
+                let Some(d) = self.patiently(id, &live, || debrid::unrestrict(&http, &a, &item.request.url)).await? else { return Ok(false) };
                 tracing::info!("download {id}: through {}", a.service.name());
                 // The host's cookies and page mean nothing to the service's servers.
                 item.request.url = d.link;
@@ -2837,10 +2831,7 @@ impl Manager {
         // may be a web page: with a debrid service in it, the address is looked at again.
         let begun = item.segments.iter().any(|s| s.done > 0 || s.finished);
         if item.segments.is_empty() || !begun && (debrid_req.is_some() || unasked.is_some()) {
-            let p = tokio::select! {
-                p = self.probe(&item.request.url, &headers) => p?,
-                _ = live.cancel.cancelled() => return Ok(false),
-            };
+            let Some(p) = self.patiently(id, &live, || self.probe(&item.request.url, &headers)).await? else { return Ok(false) };
             // A file host's "wait 60 seconds" page, say, when the service that would have given the
             // file could not say whether it knows the host.
             if let (Some(why), Some("text/html" | "application/xhtml+xml")) = (&unasked, p.content_type.as_deref()) {
@@ -3338,7 +3329,7 @@ impl Manager {
                         return Err(e);
                     }
                     tracing::debug!("download {} range {idx} retry {attempt}: {e:#}", ctx.id);
-                    nap(ctx.opts.retry_wait(attempt), &ctx.live.cancel).await;
+                    nap(again::wait(&ctx.opts, attempt, &e), &ctx.live.cancel).await;
                 }
             }
         }

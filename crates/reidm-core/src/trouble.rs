@@ -243,6 +243,14 @@ pub(crate) fn explain(e: &anyhow::Error, begun: bool, proxy: &Proxy) -> String {
     }
 }
 
+/// Only what happened, for a download that is tried again without the user.
+pub(crate) fn what(e: &anyhow::Error, proxy: &Proxy) -> String {
+    match (**e).downcast_ref::<Trouble>() {
+        Some(t) => t.explain(false, proxy).0,
+        None => format!("{e:#}"),
+    }
+}
+
 pub(crate) fn may_pass(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Trouble>().is_some_and(Trouble::may_pass)
 }

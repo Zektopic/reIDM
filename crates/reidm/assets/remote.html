@@ -57,8 +57,8 @@ function render(){
     return `<div class="item ${s}"><div class="top"><div class="name">${esc(name)}</div><span class="badge ${s}">${s}</span></div>
     <div class="bar"><i style="width:${pct}%"></i></div>
     <div class="meta"><span>${hum(i.downloaded)} / ${hum(i.size)}${i.size?` (${pct.toFixed(0)}%)`:""}</span>${s==="Running"?`<span>${hum(Math.max(sp,0))}/s</span><span>${i.size?dur((i.size-i.downloaded)/Math.max(sp,1)):"–"} left</span>`:""}</div>
-    ${s==="Failed"?`<div class="err">${esc(i.status.error||"")}</div>`:""}
-    <div class="acts">${s==="Running"||s==="Queued"?`<button class="s" onclick="act(${i.id},'pause')">Pause</button>`:""}${s==="Paused"||s==="Failed"?`<button class="s" onclick="act(${i.id},'resume')">${s==="Failed"?"Retry":"Resume"}</button>`:""}<button class="s" onclick="act(${i.id},'remove')">Remove</button></div></div>`}).join(""):'<div class="empty">Nothing here yet. Paste a link above.</div>';
+    ${s==="Failed"?`<div class="err">${esc(i.status.error||"")}</div>`:""}${i.note?`<div class="meta">${esc(i.note)}</div>`:""}
+    <div class="acts">${s==="Running"||s==="Queued"||i.retry||i.waiting_for_space?`<button class="s" onclick="act(${i.id},'pause')">Pause</button>`:""}${s==="Paused"||s==="Failed"?`<button class="s" onclick="act(${i.id},'resume')">${s==="Failed"?"Retry":"Resume"}</button>`:""}<button class="s" onclick="act(${i.id},'remove')">Remove</button></div></div>`}).join(""):'<div class="empty">Nothing here yet. Paste a link above.</div>';
   $("#stat").textContent=items.filter(i=>st(i)==="Running").length+" active · "+hum(total)+"/s";
   prev={};items.forEach(i=>prev[i.id]={d:i.downloaded,t:now});
 }

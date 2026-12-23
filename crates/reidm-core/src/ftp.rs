@@ -182,10 +182,7 @@ impl Manager {
         let t = target(&item.request.url)?;
         let opts = self.settings();
         live.limiter.set_rate(item.speed_limit.unwrap_or(0));
-        let mut ftp = tokio::select! {
-            r = open(&t, opts.connect_timeout()) => r?,
-            _ = live.cancel.cancelled() => return Ok(false),
-        };
+        let Some(mut ftp) = self.patiently(id, &live, || open(&t, opts.connect_timeout())).await? else { return Ok(false) };
         let within = opts.connect_timeout();
         let Some(size) = ask(within, &live.cancel, ftp.size(&t.path)).await? else { return Ok(false) };
         let size = said(size)?.map(|s| s as u64);

@@ -1633,6 +1633,8 @@ struct SettingsBody {
     connect_timeout_secs: Option<u64>,
     #[serde(default)]
     continue_at_start: Option<bool>,
+    #[serde(default)]
+    retry_failed: Option<bool>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -1867,6 +1869,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
+    out["retry_failed"] = s.retry_failed.into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -1936,6 +1939,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         idle_timeout_secs: b.idle_timeout_secs,
         connect_timeout_secs: b.connect_timeout_secs,
         continue_at_start: b.continue_at_start,
+        retry_failed: b.retry_failed,
         proxy: b.proxy,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,

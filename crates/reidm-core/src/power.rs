@@ -169,7 +169,7 @@ impl crate::Manager {
         } else {
             let db = self.0.db.lock().unwrap();
             let seeding = keep_seeding && db.items.values().any(|i| i.status == crate::Status::Done && i.torrent.as_ref().is_some_and(|t| t.seeding));
-            let queued = action != WhenDone::None && db.items.values().any(|i| i.status == crate::Status::Queued);
+            let queued = action != WhenDone::None && db.items.values().any(|i| i.status == crate::Status::Queued || i.retry_at().is_some());
             (seeding, queued)
         };
         let fire = self.0.when_done.lock().unwrap().tick(!transferring && !queued, now, crate::now_secs());
@@ -570,6 +570,29 @@ mod tests {
         }
         assert!(m.power_look(later).fire.is_none(), "a new countdown");
         assert_eq!(m.power_look(later + COUNTDOWN).fire, Some(WhenDone::Shutdown));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shutting_down_waits_for_a_download_that_is_tried_again() {
+        let dir = std::env::temp_dir().join(format!("reidm-power-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = crate::Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        m.update_settings(crate::SettingsPatch { retries: Some(1), retry_wait_secs: Some(1), ..Default::default() }).unwrap();
+        m.spawn_retry_watch();
+        m.set_when_done(WhenDone::Shutdown);
+        // Nobody listens there.
+        let id = m.add(crate::Request { url: "http://127.0.0.1:1/f.bin".into(), ..Default::default() }).unwrap();
+        while m.get(id).unwrap().retry_at().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let t0 = Instant::now();
+        let look = m.power_look(t0);
+        assert!(!look.awake, "nothing transfers meanwhile");
+        assert!(m.power_look(t0 + COUNTDOWN * 2).fire.is_none() && m.when_done().1.is_none(), "no countdown");
+        m.pause(id);
+        assert!(m.power_look(t0).fire.is_none());
+        assert_eq!(m.power_look(t0 + COUNTDOWN).fire, Some(WhenDone::Shutdown), "the user has given it up");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
