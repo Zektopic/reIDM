@@ -259,7 +259,7 @@ fn summary(d: &Value, speed: Option<f64>) -> Value {
     json!({
         "id": d["id"],
         "name": name(d),
-        "url": d["request"]["url"],
+        "url": d["request"]["url"].as_str().map(|u| reidm_core::listfile::without_password(u).unwrap_or_else(|| u.to_string())),
         "state": state(d),
         "error": d["status"]["error"],
         "size": d["size"],

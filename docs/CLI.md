@@ -219,7 +219,7 @@ reads the list as last saved instead.
 ### `export`
 
 ```text
-reidm export [FILE] [--full]
+reidm export [FILE] [--full] [--with-passwords]
 ```
 
 Writes every download's address to `FILE` (default `-`, standard output), one per line. With
@@ -227,7 +227,9 @@ Writes every download's address to `FILE` (default `-`, standard output), one pe
 finished, its size, queue, own speed limit and connections — to keep, or to take to another
 computer and `reidm import` there (an unfinished download starts again from the beginning
 there). `--full` needs the service running. Exports never include cookies or the
-passwords in reIDM's settings; a password that is part of an address (`ftp://me:password@…`) stays in it.
+passwords in reIDM's settings. A password that is part of an address (`ftp://me:password@…`) is left out
+as well, and the file says of how many; the user name stays. `--with-passwords` keeps them: such a file is
+for yourself, not to share.
 
 ```sh
 reidm export backup.txt

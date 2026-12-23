@@ -195,8 +195,9 @@ impl Manager {
         let reqs: Vec<Request> = picked
             .iter()
             .filter_map(|f| {
-                // The names are the server's, which may be a mirror: none leads out of the folder.
-                let Some((dir, name)) = crate::extract::safe_path(&base, &f.path).and_then(|p| Some((p.parent()?.to_path_buf(), p.file_name()?.to_string_lossy().into_owned()))) else {
+                // The names are the server's, which may be a mirror: none leads out of the folder, and
+                // a full path, which no hub has, isn't put into it either.
+                let Some((dir, name)) = crate::extract::safe_path(&base, &f.path).filter(|_| !f.path.starts_with(['/', '\\'])).and_then(|p| Some((p.parent()?.to_path_buf(), p.file_name()?.to_string_lossy().into_owned()))) else {
                     refused.push((file_url(endpoint, &m, &f.path), Err(anyhow!("the file name {:?} leads outside the model's folder; it was not added", f.path))));
                     return None;
                 };

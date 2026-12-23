@@ -37,6 +37,7 @@ pub mod update;
 pub use again::Retry;
 pub use category::Category;
 pub use checksum::Checksum;
+pub use disk::raise_open_files;
 pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
@@ -897,13 +898,24 @@ fn filename_from_disposition(v: &str) -> Option<String> {
             // charset ' language ' percent-encoded-value
             let mut it = rest.splitn(3, '\'');
             if let (Some(_charset), Some(_lang), Some(enc)) = (it.next(), it.next(), it.next()) {
-                return Some(percent_encoding::percent_decode_str(enc).decode_utf8_lossy().into_owned());
+                return Some(text_of(&percent_encoding::percent_decode_str(enc).collect::<Vec<u8>>()));
             }
         } else if let Some(rest) = p.strip_prefix("filename=") {
-            plain = Some(unquote(rest));
+            // `a%20b.zip`: encoded as in an address, though only `filename*` should be. Browsers
+            // undo it as well.
+            let name = unquote(rest);
+            plain = Some(match percent_encoding::percent_decode_str(&name).decode_utf8() {
+                Ok(d) if !name.contains(' ') => d.into_owned(),
+                _ => name,
+            });
         }
     }
     plain
+}
+
+/// Bytes that should be text: UTF-8, or else the older Latin-1, where every byte is a letter.
+fn text_of(b: &[u8]) -> String {
+    std::str::from_utf8(b).map(str::to_string).unwrap_or_else(|_| b.iter().map(|b| *b as char).collect())
 }
 
 fn filename_from_url(u: &url::Url) -> String {
@@ -1110,6 +1122,16 @@ struct Probe {
 }
 
 impl Probe {
+    /// What the file at `u` is called: as the server says, else as the address does, with the
+    /// extension of its type where that has none.
+    fn name(&self, u: &url::Url) -> String {
+        let (name, from_address) = match &self.filename {
+            Some(n) => (n.clone(), false),
+            None => (filename_from_url(u), true),
+        };
+        category::typed_name(sanitize_filename(&name), self.content_type.as_deref(), from_address)
+    }
+
     /// Whether what the address serves now is the file `it` holds, or began with: `None` when
     /// nothing says so either way.
     fn same_as(&self, it: &Item) -> Option<bool> {
@@ -1713,9 +1735,9 @@ impl Manager {
         let hint = req
             .filename
             .as_deref()
-            .or(probe.as_ref().and_then(|p| p.filename.as_deref()))
-            .or(torrent_name.as_deref().filter(|n| !n.is_empty()))
             .map(sanitize_filename)
+            .or_else(|| probe.as_ref().filter(|_| req.media.is_none()).map(|p| p.name(&u)))
+            .or(torrent_name.as_deref().filter(|n| !n.is_empty()).map(sanitize_filename))
             .unwrap_or_else(|| match &req.media {
                 // yt-dlp names it after the title once it starts; until then, the video's
                 // id (`watch?v=…`) says more than the page's name ("watch").
@@ -2850,7 +2872,8 @@ impl Manager {
         };
         // A weak ETag (`W/"…"`) may not be used in `If-Range`, so it is not kept.
         let etag = text(header::ETAG).filter(|e| !e.starts_with("W/") && !e.is_empty());
-        let filename = text(header::CONTENT_DISPOSITION).as_deref().and_then(filename_from_disposition);
+        // Many servers put the name in as it is, though a header's text should be ASCII.
+        let filename = h.get(header::CONTENT_DISPOSITION).and_then(|v| filename_from_disposition(&text_of(v.as_bytes())));
         let last_modified = text(header::LAST_MODIFIED);
         let content_type = text(header::CONTENT_TYPE).map(|t| t.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
         // Dropping the response closes the connection, so a server that ignored the range and
@@ -2960,7 +2983,13 @@ impl Manager {
             }
             // The server's name can say a different type than the address did: file it in that
             // type's folder, unless a folder was asked for.
-            let server_name = p.filename.as_deref().map(sanitize_filename).or(debrid_name).filter(|_| item.request.filename.is_none());
+            let server_name = match url::Url::parse(&item.request.url) {
+                _ if item.request.filename.is_some() => None,
+                _ if p.filename.is_none() && debrid_name.is_some() => debrid_name.map(|n| category::typed_name(n, p.content_type.as_deref(), false)),
+                // With nothing to add to the address's own name, the one chosen from it stays.
+                Ok(u) => Some(p.name(&u)).filter(|n| p.filename.is_some() || *n != sanitize_filename(&filename_from_url(&u))),
+                Err(_) => None,
+            };
             let dir = match (&server_name, &item.request.dir) {
                 (None, _) => None,
                 (Some(_), Some(d)) => Some(d.clone()),

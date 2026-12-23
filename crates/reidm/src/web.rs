@@ -1081,22 +1081,39 @@ struct ExportQuery {
     /// otherwise the addresses alone.
     #[serde(default)]
     format: Option<String>,
+    /// Keep the passwords that are part of addresses. Otherwise the file says how many it is
+    /// without.
+    #[serde(default)]
+    passwords: bool,
+}
+
+/// Addresses as a text file, each once; without the passwords in them unless they were asked for.
+pub fn plain_list(mut urls: Vec<String>, passwords: bool) -> String {
+    let mut left_out = 0;
+    if !passwords {
+        (urls, left_out) = reidm_core::listfile::without_passwords(urls);
+    }
+    urls.sort();
+    urls.dedup();
+    let list = reidm_core::grabber::url_list_text(&urls);
+    match left_out {
+        0 => list,
+        n => format!("# without the password in {n} address(es)\n{list}"),
+    }
 }
 
 async fn export(State(app): State<App>, h: HeaderMap, q: Option<Query<ExportQuery>>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    if q.is_some_and(|q| q.format.as_deref() == Some("reidm")) {
+    let q = q.map(|q| q.0).unwrap_or_default();
+    if q.format.as_deref() == Some("reidm") {
         let mgr = app.mgr.clone();
-        return Json(blocking(move || mgr.export_list()).await).into_response();
+        return Json(blocking(move || mgr.export_list(q.passwords)).await).into_response();
     }
     let mgr = app.mgr.clone();
     let items = blocking(move || mgr.list()).await;
-    let mut urls: Vec<String> = items.iter().map(|i| i.request.url.clone()).collect();
-    urls.sort();
-    urls.dedup();
-    let body = reidm_core::grabber::url_list_text(&urls);
+    let body = plain_list(items.iter().map(|i| i.request.url.clone()).collect(), q.passwords);
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
 }
 

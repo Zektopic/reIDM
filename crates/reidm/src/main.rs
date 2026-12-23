@@ -131,6 +131,10 @@ enum Cmd {
         /// `reidm import` on this computer or another; without it, the addresses alone.
         #[arg(long)]
         full: bool,
+        /// Keep the passwords that are part of addresses (`ftp://me:secret@…`), which are left out
+        /// otherwise. Don't share such a file.
+        #[arg(long)]
+        with_passwords: bool,
     },
     /// Show or set the global speed limit: `reidm limit 500K`, `reidm limit off`.
     Limit {
@@ -1072,6 +1076,7 @@ async fn terminated() {
 }
 
 async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
+    reidm_core::raise_open_files();
     let data = default_data_dir();
     std::fs::create_dir_all(&data).with_context(|| format!("cannot create reIDM's data folder {}", data.display()))?;
     let _lock = single_instance(&data)?;
@@ -1382,8 +1387,8 @@ async fn main() -> Result<()> {
             let v = api_post("/api/downloads/batch", body).await?;
             report_batch(&v);
         }
-        Cmd::Export { file, full } => {
-            let text = match api_get(if full { "/api/export?format=reidm" } else { "/api/export" }).await {
+        Cmd::Export { file, full, with_passwords } => {
+            let text = match api_get(&format!("/api/export?format={}&passwords={with_passwords}", if full { "reidm" } else { "urls" })).await {
                 Ok(t) if full => serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&t)?)? + "\n",
                 Ok(t) => t,
                 // No daemon: read the list straight from disk. Any other failure (a refused
@@ -1393,12 +1398,13 @@ async fn main() -> Result<()> {
                 Err(_) => {
                     let path = default_data_dir().join("downloads.json");
                     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).with_context(|| format!("no downloads yet ({})", path.display()))?)?;
-                    let mut urls: Vec<String> = v["items"].as_object().into_iter().flatten().filter_map(|(_, it)| it["request"]["url"].as_str().map(str::to_string)).collect();
-                    urls.sort();
-                    urls.dedup();
-                    reidm_core::grabber::url_list_text(&urls)
+                    let urls: Vec<String> = v["items"].as_object().into_iter().flatten().filter_map(|(_, it)| it["request"]["url"].as_str().map(str::to_string)).collect();
+                    web::plain_list(urls, with_passwords)
                 }
             };
+            if text.starts_with("# without the password") || text.contains("\n  \"passwords_left_out\"") {
+                eprintln!("the passwords in addresses are left out; --with-passwords keeps them");
+            }
             match file.as_str() {
                 "-" => print!("{text}"),
                 f => {

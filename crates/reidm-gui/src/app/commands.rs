@@ -369,23 +369,31 @@ impl App {
         self.picker.open(&self.ctx, PickFor::ExportWhole, Ask::Save { title: "Export the whole list", name: "reidm-list.json".into(), filter: ("reIDM list", &["json"]) });
     }
 
+    /// What an export says it did without: the passwords in addresses.
+    fn left_out_note(&self) -> String {
+        match self.snap.items.iter().filter(|i| reidm_core::listfile::without_password(&i.request.url).is_some()).count() {
+            0 => String::new(),
+            n => format!(", without the password in {n} address(es) (reidm export --with-passwords keeps them)"),
+        }
+    }
+
     fn export_whole_to(&mut self, path: std::path::PathBuf) {
-        let n = self.snap.items.len();
+        let (n, note) = (self.snap.items.len(), self.left_out_note());
         self.cmd.run(move |c| {
             let r = c.with_timeout(Duration::from_secs(120)).get("/api/export?format=reidm").and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
             reply(move |app: &mut App| match r {
-                Ok(()) => app.toast(format!("Exported all {n} download(s) to {}", path.display())),
+                Ok(()) => app.toast(format!("Exported all {n} download(s) to {}{note}", path.display())),
                 Err(e) => app.toast(format!("Could not export: {e}")),
             })
         });
     }
 
     fn export_list_to(&mut self, path: std::path::PathBuf) {
-        let n = self.snap.items.len();
+        let (n, note) = (self.snap.items.len(), self.left_out_note());
         self.cmd.run(move |c| {
             let r = c.with_timeout(Duration::from_secs(120)).get("/api/export").and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
             reply(move |app: &mut App| match r {
-                Ok(()) => app.toast(format!("Exported {n} download(s) to {}", path.display())),
+                Ok(()) => app.toast(format!("Exported {n} download(s) to {}{note}", path.display())),
                 Err(e) => app.toast(format!("Could not export: {e}")),
             })
         });

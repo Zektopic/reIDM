@@ -638,7 +638,9 @@ The whole list as JSON, to import on this computer or another:
 ```
 
 Also `referer`, `media`, `torrent_files`, `checksum` and `queue` (a named queue, by name). No
-cookies or user agent; a password that is part of an address stays in it.
+cookies or user agent. The password in an address (`ftp://me:password@…`) is left out, and
+`passwords_left_out` says of how many addresses (from 0.31); `&passwords=true` keeps them. The plain list
+does the same, and says so in a comment.
 
 #### `POST /api/import`
 

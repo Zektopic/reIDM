@@ -629,8 +629,8 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
   (the `7zip` or `p7zip` package). Without it, Properties says so.
 - Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
   the other volumes are there too. Password-protected archives are left to you.
-- Nothing is written outside that folder: entries with `..`, absolute paths or links are skipped,
-  and an archive that says it holds more than the drive can spare is refused before anything is
+- Nothing is written outside that folder: entries stored with their full path (`C:\Users\…`, `/home/…`)
+  land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
 
 ## FTP
@@ -690,8 +690,8 @@ whole list saved by reIDM.
 **Tasks › Export the whole list (.json)…** also writes where each download is, whether it finished, and
 its queue and limits. Imported here or on another computer, a finished download whose file is there
 comes back as finished; the others come back paused, and start again from the beginning. Neither file
-holds cookies, nor the passwords in reIDM's settings; a password that is part of an address
-(`ftp://me:password@…`) stays in it.
+holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
+window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
 ## Options
 

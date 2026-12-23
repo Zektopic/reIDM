@@ -8,6 +8,31 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+/// Let this program have more files open at once, as far as the system allows without asking.
+/// Every connection counts as one, and macOS gives a program 256: a few torrents, or eight
+/// downloads of sixteen connections, and the next part file can't be opened.
+pub fn raise_open_files() {
+    #[cfg(unix)]
+    {
+        // The most macOS accepts, however high the hard limit is.
+        const WANTED: libc::rlim_t = 10_240;
+        let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain system calls that read and write the structure given.
+        let done = unsafe {
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && {
+                let to = WANTED.min(l.rlim_max);
+                l.rlim_cur >= to || {
+                    l.rlim_cur = to;
+                    libc::setrlimit(libc::RLIMIT_NOFILE, &l) == 0
+                }
+            }
+        };
+        if !done {
+            tracing::debug!("cannot raise the number of open files: {}", io::Error::last_os_error());
+        }
+    }
+}
+
 /// Write all of `buf` at offset `off`. Positional, so the connections of one download share one
 /// file handle and none of them moves a file position the others rely on.
 pub(crate) fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
@@ -429,6 +454,19 @@ fn freedesktop_trash(path: &Path, home: &Path, when: String) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn more_files_can_be_open_at_once() {
+        let limits = || {
+            let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) }, 0);
+            (l.rlim_cur, l.rlim_max)
+        };
+        let (before, most) = limits();
+        raise_open_files();
+        assert_eq!(limits(), (before.max(most.min(10_240)), most));
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
