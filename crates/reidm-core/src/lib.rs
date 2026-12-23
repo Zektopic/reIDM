@@ -199,6 +199,16 @@ pub enum Delete {
     ForGood,
 }
 
+/// A connection refused by a busy server left its range to the others at once, its retries unused.
+#[derive(Debug)]
+struct GaveWay;
+
+impl std::fmt::Display for GaveWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("left to the other connections")
+    }
+}
+
 /// A connection that stopped because its download's number of connections was lowered. Not a
 /// failure: its range is handed back for the others.
 #[derive(Debug)]
@@ -1482,9 +1492,9 @@ impl Manager {
         tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe, listed)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
     }
 
-    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
+    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, dir: Option<PathBuf>, opts: AddOptions) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), later)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), dir, opts)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
     }
 
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
@@ -1503,7 +1513,7 @@ impl Manager {
             None => check.await?,
         };
         match checked {
-            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, opts.later).await,
+            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, req.dir, opts).await,
             Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
         }
     }
@@ -3228,6 +3238,10 @@ impl Manager {
             };
             ctx.live.progress.touch();
             let r = self.fetch_segment(idx, &ctx).await;
+            #[cfg(test)]
+            if r.is_err() {
+                self.0.faults.meet().await;
+            }
             let mut p = plan.lock().unwrap();
             p.segs[idx].active = false;
             p.segs[idx].claimed = 0;
@@ -3242,6 +3256,12 @@ impl Manager {
                         p.workers -= 1;
                         return Ok(());
                     }
+                    continue;
+                }
+                // It gave its range back at once because others were working. They may all have
+                // done so in the same moment: whoever is left stays, and tries again as it would
+                // have alone.
+                if p.workers == 1 && e.is::<GaveWay>() && !ctx.live.cancel.load(Ordering::SeqCst) {
                     continue;
                 }
                 p.workers -= 1;
@@ -3313,7 +3333,7 @@ impl Manager {
                     if is_busy(&e) {
                         let mut p = ctx.live.plan.lock().unwrap();
                         if p.workers > 1 {
-                            return Err(e);
+                            return Err(e.context(GaveWay));
                         }
                         // Alone and refused all the same: it isn't their number.
                         p.refused = None;
@@ -3596,11 +3616,24 @@ mod tests {
         pub(super) syncing: AtomicBool,
         /// The next run of a download panics.
         panic: AtomicBool,
+        /// Connections that gave up wait for each other, so many of them (0: not at all), before
+        /// they are counted out; and how many have come.
+        meet: AtomicU64,
+        met: AtomicU64,
     }
 
     impl Faults {
         pub(super) fn free_space(&self) -> Option<u64> {
             self.free_space.load(Ordering::SeqCst).checked_sub(1)
+        }
+
+        pub(super) async fn meet(&self) {
+            let n = self.meet.load(Ordering::SeqCst);
+            self.met.fetch_add(1, Ordering::SeqCst);
+            let end = Instant::now() + Duration::from_secs(5);
+            while self.met.load(Ordering::SeqCst) < n && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
         }
 
         pub(super) fn run(&self) {
@@ -3901,6 +3934,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         m.remove(id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_refused_in_the_same_moment_do_not_all_leave() {
+        use http_server::{http, ranged, reply};
+        let data: Vec<u8> = (0..4u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        // One look, then both connections are told that the server is too busy; then it isn't.
+        let srv = http(move |a, n, s| match n {
+            1 | 2 => reply(s, "503 Service Unavailable", "", b""),
+            _ => ranged(a, s, &sent),
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-together-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        // Each gave its range back because the other was working, before either is counted out.
+        m.0.faults.meet.store(2, Ordering::SeqCst);
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+        assert!(m.0.faults.met.load(Ordering::SeqCst) >= 2, "they never met, so nothing was tried");
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
