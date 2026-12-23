@@ -609,7 +609,7 @@ impl Manager {
             }
             Some(h) => {
                 if h.is_paused() {
-                    bounded(s.unpause(&h)).await?;
+                    unpause(&s, &h).await?;
                 }
                 h
             }
@@ -653,7 +653,7 @@ impl Manager {
             // checking its files leaves it paused once the check ends, after the unpause above
             // has already looked. So: whenever it is found paused, start it again.
             if matches!(st.state, librqbit::TorrentStatsState::Paused) {
-                bounded(s.unpause(&handle)).await?;
+                unpause(&s, &handle).await?;
             }
             self.record(id, &st);
             match web.try_join_next() {
@@ -969,9 +969,9 @@ impl Manager {
             None => return Ok(()),
         };
         if on {
-            bounded(s.unpause(&h)).await?;
+            unpause(&s, &h).await?;
         } else {
-            bounded(s.pause(&h)).await?;
+            pause(&s, &h).await?;
         }
         if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
             t.seeding = on;
@@ -1477,6 +1477,23 @@ async fn unless_stopped<T>(cancel: &AtomicBool, fut: impl std::future::Future<Ou
     tokio::select! {
         v = fut => Some(v),
         _ = async { while !cancel.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(100)).await } } => None,
+    }
+}
+
+/// Start torrent `h`. The engine refuses one that somebody else (its start, the watch over what is
+/// shared) has started in this very moment, which is what was wanted.
+async fn unpause(s: &Arc<Session>, h: &Arc<librqbit::ManagedTorrent>) -> Result<()> {
+    match bounded(s.unpause(h)).await {
+        Err(e) if h.live().is_none() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Pause torrent `h`; one that was paused in this very moment is.
+async fn pause(s: &Arc<Session>, h: &Arc<librqbit::ManagedTorrent>) -> Result<()> {
+    match bounded(s.pause(h)).await {
+        Err(e) if !h.is_paused() => Err(e),
+        _ => Ok(()),
     }
 }
 

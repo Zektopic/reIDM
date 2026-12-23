@@ -819,5 +819,11 @@ async fn switched_off_nothing_listens_and_torrents_are_refused_until_it_is_on_ag
 
     m.update_settings(SettingsPatch { torrents: Some(true), ..Default::default() }).unwrap();
     m.set_seeding(id, true).await.unwrap();
+    // Shared already, by the start of the engine or the call before: asking again is no error, also
+    // once the engine has looked at the files and runs it.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        m.set_seeding(id, true).await.unwrap();
+    }
     assert!(listens() && m.get(id).unwrap().torrent.unwrap().seeding);
 }
