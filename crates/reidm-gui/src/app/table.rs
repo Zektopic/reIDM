@@ -485,6 +485,9 @@ impl App {
                                     } else if it.status == Status::Done {
                                         pick(ui, tr("Open file"), CtxCmd::Open);
                                     }
+                                    if it.can_play() {
+                                        pick(ui, tr("Play while it downloads"), CtxCmd::Play);
+                                    }
                                     pick(ui, tr("Open containing folder"), CtxCmd::Folder);
                                     ui.separator();
                                     if it.can_pause() {
@@ -566,6 +569,11 @@ impl App {
                     Some(CtxCmd::Stop) => self.stop_selected(),
                     Some(CtxCmd::Start) => self.start_selected(),
                     Some(CtxCmd::Restart) => self.restart_selected(),
+                    Some(CtxCmd::Play) => {
+                        if let Some(id) = self.focus {
+                            self.play(id);
+                        }
+                    }
                     Some(CtxCmd::Again) => {
                         if let Some(id) = self.focus {
                             self.download_again(id);
@@ -634,6 +642,7 @@ pub(super) enum CtxCmd {
     Stop,
     Start,
     Restart,
+    Play,
     /// The finished file has gone: fetch it once more. Nothing is lost by it, so nothing is asked.
     Again,
     Refresh,

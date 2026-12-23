@@ -312,6 +312,9 @@ impl App {
                     if it.status.is_stopped() && ui.button(tr("Resume")).clicked() {
                         cmd = Some("resume");
                     }
+                    if it.can_play() && ui.button(tr("Play while it downloads")).clicked() {
+                        cmd = Some("play");
+                    }
                     if gone.is_some() && ui.button(tr("Download again")).clicked() {
                         cmd = Some("again");
                     }
@@ -392,6 +395,8 @@ impl App {
         if let Some(c) = cmd {
             if c == "again" {
                 self.download_again(id);
+            } else if c == "play" {
+                self.play(id);
             } else if c == "restart" {
                 self.confirm = Some(Confirm::Restart(vec![id]));
             } else {

@@ -60,10 +60,10 @@ pub fn port_from_env(var: &str, default: u16) -> u16 {
 
 #[derive(Clone)]
 pub struct App {
-    mgr: Manager,
+    pub(crate) mgr: Manager,
     token: Arc<String>,
     /// The port this API is served on, which the `Host` header must name.
-    port: u16,
+    pub(crate) port: u16,
     /// Random per run: part of every `ETag` and list cursor, so one from a previous run of the
     /// service is never mistaken for a current one.
     boot: u64,
@@ -73,7 +73,7 @@ pub struct App {
     /// The list as rows, and what changed in it when (`GET /api/downloads/rows`).
     rows: Arc<Mutex<RowCache>>,
     /// Set to `true` to stop the service (`POST /api/shutdown`).
-    shutdown: Arc<tokio::sync::watch::Sender<bool>>,
+    pub(crate) shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     /// The service is about to stop because everything is done (`exiting` in the status).
     exiting: Arc<AtomicBool>,
     exit_grace: Duration,
@@ -91,6 +91,8 @@ pub struct App {
     show: Arc<AtomicU64>,
     /// aria2 RPC and Click'n'Load, as the settings have them.
     listeners: Arc<crate::listeners::Listeners>,
+    /// The addresses downloads are played at.
+    pub(crate) plays: crate::play::Codes,
     /// Video look-ups a quality menu asks for, polls and picks from.
     lookups: crate::lookups::Lookups,
     /// The one-time code that lets a browser tab into the web view, and when it was made.
@@ -120,6 +122,7 @@ impl App {
             ext_answers: Arc::default(),
             offers,
             offered_folders: Arc::default(),
+            plays: Default::default(),
             lookups: Default::default(),
             ticket: Arc::default(),
             window_seen: Arc::default(),
@@ -168,7 +171,7 @@ pub(crate) fn random_hex(n: usize) -> String {
     random_token()[..n.min(64)].to_string()
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut b = [0u8; 32];
     // std has no CSPRNG; read the OS source directly.
     #[cfg(unix)]
@@ -213,7 +216,7 @@ fn random_token() -> String {
 
 /// Our own address as the `Host` header names it, or `None` for any other: a page that rebinds
 /// its own host name to 127.0.0.1 still sends that name.
-fn our_host(h: &HeaderMap, port: u16) -> Option<&str> {
+pub(crate) fn our_host(h: &HeaderMap, port: u16) -> Option<&str> {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok())?;
     let (name, p) = host.rsplit_once(':')?;
     (p.parse::<u16>().ok()? == port && matches!(name, "127.0.0.1" | "localhost" | "[::1]")).then_some(host)
@@ -1184,6 +1187,35 @@ async fn import(State(app): State<App>, h: HeaderMap, Json(file): Json<reidm_cor
         Ok(r) => Json(r).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct PlayBody {
+    /// Open it in the system's player, too.
+    #[serde(default)]
+    open: bool,
+}
+
+/// An address that plays this download, finished or not, for as long as the service runs.
+async fn play(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, b: Option<Json<PlayBody>>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if app.mgr.get(id).is_none() {
+        return (StatusCode::NOT_FOUND, format!("there is no download #{id}")).into_response();
+    }
+    let p = match app.mgr.playable(id).await {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::CONFLICT, format!("{e:#}")).into_response(),
+    };
+    let url = crate::play::address(&app.plays, app.port, &p);
+    if b.is_some_and(|b| b.open) {
+        let (mgr, at) = (app.mgr.clone(), url.clone());
+        if let Err(e) = blocking(move || crate::play::open(&mgr, &p, &at)).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("cannot open the player: {e}")).into_response();
+        }
+    }
+    Json(serde_json::json!({ "url": url })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2636,6 +2668,8 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/bulk", post(bulk).layer(big(BATCH_BODY)))
         .route("/api/downloads/batch", post(add_batch).layer(big(BATCH_BODY)))
         .route("/api/downloads/:id", get(get_one).delete(remove))
+        .route("/play/:code/:name", get(crate::play::serve))
+        .route("/api/downloads/:id/play", post(play))
         .route("/api/downloads/:id/refresh", post(refresh))
         .route("/api/downloads/:id/move", post(move_one))
         .route("/api/downloads/:id/verify", post(verify))
@@ -3157,6 +3191,120 @@ mod tests {
             }
         });
         (port, hits)
+    }
+
+    /// A film of 40 MB, whose bytes are never zero, at 2 MB/s to each connection.
+    fn film() -> (u16, usize, fn(usize) -> u8) {
+        const LEN: usize = 40 << 20;
+        let byte: fn(usize) -> u8 = |i| (i % 255) as u8 + 1;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, Write};
+                    let mut range = (0, LEN - 1);
+                    for h in std::io::BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|h| !h.is_empty()) {
+                        if let Some((a, b)) = h.to_ascii_lowercase().strip_prefix("range: bytes=").and_then(|v| v.split_once('-')) {
+                            range = (a.parse().unwrap(), b.parse().unwrap_or(LEN - 1).min(LEN - 1));
+                        }
+                    }
+                    let (a, b) = range;
+                    let _ = write!(s, "HTTP/1.1 206 Partial Content\r\nETag: \"f\"\r\nContent-Range: bytes {a}-{b}/{LEN}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b + 1 - a);
+                    for from in (a..=b).step_by(64 << 10) {
+                        let piece: Vec<u8> = (from..(from + (64 << 10)).min(b + 1)).map(byte).collect();
+                        if s.write_all(&piece).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                });
+            }
+        });
+        (port, LEN, byte)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_that_waits_does_not_keep_the_service_from_stopping() {
+        let (port, _, _) = film();
+        let s = server("playstop", 0).await;
+        let r = ext(&s, serde_json::json!({ "url": format!("http://127.0.0.1:{port}/film.mp4"), "later": true })).send().await.unwrap();
+        let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_u64().unwrap();
+        let r = s.post(&format!("/api/downloads/{id}/play"), serde_json::json!({})).send().await.unwrap();
+        let url = r.json::<serde_json::Value>().await.unwrap()["url"].as_str().unwrap().to_string();
+        let _waits = reqwest::get(&url).await.unwrap();
+        s.post("/api/shutdown", serde_json::json!({})).send().await.unwrap();
+        for _ in 0..200 {
+            if !s.dir.join("api-token").exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the service waits for the player");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_film_plays_while_it_downloads() {
+        let (port, len, byte) = film();
+        let s = server("play", 1).await;
+        let r = ext(&s, serde_json::json!({ "url": format!("http://127.0.0.1:{port}/film.mp4"), "later": true })).send().await.unwrap();
+        let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_u64().unwrap();
+        assert_eq!(s.post("/api/downloads/1/play", serde_json::json!({})).send().await.unwrap().status(), 409, "an archive");
+        let r = s.post(&format!("/api/downloads/{id}/play"), serde_json::json!({})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let url = r.json::<serde_json::Value>().await.unwrap()["url"].as_str().unwrap().to_string();
+        assert!(url.ends_with("/film.mp4"), "{url}");
+        let c = reqwest::Client::new();
+        let get = |range: String| c.get(&url).header(header::RANGE, range).send();
+        let same = |b: &[u8], from: usize| b.iter().enumerate().all(|(i, x)| *x == byte(from + i));
+
+        // The end first, where the index may be, and then the middle: neither would be there for
+        // seconds, and neither comes as zeros.
+        let began = Instant::now();
+        let r = get("bytes=-1000".into()).await.unwrap();
+        assert_eq!((r.status().as_u16(), r.headers()["content-type"].to_str().unwrap()), (206, "video/mp4"));
+        assert_eq!(r.headers()["content-range"].to_str().unwrap(), format!("bytes {}-{}/{len}", len - 1000, len - 1));
+        assert!(same(&r.bytes().await.unwrap(), len - 1000));
+        let mid = 17 << 20;
+        let b = get(format!("bytes={mid}-{}", mid + (1 << 20) - 1)).await.unwrap().bytes().await.unwrap();
+        assert!(b.len() == 1 << 20 && same(&b, mid));
+        assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
+        assert!(!matches!(s.app.mgr.get(id).unwrap().status, reidm_core::Status::Done), "it was still downloading");
+
+        // The code is for this one, from this computer's own name, for no page's script.
+        for (u, h, want) in [
+            (url.replace("/play/", "/play/0"), None, 404),
+            (url.clone(), Some((header::HOST, "evil.example:1")), 403),
+            (url.clone(), Some((header::ORIGIN, "https://evil.example")), 403),
+            (url.clone(), Some((header::RANGE, "bytes=99999999999-")), 416),
+        ] {
+            let mut q = c.get(&u);
+            if let Some((k, v)) = h {
+                q = q.header(k, v);
+            }
+            assert_eq!(q.send().await.unwrap().status(), want, "{u}");
+        }
+        assert_eq!(c.head(&url).send().await.unwrap().headers()["content-length"], len.to_string().as_str());
+
+        // A player that waits, and is closed.
+        s.app.mgr.pause(id);
+        while s.app.mgr.get(id).unwrap().status != reidm_core::Status::Paused {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let e = reqwest::Client::new().get(&url).header(header::RANGE, format!("bytes={}-", 30 << 20)).send().await.unwrap();
+        s.app.mgr.pause(id);
+        drop(e);
+
+        // The whole of it, over the moment it is moved into place, and once it is there.
+        s.app.mgr.resume(id).unwrap();
+        for _ in 0..2 {
+            let b = c.get(&url).send().await.unwrap().bytes().await.unwrap();
+            assert!(b.len() == len && same(&b, 0));
+        }
+        while s.app.mgr.get(id).unwrap().status != reidm_core::Status::Done {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(same(&std::fs::read(s.app.mgr.get(id).unwrap().path).unwrap(), 0), "and the file is right");
     }
 
     fn ext(s: &Server, body: serde_json::Value) -> reqwest::RequestBuilder {

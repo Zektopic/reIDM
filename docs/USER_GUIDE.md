@@ -331,6 +331,12 @@ way — never a program, a script, an archive or a web page, whatever is in the 
 start a download without asking you. At most three open at once, and only while reIDM's window
 or its icon is there.
 
+**Play while it downloads**, in the right-click menu and in Properties of an unfinished film or song, opens it
+in your player. The player can jump: a connection goes to fetch what it asks for next, and the player waits until
+that is there. If it stutters, the film needs more than your connection gives; pause it for a while. It works for
+files from a web server; what yt-dlp or a torrent puts together can be played once it is finished. The address the
+player gets works for this one download, on this computer, until reIDM's service stops.
+
 ## Expired links: refreshing the address
 
 Many download links stop working after a while — signed CDN links, session links. The download then

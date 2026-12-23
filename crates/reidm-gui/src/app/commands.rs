@@ -590,6 +590,16 @@ impl App {
         self.open_id(id, reveal);
     }
 
+    /// Open a film or a song that is still being downloaded in the system's player.
+    pub(super) fn play(&mut self, id: u64) {
+        self.toast("Opening the player…");
+        self.cmd.run(move |c| {
+            // The service may have to ask the server first how large the file is.
+            let r = c.with_timeout(Duration::from_secs(30)).post(&format!("/api/downloads/{id}/play"), serde_json::json!({ "open": true }));
+            r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not play it: {e}"))))
+        });
+    }
+
     /// Fetch a finished download whose file has gone once more.
     pub(super) fn download_again(&mut self, id: u64) {
         self.files.forget(id);

@@ -299,6 +299,16 @@ impl Item {
         &self.folder
     }
 
+    /// Whether it is a film or music that can be played before it is finished: a file from a web
+    /// server. What yt-dlp or a torrent puts together is only whole at the end.
+    pub fn can_play(&self) -> bool {
+        self.status != Status::Done
+            && self.torrent.is_none()
+            && self.request.media.is_none()
+            && self.request.url.starts_with("http")
+            && matches!(reidm_core::Category::of(self.file_name()), reidm_core::Category::Video | reidm_core::Category::Music)
+    }
+
     /// What there is of it on the disk: the file, or the folder of a torrent with several.
     pub fn on_disk(&self) -> &std::path::Path {
         match &self.torrent {

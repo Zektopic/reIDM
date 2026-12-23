@@ -25,6 +25,7 @@ pub mod lists;
 pub mod media;
 pub mod network;
 pub mod pages;
+pub mod play;
 pub mod power;
 pub mod queue;
 pub mod rules;
@@ -483,6 +484,8 @@ struct Plan {
     other: bool,
     /// ...and the one this download has after it: both are there, on different machines.
     both: bool,
+    /// Where a player waits for bytes that nobody has fetched yet (see `play`).
+    wanted: Option<u64>,
 }
 
 /// One connection being served, counted in its [`Plan`] until dropped.
@@ -3566,7 +3569,7 @@ impl Manager {
                     p.workers -= 1;
                     return Ok(());
                 }
-                let next = if ctx.live.cancel.load(Ordering::SeqCst) { None } else { claim(&mut p.segs, ctx.splittable) };
+                let next = if ctx.live.cancel.load(Ordering::SeqCst) { None } else { p.claim_wanted().or_else(|| claim(&mut p.segs, ctx.splittable)) };
                 match next {
                     Some(i) => i,
                     None => {
@@ -3815,7 +3818,8 @@ impl Manager {
             /// The range is complete; the rest of this response belongs to someone else.
             Range,
             Cancelled,
-            /// The download's number of connections was lowered, and this one is over it.
+            /// The download's number of connections was lowered, and this one is over it; or it is
+            /// wanted elsewhere.
             Shed,
         }
         let host = hosts::host_of(&ctx.url);
@@ -3859,6 +3863,12 @@ impl Manager {
                 // Marked as leaving here, under the lock, so two connections can't both leave
                 // for the one too many. It is counted out once its last bytes are written.
                 if p.one_too_many() {
+                    p.leaving += 1;
+                    break Ok(End::Shed);
+                }
+                // One connection leaves its range for the place a player waits at: it stops as one
+                // too many does, and as it isn't, it goes on with that place.
+                if p.leaving == 0 && p.out_of_turn().is_some() {
                     p.leaving += 1;
                     break Ok(End::Shed);
                 }

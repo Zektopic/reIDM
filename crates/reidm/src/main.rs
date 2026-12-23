@@ -7,6 +7,7 @@ mod launch;
 mod logfile;
 mod lookups;
 mod offers;
+mod play;
 #[cfg(windows)]
 mod registry;
 mod remote;
@@ -1238,6 +1239,8 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
 
     let mgr = Manager::open(&data, dir.unwrap_or_else(default_download_dir), connections)?;
     let _ = std::fs::remove_file(data.join(web::NOT_UNTIL_OPENED));
+    // Playlists with addresses of the last run.
+    let _ = std::fs::remove_dir_all(data.join("play"));
     mgr.carry_on();
     mgr.spawn_scheduler();
     // Finished torrents go on sharing where they left off.

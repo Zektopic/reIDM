@@ -357,6 +357,16 @@ and continue from there the next time it starts. Answers `202 Accepted`.
 With the body `{ "until_opened": true }` (from 0.31) the browser's helper doesn't start reIDM again when a
 download comes along: only opening reIDM, or *Start reIDM* in the extension's popup, does.
 
+#### `POST /api/downloads/{id}/play`
+
+An address that plays a film or music while it is downloaded, and after (from 0.31):
+`{ "url": "http://127.0.0.1:61002/play/<code>/film.mp4" }`. With the body `{ "open": true }` reIDM opens it in the
+system's player too. A download that is paused is resumed. `409`, with the reason, for anything that is no video
+or music by its name, and for an unfinished video from yt-dlp, torrent or FTP download.
+
+The address needs no token: its code opens that one download, on this computer, until the service stops. It
+answers `Range` requests; bytes that aren't there yet are waited for, and a connection goes to fetch them.
+
 ### Refreshing an address
 
 #### `POST /api/downloads/{id}/refresh`
