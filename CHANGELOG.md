@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **Pick the sound's language of a dubbed video:** a *Sound* list above the qualities on YouTube, the original first, and a
+  *Sound language* for playlists. Before, every dub was the same row, and the original came whichever you took.
+* **Subtitles inside the video**, as named tracks, instead of files beside it (Options › Advanced; needs ffmpeg).
+* **The video tools and their versions** in Options › Downloads › *Videos* and with `reidm tools`, with **Update now** for when a
+  site's videos stop working. Deno and ffmpeg are looked at once a month now, not fetched once and kept for ever; a new
+  copy of any tool takes the old one's place only once it runs.
+* **Update from the bar that announces a new version:** *Download* fetches the installer, checked against the SHA-256 GitHub gives, and a
+  second button opens it. Never by itself; portable copies and other packages are told what to do.
+* **Take finished downloads off the list after some days** (Options › Advanced; off). The files stay.
+* **The window in 繁體中文**, also for systems set to Hong Kong or Macau.
+* **LibreWolf, Waterfox and beta browsers** can start reIDM: the helper is registered with them where they are installed (Linux, macOS).
+* **An RPM for Fedora and openSUSE, and a plain archive for every other Linux** with an `install.sh` that needs no administrator
+  rights. Each release has `SHA256SUMS`.
+
 ## 0.31.0
 
 **If you use 0.24.0 or older, update now:** a right-click on a download froze the window for good, and

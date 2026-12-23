@@ -9,6 +9,34 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Videos, updates and more systems (0.32)
+
+**A dub's language is a filter of its own.** YouTube gives every dub the same itag, and yt-dlp tells them apart as `251-0`, `251-1`.
+`media::in_language` puts each choice of a selector first with `[language~='(?i)^de(-|$)']`, then all choices as they were, so a
+video without the language still comes. A regular expression because `^=fi` is also Filipino. In those choices `bestvideo*` loses
+its star: it may pick a video that has sound of its own, and yt-dlp then ignores the sound beside it. Checked with yt-dlp 2026.12.12 and a made-up video.
+
+**Subtitles inside.** `--write-subs --embed-subs --compat-options no-keep-subs`: `--embed-subs` alone doesn't fetch a site's own
+subtitles once `--write-auto-subs` is there. WebM holds only WebVTT, and yt-dlp often picks WebM, so VTT is asked for first unless the
+container is MKV or MP4. With real yt-dlp and ffmpeg, ffprobe shows the tracks as `eng` and `deu` in MP4, WebM and MKV.
+
+**Tools are tried before they are trusted.** The checksum says a file is what was published, not that it runs here; a new copy is run
+with `--version` first. Deno and ffmpeg are renewed beside the video, not before it: 90 MB must not hold a download up. ffmpeg's builds
+have no numbers, so its published checksum is what tells a new one.
+
+**Updating from the window.** The window fetches, not the service: it is the one that can open an installer in the user's session.
+Only `https://github.com/Zektopic/reIDM/releases/download/…`, redirects to GitHub's hosts only, a folder of mode 0700, the digest checked after
+the download and again before opening. The `.deb` goes to the system's installer; reIDM never asks for root. What this can't
+do: tell a bad release published with stolen rights, as file and digest come from one place. Signing would.
+
+**Forgetting finished downloads** picks and removes under one lock, so that one started again in between can't go. A torrent counts as
+sharing by its saved flag, as after a restart it isn't running for a moment.
+
+**The RPM asks for libraries by soname**, since Fedora and openSUSE name the packages differently.
+
+**Not tried:** a dubbed video on YouTube itself, opening an installer on Windows and macOS, renewing ffmpeg on Windows, openSUSE,
+and Waterfox's folder on macOS, which is a guess. No native speaker has read the Traditional Chinese.
+
 ## 2026-12-23 — What IDM's users miss: the right drive, playing early, rules, backup (0.31.0, #62)
 
 **Context.** The owner collected 50 complaints about IDM from Reddit; each was checked against the code, and these are the gaps that were left.
