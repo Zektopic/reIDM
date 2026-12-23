@@ -73,6 +73,17 @@ impl Hosts {
         self.save(&map);
     }
 
+    /// `host` is serving `working` connections at once. A limit learnt below that was no limit: the
+    /// server was only busy at the time.
+    pub fn serves(&self, host: &str, working: usize) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(l) = map.get_mut(host).filter(|l| l.connections < working) {
+            l.connections = working;
+            tracing::info!("{host} allows {working} connection(s) after all");
+            self.save(&map);
+        }
+    }
+
     /// Forget what was learnt about `host` (all hosts for `None`).
     pub fn forget(&self, host: Option<&str>) -> usize {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
@@ -122,6 +133,12 @@ mod tests {
         assert_eq!(h.limit("dl.example.com"), Some(4), "a refusal with more working says nothing new");
         h.learn("dl.example.com", 2);
         assert_eq!(h.limit("dl.example.com"), Some(2));
+        h.serves("dl.example.com", 1);
+        assert_eq!(h.limit("dl.example.com"), Some(2), "fewer at work says nothing new either");
+        h.serves("dl.example.com", 3);
+        assert_eq!(h.limit("dl.example.com"), Some(3), "three at once: it allows three");
+        h.learn("dl.example.com", 2);
+        h.serves("other.example", 5);
         h.learn("other.example", 0);
         assert_eq!(h.limit("other.example"), None, "nothing worked: nothing learnt");
         // Kept across a restart of the service.

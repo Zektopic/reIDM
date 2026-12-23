@@ -2,138 +2,14 @@
 //! it, a transfer broken off part way and resumed with `REST`, and a file that changed on the
 //! server between the two.
 
-use reidm_core::{Manager, Request, Status};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+#[path = "common/ftp_server.rs"]
+mod ftp_server;
+
+use ftp_server::{body, serve, Server};
+use reidm_core::{AddOptions, Manager, Request, SettingsPatch, Status};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-#[derive(Default)]
-struct Server {
-    files: Mutex<std::collections::HashMap<String, (Vec<u8>, String)>>,
-    /// Break the next transfer off after this many bytes.
-    break_after: Mutex<Option<usize>>,
-    /// The commands received, in order.
-    log: Mutex<Vec<String>>,
-    /// Answer `REST` with "not implemented".
-    no_rest: std::sync::atomic::AtomicBool,
-    /// Refuse a session (`421`) while this many are open.
-    max_sessions: Mutex<Option<usize>>,
-    open_sessions: std::sync::atomic::AtomicUsize,
-    refused: std::sync::atomic::AtomicUsize,
-}
-
-struct Open<'a>(&'a std::sync::atomic::AtomicUsize);
-impl Drop for Open<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-fn serve(s: Arc<Server>) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for c in l.incoming().flatten() {
-            let s = s.clone();
-            std::thread::spawn(move || session(s, c));
-        }
-    });
-    port
-}
-
-fn session(s: Arc<Server>, c: TcpStream) {
-    let mut w = c.try_clone().unwrap();
-    let mut r = BufReader::new(c);
-    let say = |w: &mut TcpStream, m: &str| {
-        let _ = w.write_all(format!("{m}\r\n").as_bytes());
-    };
-    let now = s.open_sessions.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let _open = Open(&s.open_sessions);
-    if s.max_sessions.lock().unwrap().is_some_and(|m| now > m) {
-        s.refused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        say(&mut w, "421 Too many connections from your address");
-        return;
-    }
-    say(&mut w, "220 test server");
-    let mut data: Option<TcpListener> = None;
-    let mut rest = 0usize;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if r.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
-        let cmd = line.trim_end().to_string();
-        s.log.lock().unwrap().push(cmd.clone());
-        let (verb, arg) = cmd.split_once(' ').map(|(a, b)| (a.to_ascii_uppercase(), b.to_string())).unwrap_or((cmd.to_ascii_uppercase(), String::new()));
-        match verb.as_str() {
-            "USER" => say(&mut w, if arg == "me" { "331 password please" } else { "530 who?" }),
-            "PASS" => say(&mut w, if arg == "secret" { "230 in" } else { "530 wrong" }),
-            "TYPE" => say(&mut w, "200 ok"),
-            "SIZE" => match s.files.lock().unwrap().get(&arg) {
-                Some((b, _)) => say(&mut w, &format!("213 {}", b.len())),
-                None => say(&mut w, "550 no such file"),
-            },
-            "MDTM" => match s.files.lock().unwrap().get(&arg) {
-                Some((_, t)) => say(&mut w, &format!("213 {t}")),
-                None => say(&mut w, "550 no such file"),
-            },
-            "REST" if s.no_rest.load(std::sync::atomic::Ordering::SeqCst) => say(&mut w, "502 REST not implemented"),
-            "REST" => {
-                rest = arg.parse().unwrap_or(0);
-                say(&mut w, "350 restarting");
-            }
-            "PASV" => {
-                let d = TcpListener::bind("127.0.0.1:0").unwrap();
-                let p = d.local_addr().unwrap().port();
-                data = Some(d);
-                say(&mut w, &format!("227 Entering Passive Mode (127,0,0,1,{},{})", p >> 8, p & 255));
-            }
-            "EPSV" => {
-                let d = TcpListener::bind("127.0.0.1:0").unwrap();
-                let p = d.local_addr().unwrap().port();
-                data = Some(d);
-                say(&mut w, &format!("229 Entering Extended Passive Mode (|||{p}|)"));
-            }
-            "RETR" => {
-                let file = s.files.lock().unwrap().get(&arg).cloned();
-                let (Some((body, _)), Some(d)) = (file, data.take()) else {
-                    say(&mut w, "550 no such file");
-                    continue;
-                };
-                say(&mut w, "150 sending");
-                let (mut dc, _) = d.accept().unwrap();
-                let from = rest.min(body.len());
-                rest = 0;
-                let cut = s.break_after.lock().unwrap().take();
-                let to = cut.map(|n| (from + n).min(body.len())).unwrap_or(body.len());
-                for chunk in body[from..to].chunks(16 * 1024) {
-                    if dc.write_all(chunk).is_err() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                drop(dc);
-                if cut.is_some() {
-                    say(&mut w, "426 connection closed; transfer aborted");
-                } else {
-                    say(&mut w, "226 done");
-                }
-            }
-            "QUIT" => {
-                say(&mut w, "221 bye");
-                return;
-            }
-            _ => say(&mut w, "502 not here"),
-        }
-    }
-}
-
-fn body(n: usize, seed: u8) -> Vec<u8> {
-    (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
-}
 
 fn manager(name: &str) -> (Manager, PathBuf) {
     let d = std::env::temp_dir().join(format!("reidm-ftp-{name}-{}", std::process::id()));
@@ -308,5 +184,127 @@ async fn a_server_without_rest_gets_one_plain_connection() {
     assert_eq!(std::fs::read(&it.path).unwrap(), data);
     let retrs = s.log.lock().unwrap().iter().filter(|c| c.starts_with("RETR ")).count();
     assert_eq!(retrs, 1, "one transfer, from the start");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Where the unfinished data of download `id` is.
+fn part_of(d: &std::path::Path, id: u64) -> PathBuf {
+    let parts = d.join("state/parts");
+    std::fs::read_dir(&parts).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{id}-"))).expect("a part file")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_several_connections_a_lost_part_file_means_starting_again() {
+    let s = Arc::new(Server::default());
+    let data = body(8 << 20, 11);
+    s.files.lock().unwrap().insert("/lost.bin".into(), (data.clone(), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("lost");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/lost.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while m.get(id).unwrap().downloaded < 1 << 20 {
+        assert!(Instant::now() < end, "it never got going");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    m.pause(id);
+    let it = until(&m, id, |s| *s == Status::Paused).await;
+    assert!(it.segments().len() > 1 && it.downloaded < 8 << 20, "paused part way over several connections: {}", it.downloaded);
+    std::fs::remove_file(part_of(&d, id)).unwrap();
+    m.resume(id).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(std::fs::read(&it.path).unwrap() == data, "the part of the file that was lost was never fetched again");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_never_sends_the_file_is_given_up_on() {
+    let s = Arc::new(Server::default());
+    s.no_retr.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.files.lock().unwrap().insert("/no.bin".into(), (body(2 << 20, 1), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("never");
+    m.update_settings(SettingsPatch { retries: Some(1), retry_wait_secs: Some(1), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/no.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    let Status::Failed(why) = it.status else { panic!("{:?}", it.status) };
+    assert!(why.contains("would not send") && why.contains("550"), "{why}");
+    let logins = s.log.lock().unwrap().iter().filter(|c| c.as_str() == "USER me").count();
+    assert!(logins <= 8, "two tries for each of four connections, not {logins}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_goes_quiet_ends_the_download_and_pause_does_not_wait_for_it() {
+    let s = Arc::new(Server::default());
+    s.files.lock().unwrap().insert("/quiet.bin".into(), (body(2 << 20, 1), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("quiet");
+    m.update_settings(SettingsPatch { connect_timeout_secs: Some(5), retries: Some(1), retry_wait_secs: Some(1), ..Default::default() }).unwrap();
+    let url = format!("ftp://me:secret@127.0.0.1:{port}/quiet.bin");
+    *s.silent_on.lock().unwrap() = Some("SIZE".into());
+    let id = m.add(Request { url, dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    let Status::Failed(why) = it.status else { panic!("{:?}", it.status) };
+    assert!(why.contains("did not answer"), "{why}");
+    // Whatever it goes quiet on, a Pause ends the wait at once.
+    for verb in ["PASS", "SIZE", "MDTM", "REST", "RETR"] {
+        *s.silent_on.lock().unwrap() = Some(verb.into());
+        s.log.lock().unwrap().clear();
+        m.resume(id).unwrap();
+        let end = Instant::now() + Duration::from_secs(4);
+        while !s.log.lock().unwrap().iter().any(|c| c.starts_with(verb)) {
+            assert!(Instant::now() < end, "{verb} was never asked");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = Instant::now();
+        m.pause(id);
+        until(&m, id, |s| *s == Status::Paused).await;
+        assert!(asked.elapsed() < Duration::from_secs(1), "quiet on {verb}: {:?} to pause", asked.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_is_not_held_up_by_a_missing_goodbye() {
+    let s = Arc::new(Server::default());
+    s.no_226.store(true, std::sync::atomic::Ordering::SeqCst);
+    let data = body(300_000, 2);
+    s.files.lock().unwrap().insert("/bye.bin".into(), (data.clone(), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("bye");
+    let id = m.add(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/bye.bin"), dir: Some(d.join("dl")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done, "every byte SIZE promised is here");
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_that_could_not_be_moved_is_not_fetched_again() {
+    let s = Arc::new(Server::default());
+    // A server that can't resume, so the bytes can't be asked for a second time in part.
+    s.no_rest.store(true, std::sync::atomic::Ordering::SeqCst);
+    let data = body(300_000, 2);
+    s.files.lock().unwrap().insert("/move.bin".into(), (data.clone(), "20261201120000".into()));
+    let port = serve(s.clone());
+    let (m, d) = manager("move");
+    let dl = d.join("dl");
+    let opts = AddOptions { later: true, ..Default::default() };
+    let id = m.add_with(Request { url: format!("ftp://me:secret@127.0.0.1:{port}/move.bin"), dir: Some(dl.clone()), ..Default::default() }, opts).unwrap().id;
+    // Its folder can't be made: something else has its name.
+    std::fs::remove_dir_all(&dl).unwrap();
+    std::fs::write(&dl, b"in the way").unwrap();
+    m.resume(id).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert!(matches!(it.status, Status::Failed(_)), "{:?}", it.status);
+    std::fs::remove_file(&dl).unwrap();
+    m.resume(id).unwrap();
+    let it = until(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done);
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+    let retrs = s.log.lock().unwrap().iter().filter(|c| c.starts_with("RETR ")).count();
+    assert_eq!(retrs, 1, "it was here already");
     let _ = std::fs::remove_dir_all(&d);
 }

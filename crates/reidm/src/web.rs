@@ -1256,6 +1256,10 @@ struct ExtAdd {
     /// With `verify`: refuse an address that turns out to be a web page.
     #[serde(default)]
     refuse_html: bool,
+    /// With `verify`: the file's size in bytes, when the browser knows it. An address that answers
+    /// with another size is refused.
+    #[serde(default)]
+    expect_size: Option<u64>,
     #[serde(default)]
     later: bool,
     /// A video the extension found on the page `url`, for yt-dlp to fetch in this format.
@@ -1372,15 +1376,9 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, ..Default::default() };
+    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), ..Default::default() };
     let r = if b.verify {
-        match b.within_ms.map(|ms| Duration::from_millis(ms.clamp(500, 120_000))) {
-            Some(limit) => match tokio::time::timeout(limit, app.mgr.add_checked(req, opts)).await {
-                Ok(r) => r,
-                Err(_) => Err(anyhow::anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64())),
-            },
-            None => app.mgr.add_checked(req, opts).await,
-        }
+        app.mgr.add_checked(req, opts).await
     } else {
         let mgr = app.mgr.clone();
         blocking(move || mgr.add_with(req, opts)).await
@@ -2927,6 +2925,18 @@ mod tests {
         }
         ext(&s, serde_json::json!({ "url": "gopher://x/y", "request_id": "newest" })).send().await.unwrap();
         assert!(s.app.ext_answers.lock().unwrap().len() <= MAX_REQUEST_IDS);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_of_another_size_than_the_browser_expects_is_refused() {
+        let s = server("expect", 0).await;
+        let (port, _) = files(Duration::ZERO);
+        let body = |size: u64| serde_json::json!({ "url": format!("http://127.0.0.1:{port}/a.bin"), "verify": true, "later": true, "expect_size": size });
+        let r = ext(&s, body(812_345)).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert!(r.text().await.unwrap().contains("100000 bytes"));
+        assert!(s.mgr.list().is_empty());
+        assert_eq!(ext(&s, body(100_000)).send().await.unwrap().status(), 200);
     }
 
     #[tokio::test(flavor = "multi_thread")]

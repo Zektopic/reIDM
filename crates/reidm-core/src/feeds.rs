@@ -15,14 +15,14 @@ use anyhow::{anyhow, bail, Context, Result};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The shortest time between two checks of a feed, in minutes: feeds are polite to poll slowly.
 pub const MIN_EVERY: u32 = 5;
-/// Entries remembered per feed, newest kept: far more than any feed lists at once.
+/// Entries remembered per feed, besides those it still lists: what a feed lists is never new again.
 const KEPT: usize = 2000;
 /// Downloads remembered per feed, to show what it took.
 const RECENT: usize = 20;
@@ -64,7 +64,7 @@ pub struct FeedDef {
 
 /// Refuse feeds that could never work, rather than saving them and silently doing nothing.
 pub fn validate(feeds: &[FeedDef], queues: &[QueueDef]) -> Result<()> {
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     for f in feeds {
         let name = f.name.trim();
         if name.is_empty() || name.chars().count() > 80 {
@@ -255,7 +255,11 @@ pub struct FeedState {
     /// The address these entries were seen at: a feed given a new address starts again.
     #[serde(default)]
     pub url: String,
-    /// Keys of the entries seen, oldest first.
+    /// The feed has been read once, so an entry not seen before is a new one. What it listed then
+    /// doesn't say so: a search that finds nothing yet lists nothing.
+    #[serde(default)]
+    pub primed: bool,
+    /// Keys of the entries seen, those longest off the feed first.
     #[serde(default)]
     pub seen: VecDeque<String>,
     /// When it was last checked (Unix seconds), whatever came of it.
@@ -276,17 +280,39 @@ pub(crate) struct Store {
     file: PathBuf,
     pub(crate) states: Mutex<BTreeMap<u32, FeedState>>,
     /// Feeds being checked now, so the timer and a click don't check one twice at once.
-    pub(crate) busy: Mutex<std::collections::HashSet<u32>>,
+    pub(crate) busy: Mutex<HashSet<u32>>,
+    /// Held while the file is written: two checks ending together must not write it at once.
+    saving: Mutex<()>,
+}
+
+/// A feed marked as being checked, until dropped: however the check ends, it can be checked again.
+struct Busy(Manager, u32);
+
+impl Busy {
+    fn mark(m: &Manager, id: u32) -> Option<Busy> {
+        m.0.feeds.busy.lock().unwrap().insert(id).then(|| Busy(m.clone(), id))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0 .0.feeds.busy.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.1);
+    }
 }
 
 impl Store {
     pub(crate) fn load(data_dir: &Path) -> Store {
         let file = data_dir.join("feeds.json");
-        let states = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Store { file, states: Mutex::new(states), busy: Mutex::default() }
+        let mut states: BTreeMap<u32, FeedState> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // From before `primed` was kept: read once, if anything was seen or its check went well.
+        for st in states.values_mut() {
+            st.primed |= !st.seen.is_empty() || st.checked.is_some() && st.error.is_none();
+        }
+        Store { file, states: Mutex::new(states), busy: Mutex::default(), saving: Mutex::default() }
     }
 
     fn save(&self) {
+        let _one = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let bytes = serde_json::to_vec_pretty(&*self.states.lock().unwrap_or_else(|p| p.into_inner()));
         if let Ok(b) = bytes {
             if let Err(e) = crate::store::write_atomic(&self.file, &b) {
@@ -358,28 +384,31 @@ impl Manager {
         self.0.feeds.states.lock().unwrap().clone()
     }
 
-    /// Check feed `id` now: add each new entry that matches. Errors are kept in its state too.
+    /// Check feed `id` now: add each new entry that matches. Errors are kept in its state too. The
+    /// check goes on to its end when its caller leaves (a window that was closed).
     pub async fn check_feed(&self, id: u32) -> Result<Checked> {
         let Some(def) = self.settings().feeds.into_iter().find(|f| f.id == id) else { bail!("there is no feed {id}") };
-        if !self.0.feeds.busy.lock().unwrap().insert(id) {
-            bail!("{} is being checked already", def.name);
-        }
-        let r = self.check_feed_inner(&def).await;
-        self.0.feeds.busy.lock().unwrap().remove(&id);
-        {
-            let mut states = self.0.feeds.states.lock().unwrap();
-            let st = states.entry(id).or_default();
-            st.checked = Some(now());
-            st.error = r.as_ref().err().map(|e| format!("{e:#}"));
-        }
-        self.0.feeds.save();
-        r
+        let Some(busy) = Busy::mark(self, id) else { bail!("{} is being checked already", def.name) };
+        let me = self.clone();
+        let check = tokio::spawn(async move {
+            let _busy = busy;
+            let r = me.check_feed_inner(&def).await;
+            {
+                let mut states = me.0.feeds.states.lock().unwrap();
+                let st = states.entry(id).or_default();
+                st.checked = Some(now());
+                st.error = r.as_ref().err().map(|e| format!("{e:#}"));
+            }
+            me.0.feeds.save();
+            r
+        });
+        check.await.map_err(|e| anyhow!("the check stopped: {e}"))?
     }
 
     async fn check_feed_inner(&self, def: &FeedDef) -> Result<Checked> {
         let (title, entries) = self.fetch_feed(&def.url).await?;
-        // Which entries are new, decided and remembered under the lock; the adding after.
-        let (first, fresh) = {
+        // Which entries are new is decided under the lock; the adding after.
+        let (first, new, wanted) = {
             let mut states = self.0.feeds.states.lock().unwrap();
             let st = states.entry(def.id).or_default();
             if st.url != def.url.trim() {
@@ -387,33 +416,48 @@ impl Manager {
                 // rule applies again.
                 *st = FeedState { url: def.url.trim().to_string(), ..Default::default() };
             }
-            let first = st.checked.is_none() || st.seen.is_empty() && st.taken.is_empty();
+            let first = !std::mem::replace(&mut st.primed, true);
             st.title = title;
-            let mut fresh = Vec::new();
+            let known: HashSet<String> = st.seen.iter().cloned().collect();
+            // What the feed still lists goes to the back, so that what is forgotten is always
+            // something it no longer lists.
+            let listed: HashSet<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+            st.seen.retain(|k| !listed.contains(k.as_str()));
+            let (mut new, mut wanted, mut looked_at) = (0, Vec::new(), HashSet::new());
             for e in &entries {
-                if st.seen.contains(&e.key) {
+                if !looked_at.insert(e.key.as_str()) {
                     continue;
                 }
+                if !known.contains(&e.key) {
+                    new += 1;
+                    // One to be added counts as seen once that is done, not before: reIDM may be
+                    // closed in between, and nobody would have it.
+                    if (!first || def.take_existing) && e.link.is_some() && matches(&e.title, &def.include, &def.exclude) {
+                        wanted.push(e.clone());
+                        continue;
+                    }
+                }
                 st.seen.push_back(e.key.clone());
-                fresh.push(e.clone());
             }
-            while st.seen.len() > KEPT {
+            while st.seen.len() > KEPT.max(entries.len()) {
                 st.seen.pop_front();
             }
-            (first, fresh)
+            (first, new, wanted)
         };
-        let mut out = Checked { entries: entries.len(), new: fresh.len(), added: 0, first };
+        let mut out = Checked { entries: entries.len(), new, added: 0, first };
         if first && !def.take_existing {
             tracing::info!("feed {}: first check, {} entries remembered", def.name, entries.len());
             return Ok(out);
         }
         // Oldest first, as feeds list newest first: the queue then keeps the feed's order.
-        for e in fresh.into_iter().rev() {
-            let Some(link) = e.link.clone().filter(|_| matches(&e.title, &def.include, &def.exclude)) else { continue };
+        for e in wanted.into_iter().rev() {
+            let Some(link) = e.link.clone() else { continue };
             let req = Request { url: link.clone(), dir: def.dir.clone().filter(|d| !d.as_os_str().is_empty()), ..Default::default() };
             let opts = AddOptions { queue: def.queue, ..Default::default() };
             let me = self.clone();
             let added = tokio::task::spawn_blocking(move || me.add_with(req, opts)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);
+            // The folder can't be written (a drive that isn't there now): tried again next time.
+            let for_now = added.as_ref().is_err_and(|e| e.downcast_ref::<std::io::Error>().is_some());
             let taken = match &added {
                 Ok(o) => {
                     out.added += 1;
@@ -424,6 +468,11 @@ impl Manager {
             tracing::info!("feed {}: {} — {}", def.name, e.title, taken.error.as_deref().unwrap_or("added"));
             let mut states = self.0.feeds.states.lock().unwrap();
             let st = states.entry(def.id).or_default();
+            if !for_now {
+                st.seen.push_back(e.key.clone());
+            }
+            // What an earlier try said of it is out of date.
+            st.taken.retain(|t| t.id.is_some() || t.url != taken.url);
             st.taken.push_front(taken);
             st.taken.truncate(RECENT);
         }

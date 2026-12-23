@@ -69,8 +69,9 @@ Copy address, **Properties…**, Remove from list, and Remove and delete the fil
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
 drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
 Removing an *unfinished* download deletes what it has so far, whichever button you take; reIDM
-says how much that is and asks first. A search or a category unselects what it hides, so nothing
-you can't see is removed along.
+says how much that is and asks first. It has no file in your folder yet: one of its name there,
+the browser's own copy perhaps, is not touched. A search or a category unselects what it hides, so
+nothing you can't see is removed along.
 
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
@@ -97,8 +98,8 @@ If the service stops while the window is open (*Background service not running*,
 **Start it again** beside it does; downloads carry on from where they were with *Resume*.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
-sleep, hibernate or shut down the computer once nothing is downloading or waiting (paused, failed
-and sharing torrents don't count). It waits until something has run since you chose it, so
+sleep, hibernate or shut down the computer once nothing is downloading, waiting or being extracted
+(paused, failed and sharing torrents don't count). It waits until something has run since you chose it, so
 choosing *Shut down* with nothing to do doesn't shut the computer down a minute later. A
 60-second countdown with **Cancel** comes up first, and the window comes to the front for it;
 anything starting again stops the countdown. It happens once, and the choice goes back to *Do
@@ -166,6 +167,7 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
   padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
+  A name another file has already gets the video's id and format added.
 
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
@@ -199,7 +201,8 @@ Every download is split into parts fetched in parallel — 8 connections by defa
 a connection finishes its part early, it takes over half of whatever part has the most left. A
 server that refuses extra connections just ends up with fewer; the download carries on — and
 reIDM remembers it: the next download from that server opens only as many connections as worked,
-for two weeks, rather than being refused again. `reidm hosts` lists what it has learnt.
+for two weeks, rather than being refused again. A server that is too busy for anyone for a moment
+teaches nothing. `reidm hosts` lists what it has learnt.
 
 **Properties** (double-click a running download, or right-click › Properties) shows:
 
@@ -309,7 +312,8 @@ can't be in the list twice, whether its link is a magnet (in either form of its 
 `.torrent` from another site. The status column says
 *Downloading · 25 peers*; *Transfer rate* shows the upload beside the download (*↑ 120 KB/s*).
 Properties shows its info hash, what it has uploaded, its share ratio, its peers and — for a
-torrent of several files — each file's progress.
+torrent of several files — each file's progress. A torrent that has brought nothing for three minutes
+goes on looking, but no longer counts as one of the downloads running at once, so it holds up no other.
 
 **Choosing its files again.** In Properties (or right-click › **Choose files…**), tick or untick
 a torrent's files and **Apply**. A file ticked later is downloaded, even after the torrent has
@@ -438,7 +442,8 @@ raised or set to 0.
 
 **Wait while the connection is metered** (Options › Advanced): when Windows, or NetworkManager on
 Linux, marks the connection as metered — a phone's hotspot, a capped mobile plan — downloads wait,
-and carry on by themselves on an unmetered one. reIDM asks the system once a minute. macOS doesn't
+and carry on by themselves on an unmetered one. Finished torrents stop sharing meanwhile too. reIDM
+asks the system once a minute. macOS doesn't
 say whether a connection is metered, so there this does nothing.
 
 **The browser's sign-in cookies** (Options › Advanced › *Use the browser's sign-in cookies only
@@ -568,7 +573,8 @@ the filter can be tried. **Save**, then **Check now** to check at once.
 
 The **first check** only remembers what the feed lists, so adding a podcast doesn't download every
 past episode — tick *On the first check, also take what is already there* to take those too. From
-then on each entry is taken once, even across restarts. The window shows when each feed was last
+then on each entry is taken once, even across restarts. One that can't be added for now, because
+its folder's drive isn't there, is tried again at the next check. The window shows when each feed was last
 checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
 podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
 `.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
@@ -623,6 +629,9 @@ server that lets in fewer sessions gets every part through the ones it allows, a
 its limit for next time; a server that can't restart a transfer part way gets one connection. A
 broken download resumes where it stopped. reIDM notes the file's size and date on the server, and
 refuses to continue onto a file that has changed since.
+
+Over several connections, one that breaks or is refused is tried again as often as Options says
+(*Retries*). A server that goes quiet is given up on after the time it has to answer.
 
 To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
 (they are kept with the download, as part of its address). Without them reIDM signs in as
