@@ -726,6 +726,15 @@ async function openPage(url) {
   await cdp.send('Page.enable', {}, page);
   await cdp.send('Runtime.enable', {}, page);
   await sleep(1500);
+  // Loaded and drawn twice: before that a click falls on nothing, as it did on a machine that had
+  // just started the browser for the first time.
+  await Promise.race([
+    evalPage(`new Promise((done) => {
+      const drawn = () => requestAnimationFrame(() => requestAnimationFrame(() => done(1)));
+      document.readyState === 'complete' ? drawn() : addEventListener('load', drawn, { once: true });
+    })`).catch(() => {}),
+    sleep(15000),
+  ]);
 }
 
 /** Close every test page (the extension's own pages stay), so none of them is still talking. */
@@ -784,8 +793,16 @@ async function deleteItem(it) {
 async function click(selector, modifiers = 0) {
   const box = await evalPage(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   if (!box) throw new Error(`no ${selector} on ${await evalPage('location.href')}`);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await cdp.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1, modifiers }, page);
+  // Pressed again when the page never saw it: the browser drops input while it is still starting.
+  await evalPage(`(window.pressSeen = 0, addEventListener('mousedown', () => { window.pressSeen = 1; }, { capture: true, once: true }))`);
+  for (let i = 0; i < 5; i++) {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cdp.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1, modifiers }, page);
+    }
+    // No answer: the click has taken the page away, so it was seen.
+    const seen = await Promise.race([evalPage('window.pressSeen').catch(() => 1), sleep(1000).then(() => 1)]);
+    if (seen !== 0) return;
+    await sleep(500);
   }
 }
 
