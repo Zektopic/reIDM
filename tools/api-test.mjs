@@ -34,6 +34,7 @@ const F = Buffer.alloc(MiB / 2);
 for (let i = 0; i < F.length; i++) F[i] = (i * 31 + 7) & 0xff;
 const SLOW = Buffer.alloc(3 * MiB);
 for (let i = 0; i < SLOW.length; i++) SLOW[i] = (i * 17 + 3) & 0xff;
+const LONG = Buffer.concat([SLOW, SLOW, SLOW, SLOW]);
 const GOOD = crypto.createHash('sha256').update(F).digest('hex');
 
 function serve(buf, req, res, pace) {
@@ -61,6 +62,12 @@ const site = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/f.bin') return serve(F, req, res, false);
   if (u.pathname === '/slow.bin') return serve(SLOW, req, res, true);
+  if (u.pathname === '/private.bin') {
+    if (req.headers.authorization === `Basic ${Buffer.from('me:s3cret').toString('base64')}`) return serve(F, req, res, false);
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="nas"' });
+    return res.end();
+  }
+  if (u.pathname === '/long.bin') return serve(LONG, req, res, true);
   res.writeHead(404); res.end();
 });
 
@@ -89,9 +96,13 @@ const env = {
   PATH: `${path.join(run, 'bin')}${path.delimiter}${process.env.PATH}`,
   RUST_LOG: 'reidm=warn,reidm_core=warn',
 };
-const svc = spawn(BIN, ['daemon', '--dir', dl], { env, stdio: ['ignore', 'ignore', 'pipe'] });
 let svcErr = '';
-svc.stderr.on('data', (d) => (svcErr += d));
+function startService() {
+  const p = spawn(BIN, ['daemon', '--dir', dl], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  p.stderr.on('data', (d) => (svcErr += d));
+  return p;
+}
+let svc = startService();
 let token = null;
 const failures = [];
 const check = (what, ok, why = '') => { console.log(ok ? 'PASS' : 'FAIL', what, ok ? '' : why); if (!ok) failures.push(`${what}: ${why}`); };
@@ -115,8 +126,9 @@ async function until(what, fn, ms = 20000) {
 async function done(id, ms = 30000) {
   return until(`#${id} done`, async () => { const it = await item(id); return it && ['Done', 'Failed'].includes(it.status.state) ? it : null; }, ms);
 }
-const cli = (args) => new Promise((resolve) => {
+const cli = (args, input) => new Promise((resolve) => {
   const p = spawn(BIN, args, { env });
+  if (input !== undefined) p.stdin.end(input);
   let out = '';
   p.stdout.on('data', (d) => (out += d));
   p.stderr.on('data', (d) => (out += d));
@@ -237,7 +249,39 @@ try {
     check('and only once', (await enter()).status === 401);
   }
 
+  // 10. A site that asks for a user name and password: saved from the command line, used for that
+  // site, and never shown again.
+  const nas = `http://127.0.0.1:${SITE}`;
+  const locked = await done(await add({ url: `${nas}/private.bin` }));
+  check('a site that wants a password says so', /user name and password/.test(locked.status.error || ''), JSON.stringify(locked.status));
+  const set = await cli(['sign-in', 'set', nas, 'me'], 's3cret\n');
+  check('cli sign-in set saves it', set.code === 0 && set.out.includes('saved for me'), set.out);
+  await api('POST', `/api/downloads/${locked.id}/resume`);
+  const opened = await done(locked.id);
+  check('the download goes through with it', opened.status.state === 'Done' && fs.readFileSync(opened.path).equals(F), JSON.stringify(opened.status));
+  const shown = JSON.stringify((await api('GET', '/api/settings')).body) + JSON.stringify(opened) + (await cli(['sign-in'])).out + (await cli(['export', '--full', '--with-passwords'])).out;
+  check('and is never shown again', shown.includes(nas) && !shown.includes('s3cret') && !shown.includes(Buffer.from('me:s3cret').toString('base64')));
+  check('cli sign-in remove forgets it', (await cli(['sign-in', 'remove', nas])).code === 0 && (await api('GET', '/api/settings')).body.sign_ins.length === 0);
+
+  // 11. Killed, as by a power cut, and started again: the download goes on by itself, from where
+  // it was, and the paused one stays paused.
+  const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
+  const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
+  await api('POST', `/api/downloads/${held}/pause`);
+  await until('progress in the saved list', () => JSON.parse(fs.readFileSync(path.join(data, 'downloads.json'), 'utf8')).items[cut]?.downloaded > 0);
+  svc.kill('SIGKILL');
+  await until('it has gone', () => svc.exitCode !== null || svc.signalCode !== null);
+  svc = startService();
+  await until('the service again', async () => { try { return (await fetch(`http://127.0.0.1:${UI}/ext/ping`)).ok; } catch { return false; } });
+  token = fs.readFileSync(path.join(data, 'api-token'), 'utf8').trim();
+  const kept = (await item(cut)).downloaded;
+  const icut = await done(cut);
+  check('a download goes on after a crash, by itself', icut.status.state === 'Done' && kept > 0 && fs.readFileSync(icut.path).equals(LONG), `${icut.status.state}, ${kept} kept`);
+  check('a paused one stays paused', (await item(held)).status.state === 'Paused');
+
   await api('POST', '/api/shutdown');
+  await until('the service ends', () => svc.exitCode !== null);
+  check('a proper end is not counted as a crash', !fs.existsSync(path.join(data, 'starts')));
 } catch (e) {
   failures.push(String(e));
   console.error('ERROR', e);

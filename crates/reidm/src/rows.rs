@@ -54,6 +54,10 @@ pub struct Row<'a> {
     /// Stopped because a drive is too full; it carries on by itself when there is room.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_space: bool,
+    /// It failed for a reason that may pass, and is started again by itself at this time (unix
+    /// seconds); `note` says why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<u64>,
     /// Connections transferring right now, for the "Downloading (8)" status.
     pub connections: usize,
     /// This download's own number of connections, when one was chosen for it.
@@ -109,6 +113,7 @@ impl<'a> Row<'a> {
             order: it.order,
             checksum_ok: it.checksum_ok,
             waiting_for_space: it.waiting_for_space,
+            retry_at: it.retry_at(),
             connections: it.segments().iter().filter(|s| s.active).count(),
             max_connections: it.max_connections,
             active_secs: it.active_secs,

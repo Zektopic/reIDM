@@ -355,3 +355,42 @@ async fn a_file_of_another_size_than_the_browsers_is_refused() {
     let r = m.add_checked(ask(), AddOptions { expect_size: Some(5000), ..Default::default() }).await.unwrap();
     assert_eq!(ended(&m, r.id).await.status, Status::Done);
 }
+
+// ── names ────────────────────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_gets_the_name_the_server_gives_it_and_the_type_it_has() {
+    // The path, what the server says of the file there, and the name it is to have.
+    let cases: [(&str, &[u8], &str); 8] = [
+        ("/get?id=1", "Content-Disposition: attachment; filename=\"résumé.pdf\"\r\n".as_bytes(), "résumé.pdf"),
+        ("/get?id=2", b"Content-Disposition: attachment; filename=\"caf\xe9.pdf\"\r\n", "café.pdf"),
+        ("/get?id=3", b"Content-Disposition: attachment; filename=\"a%20b.zip\"\r\n", "a b.zip"),
+        ("/get?id=4", b"Content-Disposition: attachment; filename=\"report\"\r\nContent-Type: application/pdf; charset=binary\r\n", "report.pdf"),
+        ("/latest", b"Content-Type: audio/ogg\r\n", "latest.ogg"),
+        ("/download.php?id=5", b"Content-Type: application/pdf\r\n", "download.pdf"),
+        ("/data", b"Content-Type: application/octet-stream\r\n", "data"),
+        ("/setup.v2", b"Content-Type: application/zip\r\n", "setup.v2"),
+    ];
+    let srv = http(move |a, _, s| {
+        let head = cases.iter().find(|(p, ..)| *p == a.path.trim_end_matches("&mine")).unwrap().1;
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n");
+        let _ = s.write_all(head);
+        let _ = s.write_all(b"\r\nok");
+    });
+    // Pasted (asked about when it runs), and handed over with a check.
+    for checked in [false, true] {
+        let (m, _d, dl) = manager(if checked { "names-checked" } else { "names" });
+        for (path, _, name) in cases {
+            let req = Request { url: srv.url(path), ..Default::default() };
+            let id = if checked { m.add_checked(req, AddOptions::default()).await.unwrap().id } else { m.add(req).unwrap() };
+            let it = ended(&m, id).await;
+            assert_eq!(it.status, Status::Done);
+            assert_eq!(it.path.file_name().unwrap().to_str().unwrap(), name, "{path}, checked: {checked}");
+            // In its type's folder, as if the address had said so.
+            assert_eq!(it.path.parent().unwrap(), m.settings().folder_for(name), "{path}");
+        }
+        // A name somebody chose stays as it is.
+        let id = m.add(Request { url: srv.url("/get?id=4&mine"), filename: Some("mine".into()), dir: Some(dl), ..Default::default() }).unwrap();
+        assert_eq!(ended(&m, id).await.path.file_name().unwrap(), "mine");
+    }
+}

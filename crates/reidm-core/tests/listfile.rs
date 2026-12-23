@@ -20,6 +20,7 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
         format: FORMAT.into(),
         version: 1,
         exported: 1_790_000_000,
+        passwords_left_out: 0,
         downloads: vec![
             Entry { url: "https://example.com/done.iso".into(), path: dl.join("done.iso"), done: true, size: Some(14), added: 1_700_000_000, finished_at: Some(1_700_000_100), ..Default::default() },
             Entry { url: "https://example.com/later.zip?b=2&a=1".into(), path: dl.join("later.zip"), speed_limit: Some(100_000), max_connections: Some(3), scheduled: true, ..Default::default() },
@@ -45,7 +46,7 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
     assert_eq!(r.already, 4);
 
     // Exported and taken to "another computer": the same list.
-    let back = a.export_list();
+    let back = a.export_list(false);
     assert_eq!(back.format, FORMAT);
     assert_eq!(back.downloads.len(), 4);
     assert!(back.downloads.iter().all(|e| !serde_json::to_string(e).unwrap().contains("cookie")));
@@ -60,6 +61,7 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
         format: FORMAT.into(),
         version: 1,
         exported: 0,
+        passwords_left_out: 0,
         downloads: vec![
             Entry { url: "https://example.com/many.zip".into(), path: dl.join("many.zip"), max_connections: Some(1_000_000_000), ..Default::default() },
             Entry { url: "https://example.com/folder.zip".into(), path: dir.join("Documents"), done: true, ..Default::default() },
@@ -85,5 +87,26 @@ async fn a_whole_list_comes_back_as_it_was_and_removed_files_go_to_the_trash() {
         assert_eq!(std::fs::read(dir.join("home-data/Trash/files/done.iso")).unwrap(), b"finished bytes");
         assert!(std::fs::read_to_string(dir.join("home-data/Trash/info/done.iso.trashinfo")).unwrap().contains("/dl/done.iso"));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exported_list_leaves_out_the_passwords_in_addresses_unless_asked() {
+    let dir = std::env::temp_dir().join(format!("reidm-listpw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let m = Manager::open(&dir.join("a"), dir.join("dl"), 4).unwrap();
+    let later = reidm_core::AddOptions { later: true, ..Default::default() };
+    for url in ["ftp://me:s%40cret@ftp.example.org/f.iso", "https://example.com/plain.zip?a=1", "ftp://anna@ftp.example.org/g.iso"] {
+        m.add_with(reidm_core::Request { url: url.into(), ..Default::default() }, later).unwrap();
+    }
+    let list = m.export_list(false);
+    let text = serde_json::to_string(&list).unwrap();
+    assert!(!text.contains("cret") && text.contains("ftp://me@ftp.example.org/f.iso"), "{text}");
+    assert_eq!(list.passwords_left_out, 1);
+    assert_eq!(list.downloads[1].url, "https://example.com/plain.zip?a=1", "the others as they are");
+    let whole = m.export_list(true);
+    assert_eq!((whole.downloads[0].url.as_str(), whole.passwords_left_out), ("ftp://me:s%40cret@ftp.example.org/f.iso", 0));
+    // The one without its password is still the same download.
+    assert_eq!(m.import_list(&list).unwrap().already, 3);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -411,7 +411,8 @@ async fn fetch(client: &reqwest::Client, u: &Url) -> Result<Fetched> {
         .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
         .timeout(Duration::from_secs(20))
         .send()
-        .await?;
+        .await
+        .map_err(|e| crate::trouble::Trouble::broken(u.as_str(), e))?;
     let final_url = resp.url().clone();
     let status = resp.status();
     if !status.is_success() {

@@ -117,14 +117,26 @@ it to see which extension that was (*Prism 1.3.1*, *MDM 0.6.0*).
 file at that address (a new version, a different size). reIDM stopped instead of joining the two.
 Choose **Restart** (right-click) to fetch the new one from the start.
 
-**A stopped download fails with `403`, `404` or `410` when resumed.** Its link has expired — signed
-CDN links often last minutes or hours. Use **Refresh download address…** and either paste a fresh
+**"The link has expired", or "the file is not at this address any more".** Signed links often last
+minutes or hours. Use **Refresh download address…** and either paste a fresh
 link or click the download link in the browser again; reIDM continues where it stopped.
 
-**The browser can download it, but reIDM gets `403`.** The site wants something the browser sends:
-cookies, a referrer, or a particular user agent. Downloads handed over by the extension carry all
-three. From the command line, pass `--cookie` and `--referer` to `reidm get`, or add the link
+**The browser can download it, but "the site refuses this link (HTTP 403)".** The site wants
+something the browser sends: cookies, a referrer, or a particular user agent. Downloads handed over by the
+extension carry all three; a pasted link has only the user agent. From the command line, pass `--cookie` and `--referer` to `reidm get`, or add the link
 through the browser (right-click › *Download with reIDM*).
+
+**reIDM can't connect, although the browser can.** The message says what it met; the service's log has
+the rest.
+
+| It says | What to do |
+|---|---|
+| *… could not be found* | the name in the address is wrong, or the computer is offline |
+| *this computer does not let reIDM connect* | a firewall or security program blocks it: allow `reidm` (`reidm.exe`) there. That is the service, not the window |
+| *the proxy … does not answer* | the proxy set in Options › Network isn't running |
+| *the certificate of … was issued by somebody this computer doesn't know* | something between you and the site opens the connection: a security program or a company's network. reIDM trusts what the system trusts, so its certificate has to be installed there, not only in a browser; quit reIDM completely and start it again afterwards. If you know of no such thing, don't download from there |
+| *the certificate of … has expired*, *… is another site's* | the site's own mistake, or a sign-in page of the network you are on: open the site in the browser |
+| *… does not take the connection*, *… does not answer* | the site is down, or a VPN, a proxy or a security program is in the way |
 
 **A YouTube download fails.** Its error is yt-dlp's own, in the list's tooltip and in
 Properties:
@@ -204,7 +216,10 @@ window or with `reidm when-done none`, and is forgotten when reIDM stops. If it 
 the status banner says why the system refused (on Linux, logind's permission for the session).
 
 **Resume capability: No.** The server doesn't serve byte ranges. The download uses one connection,
-and stopping it means starting again. Nothing in reIDM can change that.
+and stopping it means starting again. Nothing in reIDM can change that. Some servers promise ranges
+and then don't give them: reIDM notices and fetches the file over one connection. If a server stops
+giving them part way (*the server now sends this file only whole*), what is here is kept: try again
+later, or restart the download.
 
 **It's slower than expected.**
 

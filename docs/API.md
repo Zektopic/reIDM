@@ -124,7 +124,7 @@ Every download, in the order they were added. Cookies are never included.
 | `path` | where the finished file goes; while it runs, the data is in the temporary folder |
 | `size` | total bytes, or `null` while unknown |
 | `downloaded` | bytes so far |
-| `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}` |
+| `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}`: what happened and what to do about it, for people to read; it never contains the address |
 | `segments` | the byte ranges (`end` inclusive) and each one's progress; `active` while a connection is writing to it |
 | `resumable` | whether the server serves byte ranges |
 | `added`, `last_try`, `finished_at` | Unix times, in seconds |
@@ -134,7 +134,8 @@ Every download, in the order they were added. Cookies are never included.
 | `order` | its place in the queue: of the downloads waiting, the lowest starts first (see [Queue order](#queue-order)) |
 | `checksum_ok` | `true`/`false` once the finished file has been checked against `request.checksum`; left out when there was none |
 | `waiting_for_space` | stopped because a drive is too full; it carries on by itself when there is room (see [Not enough space](#not-enough-space)). Left out when not |
-| `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space |
+| `retry` | it failed for a reason that may pass (from 0.31): `{"at": 1766480000, "tries": 1, "had": 0}`. While it is `Paused` it is started again by itself at `at`; `tries` counts the failures in a row, `had` is what it had at the last. Left out when not |
+| `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space or to be tried again |
 | `queue` | with `scheduled`: the number of its [named queue](#get-apiqueues); left out for *Download Later* |
 | `max_connections` | its own number of [connections](#per-download-connections), when one was chosen |
 | `active_secs` | the seconds it has spent downloading, over every run |
@@ -183,7 +184,7 @@ of downloads removed since in `removed`. When the cursor is too old, or from bef
 restarted, the answer is the whole list again with `"full": true`: replace what you had.
 
 Rows carry `order`, `checksum_ok` (`null` when there is no checksum to check) and, when set,
-`waiting_for_space`. The service rebuilds only the rows of the downloads that changed since the
+`waiting_for_space` or `retry_at` (when a failed one is started again). The service rebuilds only the rows of the downloads that changed since the
 last request (`Manager::changed_since`), so with 50,000 downloads and one running a poll costs
 about what it does with five.
 
@@ -517,6 +518,10 @@ a new speed limit included, to transfers already running.
 | `keep_awake` | keep the computer from sleeping while a download transfers (not while only seeding); let go 30 s after the last one |
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
+| `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
+| `sign_ins` | user names and passwords for sites that ask for them (HTTP Basic, FTP), all at once (from 0.31): `[{ "site": "https://nas.example.com", "user": "me", "password": "…" }]`, one for each site (scheme, name and port). `password` left out keeps the one saved for that site and user; the answer never includes passwords |
+| `user_agent` | what reIDM calls itself to servers when the request doesn't say (from 0.31). `""`: as the browser that last checked in with reIDM's extension, else `Mozilla/5.0 (compatible; reIDM/…)` |
+| `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |
 | `aria2_rpc`, `aria2_port`, `aria2_secret`, `aria2_web_pages` | aria2's JSON-RPC (off, 6800): see [aria2 RPC](#aria2-rpc). A secret is made when it is first turned on; a new one must be at least 16 characters without spaces, a port 1024 or above. Changing any of them restarts the listener before the answer (from 0.10) |
 | `click_n_load` | answer Click'n'Load on port 9666 (off) (from 0.10) |
 | `browser_cookies` | which sites the browser's sign-in cookies are used for (from 0.21): `{ "mode": "all" \| "only" \| "except" \| "none", "sites": ["example.com"] }` (a site covers its subdomains). Others' downloads arrive without the browser's cookies |
@@ -644,7 +649,9 @@ The whole list as JSON, to import on this computer or another:
 ```
 
 Also `referer`, `media`, `torrent_files`, `checksum` and `queue` (a named queue, by name). No
-cookies or user agent; a password that is part of an address stays in it.
+cookies or user agent. The password in an address (`ftp://me:password@…`) is left out, and
+`passwords_left_out` says of how many addresses (from 0.31); `&passwords=true` keeps them. The plain list
+does the same, and says so in a comment.
 
 #### `POST /api/import`
 

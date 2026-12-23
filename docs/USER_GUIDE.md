@@ -106,11 +106,11 @@ taskbar and the docks of Ubuntu, KDE and other Linux desktops that show a progra
 reIDM installed from the `.deb`).
 
 If the service stops while the window is open (*Background service not running*, top right),
-**Start it again** beside it does; downloads carry on from where they were with *Resume*.
+**Start it again** beside it does; downloads carry on from where they were.
 
 **When everything is done** (Downloads › *When done*, or the icon's menu): do nothing, exit reIDM,
 sleep, hibernate or shut down the computer once nothing is downloading, waiting or being extracted
-(paused, failed and sharing torrents don't count). It waits until something has run since you chose it, so
+(paused, failed and sharing torrents don't count; one that reIDM tries again later does). It waits until something has run since you chose it, so
 choosing *Shut down* with nothing to do doesn't shut the computer down a minute later. A
 60-second countdown with **Cancel** comes up first, and the window comes to the front for it;
 anything starting again stops the countdown. It happens once, and the choice goes back to *Do
@@ -261,10 +261,16 @@ teaches nothing. `reidm hosts` lists what it has learnt.
 - Pause/Resume, Open folder, Refresh address…, and Restart.
 
 **Pausing and resuming.** *Pause* stops a download; *Resume* continues from where it stopped, even
-after a restart of the computer. (Downloads that were running then are listed as paused: *Downloads ›
-Resume all* starts them.) reIDM remembers each part's progress every few seconds, and if the
+after a restart of the computer. reIDM remembers each part's progress every few seconds, and if the
 partial file on disk turns out to be shorter than its records — power loss, the file deleted — it
 starts that download over rather than leave a hole.
+
+**After a restart.** What was running or waiting when the computer or reIDM was shut down, or crashed,
+carries on by itself when reIDM starts again (at sign-in, if it starts then). What you paused stays
+paused, and a queue with hours of its own carries on only within them. If reIDM itself ends
+unexpectedly three times in a row soon after starting, it leaves the downloads paused and says so in the
+window, since one of them may be the cause. Options › Advanced › *Carry on with downloads when reIDM
+starts* turns all this off; they are then listed as paused.
 
 **When the file changed on the server.** When reIDM resumes, it tells the server which version of
 the file it had (`If-Range`) and checks the total size. If the server now has a different file,
@@ -275,7 +281,15 @@ splicing two versions together. Use **Restart** to fetch the new version.
 **Retrying.** A connection that drops is retried five times, waiting 3 seconds, then twice as long
 each time (up to a minute). A server that stops sending entirely for 60 seconds counts as a dropped
 connection, and one that doesn't answer within 30 seconds too. All four numbers are in the
-Advanced settings (retries 0 means for ever).
+Advanced settings (retries 0 means for ever). A server that is busy or can't be reached when a
+download starts is asked again in the same way.
+
+When that doesn't help, the download gives its place to the next one and says *Trying again later*
+(hover over it for why and when): after 1, 5, 15, 30 and 60 minutes, then it has failed. Getting further
+starts the count again, *Resume* tries at once, and *Pause* leaves it to you. A download the server
+refuses (an expired link, a sign-in), whose file changed, whose checksum is wrong or that has no room on
+the disk is not tried again: it needs you. Videos and torrents have retries of their own. Options ›
+Advanced › *Try downloads that failed again later* turns this off.
 
 **How hard reIDM works.** The *performance* choice sets connections per download, downloads at the
 same time, the disk-write buffer and the peers per torrent together: *Light* (4, 2, 64 KiB, 40) for
@@ -312,9 +326,9 @@ or its icon is there.
 
 ## Expired links: refreshing the address
 
-Many download links stop working after a while — signed CDN links, session links. A stopped
-download whose link has expired can carry on from where it was with a fresh link to the same
-file: **right-click › Refresh download address…**
+Many download links stop working after a while — signed CDN links, session links. The download then
+fails with *the link has expired*, and keeps what it has: it can carry on from where it was with a
+fresh link to the same file: **right-click › Refresh download address…**
 
 - **Open the download page.** reIDM opens the page the download came from, when it knows it, and waits up
   to three minutes: click the link there again, and it becomes this download's new address.
@@ -672,8 +686,8 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
   (the `7zip` or `p7zip` package). Without it, Properties says so.
 - Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
   the other volumes are there too. Password-protected archives are left to you.
-- Nothing is written outside that folder: entries with `..`, absolute paths or links are skipped,
-  and an archive that says it holds more than the drive can spare is refused before anything is
+- Nothing is written outside that folder: entries stored with their full path (`C:\Users\…`, `/home/…`)
+  land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
 
 ## FTP
@@ -690,9 +704,9 @@ refuses to continue onto a file that has changed since.
 Over several connections, one that breaks or is refused is tried again as often as Options says
 (*Retries*). A server that goes quiet is given up on after the time it has to answer.
 
-To sign in, put the user name and password in the address: `ftp://me:password@ftp.example.org/file.iso`
-(they are kept with the download, as part of its address). Without them reIDM signs in as
-`anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+To sign in, save the user name and password for the server in Options › Network › *Site logins*, or put them
+in the address: `ftp://me:password@ftp.example.org/file.iso` (they are kept with the download then, as part
+of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
 proxy in Options is for web addresses.
 
 ## aria2 RPC and Click'n'Load
@@ -733,8 +747,8 @@ whole list saved by reIDM.
 **Tasks › Export the whole list (.json)…** also writes where each download is, whether it finished, and
 its queue and limits. Imported here or on another computer, a finished download whose file is there
 comes back as finished; the others come back paused, and start again from the beginning. Neither file
-holds cookies, nor the passwords in reIDM's settings; a password that is part of an address
-(`ftp://me:password@…`) stays in it.
+holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
+window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
 ## Options
 
@@ -774,6 +788,7 @@ or later.
 | Asking before each download | a reminder: this is set in the browser extension's options |
 | **Network** tab: | |
 | Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
+| Site logins | a user name and password for each site that asks for them (HTTP Basic, as a NAS does) or FTP server. The site is its scheme, name and port, `https://nas.example.com`, and the password goes to that very site only: not where it sends a download on, and never over `http://` when it was given for `https://`. Never shown again. A sign-in page on a web site is something else: start such downloads in the browser |
 | **Torrents** tab: | |
 | When a torrent is complete, Upload limit, Watched folder, Files to leave out | see [Torrents](#torrents) |
 
@@ -793,6 +808,8 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
+| Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
@@ -802,6 +819,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Remote control from the local network · Remote control's port | off · 61080 | see [Remote control from a phone](#remote-control-from-a-phone) |
 | Wait while the connection is metered | off | see [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections), as for the next two rows |
 | Data quota · Count the quota per month | 0 (none) · off | in MiB |
+| Introduce reIDM to sites as (User-Agent) | as your browser | for links that don't come from the browser, since many sites refuse a program they don't know. *As your browser* once reIDM's extension has been in touch; before that, by its own name. Videos: yt-dlp's own, unless you set one |
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
 | Extract archives when they finish | off | see [Archives](#archives) |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
@@ -859,6 +877,7 @@ In the data folder:
 | `gui.json`, `window.ron` | the window's own preferences; its size, place and columns |
 | `reidm.log`, `reidm.log.1` | the service's log, at most about 10 MB |
 | `stats.json`, `feeds.json`, `hosts.json` | the statistics; what each RSS feed has seen; how many connections each server allows |
+| `starts` | there for the first minutes of each start, to notice when reIDM keeps crashing |
 | `other-extensions.json` | choices made in other managers' extensions |
 | `get/` | what `reidm get` needs to carry on where it stopped |
 | `api-token` | the key the window uses to talk to the service (readable only by you) |
