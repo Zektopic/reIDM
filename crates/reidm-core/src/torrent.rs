@@ -299,9 +299,12 @@ impl Manager {
         let init = self
             .0
             .torrents
-            .get_or_try_init(|| async {                let settings = self.settings();
+            .get_or_try_init(|| async {
+                let settings = self.settings();
                 let dir = self.data_dir().join("torrents");
                 std::fs::create_dir_all(&dir)?;
+                let (me, saved) = (self.clone(), dir.join("session.json"));
+                tokio::task::spawn_blocking(move || me.mend_session(&saved)).await.map_err(|e| anyhow!("cannot read the torrent session: {e}"))?;
                 let dht = || librqbit::DhtSessionConfig {
                     persistence: Some(librqbit::dht::DhtPersistenceConfig { config_filename: Some(dir.join("dht.json")), ..Default::default() }),
                     ..Default::default()
@@ -349,6 +352,56 @@ impl Manager {
             .await
             .map_err(|_| anyhow!("the torrent engine did not start within {}s", OP_WAIT.as_secs()))??;
         Ok(s.clone())
+    }
+
+    /// Look over the engine's saved session before it is opened.
+    ///
+    /// One that can't be read (the engine writes it without flushing it, so a power cut can leave
+    /// it empty) would end every torrent at each start: it is put aside. Nothing is lost with it,
+    /// since the list knows each torrent's file and folder, and each is added again at its turn.
+    ///
+    /// A finished torrent whose files were deleted or moved since leaves the session, and stops
+    /// sharing. The engine creates the missing files again, empty, as soon as it restores it, and
+    /// would then download all of it anew, with the row saying finished all the while.
+    fn mend_session(&self, saved: &Path) {
+        let Ok(text) = std::fs::read(saved) else { return };
+        let mut session: serde_json::Value = match serde_json::from_slice(&text) {
+            Ok(v @ serde_json::Value::Object(_)) if v["torrents"].is_object() => v,
+            _ => {
+                let aside = saved.with_file_name(format!("session.json.damaged-{}", crate::now_secs()));
+                match std::fs::rename(saved, &aside) {
+                    Ok(()) => tracing::warn!("the torrent session's file was damaged, and is now {}: the torrents are added again from the list", aside.display()),
+                    Err(e) => tracing::warn!("the torrent session's file is damaged and can't be put aside: {e}"),
+                }
+                return;
+            }
+        };
+        let finished: Vec<_> = self.0.db.lock().unwrap().items.values().filter(|i| i.status == Status::Done && i.torrent.is_some()).cloned().collect();
+        let gone: HashMap<String, u64> = finished.iter().filter(|i| files_gone(i)).filter_map(|i| i.torrent.as_ref().map(|t| (t.info_hash.clone(), i.id))).collect();
+        let Some(torrents) = session["torrents"].as_object_mut().filter(|_| !gone.is_empty()) else { return };
+        let before = torrents.len();
+        torrents.retain(|_, t| !t["info_hash"].as_str().is_some_and(|h| gone.contains_key(&h.to_ascii_lowercase())));
+        if torrents.len() < before {
+            // Beside it and then in its place, so that a crash here can't damage it either.
+            let new = saved.with_file_name("session.json.new");
+            let written = serde_json::to_vec(&session).map_err(std::io::Error::from).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, saved));
+            if let Err(e) = written {
+                tracing::warn!("the torrent session can't be saved: {e}");
+            }
+        }
+        for id in gone.into_values() {
+            self.stop_sharing(id, "its files were deleted, moved or changed");
+        }
+    }
+
+    /// Mark a finished torrent as no longer shared, and say why in the log.
+    fn stop_sharing(&self, id: u64, why: &str) {
+        if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()).filter(|t| t.seeding) {
+            t.seeding = false;
+            t.peers = 0;
+            tracing::warn!("torrent {id} is no longer shared: {why}");
+        }
+        self.save();
     }
 
     /// Bring the session's torrents in line with the list after a start: ones the list no
@@ -762,6 +815,13 @@ impl Manager {
     pub async fn set_seeding(&self, id: u64, on: bool) -> Result<()> {
         let it = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
         let t = it.torrent.as_ref().filter(|_| it.status == Status::Done).context("only a finished torrent can be seeded")?;
+        if on {
+            let look = it.clone();
+            // The engine would create what is missing and download it all again.
+            if tokio::task::spawn_blocking(move || files_gone(&look)).await.unwrap_or(false) {
+                bail!("the files of this torrent were deleted, moved or changed, so there is nothing to share. Put them back where they were, or download it again");
+            }
+        }
         let s = self.session().await?;
         let h = match Self::handle(&s, &t.info_hash) {
             Some(h) => h,
@@ -1053,6 +1113,16 @@ fn choose_target(
     }
 }
 
+/// Whether a finished torrent's files are no longer there, whole, where reIDM put them. A look
+/// at the disk: not for an async task.
+fn files_gone(it: &Item) -> bool {
+    let Some(t) = &it.torrent else { return false };
+    let Some(folder) = t.folder.as_deref().or_else(|| it.path.parent()) else { return false };
+    // Padding between the files of some torrents is listed with them, but never written.
+    let padding = |p: &Path| p.starts_with(".pad") || p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("_____padding_file"));
+    t.files.iter().filter(|f| f.selected && f.size > 0).filter_map(|f| safe_relative_path(&f.path).map(|p| (p, f.size))).any(|(p, size)| !padding(&p) && !std::fs::metadata(folder.join(p)).is_ok_and(|m| m.len() == size))
+}
+
 /// Keep only strictly relative paths inside a torrent folder so tampered metadata or lists
 /// cannot touch files outside `folder`.
 fn safe_relative_path(raw: &str) -> Option<PathBuf> {
@@ -1168,6 +1238,12 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
                 let _ = bounded(s.unpause(&h)).await;
             }
             let st = h.stats();
+            // Finished, says the list, and yet it downloads: its files changed under it.
+            if !st.finished && matches!(st.state, librqbit::TorrentStatsState::Live) {
+                let _ = bounded(s.pause(&h)).await;
+                m.stop_sharing(id, "its files are no longer what was downloaded");
+                continue;
+            }
             changed |= m.record(id, &st);
             let uploaded = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or(0, |t| t.uploaded);
             let reached = ratio >= 0.0 && st.total_bytes > 0 && uploaded as f64 >= ratio * st.total_bytes as f64;

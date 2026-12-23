@@ -601,3 +601,68 @@ async fn torrents_put_in_the_watched_folder_are_added_once() {
     m.update_settings(SettingsPatch { torrent_watch_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
     assert_eq!(m.settings().torrent_watch_dir, None, "an empty folder turns the watch off");
 }
+
+/// A torrent's files deleted after it finished: a restart used to have the engine create them
+/// again, empty, and download the whole of it, while the row said finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_torrent_whose_files_were_deleted_does_not_download_itself_again() {
+    let dir = tmp("deleted");
+    std::fs::create_dir_all(dir.join("seeder")).unwrap();
+    std::fs::write(dir.join("seeder").join("payload.bin"), vec![7u8; 400_000]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&dir.join("seeder").join("payload.bin")).await;
+    let share = |m: &Manager| m.update_settings(SettingsPatch { seed_ratio: Some(-1.0), ..Default::default() }).unwrap();
+    let m = quiet_manager(&dir);
+    share(&m);
+    let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
+    let it = finished(&m, id).await;
+    assert!(it.torrent.as_ref().unwrap().seeding);
+    let saved = dir.join("state").join("torrents").join("session.json");
+    wait_for("the engine to save its session", || std::fs::read_to_string(&saved).is_ok_and(|t| t.contains(&hash))).await;
+    assert!(m.flush());
+    // As the program's end would leave it; the engine of this process lives on beside.
+    let after = AutoCleanDir::create(dir.join("after"));
+    std::fs::create_dir_all(after.join("torrents")).unwrap();
+    for f in ["downloads.json", "settings.json"] {
+        let _ = std::fs::copy(dir.join("state").join(f), after.join(f));
+    }
+    for f in std::fs::read_dir(dir.join("state").join("torrents")).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::copy(f.path(), after.join("torrents").join(f.file_name())).unwrap();
+    }
+    m.set_seeding(id, false).await.unwrap();
+    std::fs::remove_file(&it.path).unwrap();
+
+    let m2 = Manager::open(&after, dir.join("dl"), 4).unwrap();
+    share(&m2);
+    assert!(m2.get(id).unwrap().torrent.unwrap().seeding, "the list says it was shared");
+    m2.resume_seeding().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!it.path.exists(), "the file came back");
+    assert!(!m2.get(id).unwrap().torrent.unwrap().seeding, "nothing is shared any more");
+
+    // Asked to share it again, it says why it can't, and creates nothing either.
+    let e = m2.set_seeding(id, true).await.unwrap_err().to_string();
+    assert!(e.contains("download it again"), "{e}");
+    assert!(!it.path.exists());
+    // With the file put back it can.
+    std::fs::write(&it.path, vec![7u8; 400_000]).unwrap();
+    m2.set_seeding(id, true).await.unwrap();
+    assert!(m2.get(id).unwrap().torrent.unwrap().seeding);
+}
+
+/// A power cut can leave the engine's own file empty, since it is written without a flush. Every
+/// torrent then failed at each start until somebody deleted it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_session_file_is_put_aside() {
+    let dir = tmp("damaged");
+    std::fs::create_dir_all(dir.join("seeder")).unwrap();
+    std::fs::write(dir.join("seeder").join("payload.bin"), vec![9u8; 100_000]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&dir.join("seeder").join("payload.bin")).await;
+    let m = quiet_manager(&dir);
+    let torrents = dir.join("state").join("torrents");
+    std::fs::create_dir_all(&torrents).unwrap();
+    std::fs::write(torrents.join("session.json"), b"").unwrap();
+    let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
+    assert_eq!(finished(&m, id).await.status, Status::Done);
+    let names: Vec<String> = std::fs::read_dir(&torrents).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().any(|n| n.starts_with("session.json.damaged-")), "{names:?}");
+}
