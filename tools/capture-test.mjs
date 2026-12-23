@@ -61,7 +61,8 @@
 //      feed by its post, and never by an address a page made up;
 //      the button can be closed for a video and for a site, is an icon on a small video or by choice,
 //      goes in full screen, and can be off.
-//  18. links: one whose file type has a long name is taken on click.
+//  18. links: one whose file type has a long name is taken on click; the server's name for a file is
+//      the one it gets, unless the user or the page gave it another.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -228,6 +229,7 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 </body></html>`;
 const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:block;margin:4px;font:14px sans-serif}</style></head><body>
 <a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
+<a id="titled" href="/get/titled.zip">titled.zip (the server calls it something else)</a>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -378,6 +380,16 @@ const site = http.createServer((req, res) => {
       else res.end();
     };
     return tick();
+  }
+  if (u.pathname.startsWith('/get')) {
+    // A file whose address says nothing of its name; it takes a moment to say so when asked for its size.
+    const data = body(40 << 10, 42);
+    const head = { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="Report ${u.searchParams.get('id') || 'x'}.pdf"`, 'Accept-Ranges': 'bytes' };
+    if (req.method === 'HEAD') return void setTimeout(() => (res.writeHead(200, { ...head, 'Content-Length': data.length }), res.end()), 2500);
+    const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    const part = r ? data.subarray(Number(r[1]), r[2] ? Number(r[2]) + 1 : undefined) : data;
+    res.writeHead(r ? 206 : 200, { ...head, 'Content-Length': part.length, ...(r ? { 'Content-Range': `bytes ${r[1]}-${Number(r[1]) + part.length - 1}/${data.length}` } : {}) });
+    return res.end(part);
   }
   if (u.pathname === '/dl/refuse' && req.headers.range) {
     // reIDM checks with a ranged request; the browser's own request has none.
@@ -1634,6 +1646,55 @@ async function linkChecks() {
   check('a type with a long name on the list: the link is taken on click', !!got && !browserRequested('/files/model.safetensors'));
   await deleteItem(got);
   await inWorker(`chrome.storage.sync.set({ fileTypes: '${types}' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await nameChecks();
+}
+
+const ask = (on) => inWorker(`chrome.storage.sync.set({ askBeforeDownload: ${on} }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+/** The menu's *Download with reIDM* on a link of the open page `where`; not waited for. */
+const rightClick = (link, where) => inWorker(`chrome.tabs.query({}).then((t) => (reidm.onMenu({ menuItemId: 'reidm-link', linkUrl: '${link}' }, t.find((x) => x.url.endsWith('${where}'))), true))`);
+/** The name `it` ends up with, once it is downloaded. */
+const nameOf = async (it) => {
+  const i = it && (await waitFor('it to finish', async () => (await reidmItems()).find((x) => x.id === it.id && x.status.state === 'Done')));
+  if (i) await deleteItem(i);
+  return i && path.basename(i.path);
+};
+
+/** The name of a file is the user's, else the page's, else the server's; the address's only without those. */
+async function nameChecks() {
+  await openPage(`${onRoot()}/links`);
+  let before = await ids();
+  await rightClick(`${onRoot()}/get?id=1`, '/links');
+  let name = await nameOf(await added(before));
+  check('right-click, no dialog: the server’s name', name === 'Report 1.pdf', name);
+
+  const pop = await popupOver('/links');
+  before = await ids();
+  await pop.run(`document.getElementById('url').value = '${onRoot()}/get?id=2'; document.getElementById('addUrl').click(); true`);
+  name = await nameOf(await added(before));
+  check('popup, no dialog: the server’s name', name === 'Report 2.pdf', name);
+  await pop.close();
+
+  before = await ids();
+  await click('#titled');
+  name = await nameOf(await added(before));
+  check('a file link taken on click: the server’s name', name === 'Report x.pdf', name);
+
+  // The dialog, answered before the server has said the name; and with a name of the user's own.
+  await ask(true);
+  for (const [id, own] of [[3, null], [4, 'mine.pdf']]) {
+    before = await ids();
+    await rightClick(`${onRoot()}/get?id=${id}`, '/links');
+    const d = await dialog();
+    if (d) {
+      await dialogShowing(d, new RegExp(`get\\?id=${id}`));
+      if (own) await d.run(`(() => { const n = document.getElementById('name'); n.value = '${own}'; n.dispatchEvent(new Event('input')); return true; })()`);
+      await press(d, 'start');
+    }
+    name = await nameOf(await added(before));
+    check(own ? 'the dialog: a name the user typed' : 'the dialog, answered at once: the server’s name', name === (own || 'Report 3.pdf'), name);
+    await noDialog();
+  }
+  await ask(false);
 }
 
 /** Check 16, with the dialog off unless a check says otherwise. */

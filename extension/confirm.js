@@ -144,8 +144,10 @@ function answer(action) {
   if (state !== 'asking') return;
   $('err').textContent = '';
   const filename = $('name').value.trim();
-  if (action === 'all') port.postMessage({ type: 'answer-all', filename });
-  else port.postMessage({ type: 'answer', id: current, action, filename, noAsk: mode === 'form' && $('noAsk').checked });
+  // Whether it is the user's: a name that was only proposed gives way to the server's.
+  const edited = !!$('name').dataset.edited;
+  if (action === 'all') port.postMessage({ type: 'answer-all', filename, edited });
+  else port.postMessage({ type: 'answer', id: current, action, filename, edited, noAsk: mode === 'form' && $('noAsk').checked });
   // Cancel moves straight on; Start and Later wait for reIDM's answer, which brings the next
   // download, a refusal to show, or the window's close.
   setState(action === 'cancel' ? 'idle' : 'sending');

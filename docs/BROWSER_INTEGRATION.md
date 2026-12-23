@@ -81,7 +81,8 @@ them from there — before anything is saved:
 1. Chrome decides a download's file name before it shows the download, opens a *Save as* dialog,
    or writes the file. The extension holds that decision.
 2. It pauses the transfer and shows reIDM's **Download file info** dialog: the
-   address, the file name (which you can change), the folder it will be saved in and its size.
+   address, the file name (yours if you change it, else the one the server gives the file), the folder
+   it will be saved in and its size.
    **Start download** carries on; **Download later** puts it in reIDM's scheduled queue;
    **Cancel** (or Escape, or closing the dialog) means nobody downloads it — neither reIDM nor
    the browser. Enter starts the download from the name field; on a focused button it does what

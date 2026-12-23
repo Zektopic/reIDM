@@ -614,9 +614,11 @@ async function takeOver(item, suggest) {
     const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
     // Firefox says which container the download is in; its cookies are another account's.
     const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
+    // The browser's name for it, which has the server's say in it; else reIDM asks the server itself.
+    const chosen = baseName(item.filename) || undefined;
+    let name = chosen || nameFromUrl(url);
     const details = {
       url,
-      filename: baseName(item.filename) || nameFromUrl(url),
       // Chrome gives what it sent itself; Firefox the page's whole address, whatever it sent.
       referer: (FIREFOX ? refererFor(item.referrer, url) : item.referrer) || undefined,
       cookie: await cookieHeader(url, store, item.referrer),
@@ -633,12 +635,12 @@ async function takeOver(item, suggest) {
     const choice = await maybeAsk({
       url,
       from: item.referrer,
-      filename: details.filename,
+      filename: name,
       size: item.totalBytes > 0 ? item.totalBytes : null,
       sizeNote: 'known once it starts',
       probe: false, // the browser is already fetching it; a probe would be one request more
       fallback: 'browser',
-      program: isProgram(details.filename),
+      program: isProgram(name),
       refresh: armed,
     });
     if (choice.action === 'cancel') {
@@ -649,12 +651,13 @@ async function takeOver(item, suggest) {
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
-      recordCapture({ url, filename: details.filename, outcome: 'cancelled' });
+      recordCapture({ url, filename: name, outcome: 'cancelled' });
       return;
     }
     // Nobody answered: the browser downloads it, as if reIDM weren't there.
     if (choice.action === 'release') return await leave(choice.reason || 'no answer', { choice, quiet: true });
-    details.filename = choice.filename || details.filename;
+    details.filename = choice.typed || chosen;
+    name = choice.filename || name;
     if (choice.action === 'later') details.later = true;
     Object.assign(details, refreshFields(choice, armed));
     let r = await send(details);
@@ -675,9 +678,9 @@ async function takeOver(item, suggest) {
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
-      recordCapture({ url, filename: listedName(r, details.filename), outcome: r.outcome, id: r.id });
+      recordCapture({ url, filename: listedName(r, name), outcome: r.outcome, id: r.id });
       flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
-      announce(r, details.filename || nameFromUrl(url));
+      announce(r, name);
       return;
     }
     await leave(r.error || 'reIDM refused it', { choice });
@@ -780,7 +783,8 @@ function toast(title, message, id) {
  *  what reIDM takes, so this is how they know it started. */
 function announce(r, name) {
   if (!r || !r.ok) return;
-  const what = name || 'the download';
+  // As reIDM lists it, which is the server's name where nobody chose another.
+  const what = r.name || name || 'the download';
   const offer = r.offered;
   const target = (offer && offer.name) || 'The download waiting for a new address';
   if (r.outcome === 'already_complete') toast('Already downloaded', `${what} is already in reIDM, finished.`, `reidm-${r.id}`);
@@ -798,7 +802,7 @@ function tellResult(r, name) {
   if (!r || r.cancelled) return r;
   if (r.ok) {
     flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
-    announce(r, r.name || name);
+    announce(r, name);
   } else notify('reIDM could not take it', r.error || 'unknown error');
   return r;
 }
@@ -811,7 +815,7 @@ function noteOffer(r, armed, choice) {
 }
 
 /** The name a hand-off is listed under in *Just now*: the waiting download's, if it took the link. */
-const listedName = (r, filename) => (r && r.outcome === 'refreshed' && r.offered && r.offered.name) || filename;
+const listedName = (r, filename) => (r && r.outcome === 'refreshed' && r.offered && r.offered.name) || (r && r.name) || filename;
 
 // ── the toolbar badge ───────────────────────────────────────────────────
 //
@@ -988,6 +992,9 @@ function openDialog() {
   })();
 }
 
+/** The name in an answer from the dialog, if the user gave it. */
+const typedName = (m) => (m.edited && m.filename) || undefined;
+
 /** The window closed, or its page went away. */
 function dialogGone() {
   const shown = !!dialog.port;
@@ -1047,6 +1054,7 @@ function onDialogConnect(port) {
         action,
         refresh,
         filename: m.filename || cur.req.filename,
+        typed: typedName(m),
         report: (r) => {
           if (dialog.current !== cur) return;
           if (r && r.ok) advance();
@@ -1058,7 +1066,7 @@ function onDialogConnect(port) {
       });
     } else if (m.type === 'answer-all' && cur && !cur.answered) {
       // "Start all": every waiting download with the name it came with.
-      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, report: () => {} });
+      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, typed: q === cur ? typedName(m) : undefined, report: () => {} });
       advance();
     } else if (m.type === 'ack' && cur && cur.answered) {
       advance();
@@ -1093,7 +1101,8 @@ function armDialogTimer(q) {
   }, DIALOG_TIMEOUT_MS);
 }
 
-/** Queue a request in the dialog. Resolves to `{action, filename, reason?, report(result)}`. */
+/** Queue a request in the dialog. Resolves to `{action, filename, typed?, reason?, report(result)}`:
+ *  `filename` as the dialog had it at the end, `typed` only if the user changed it. */
 function askUser(req) {
   return new Promise((resolve) => {
     const q = { id: ++dialog.seq, req, resolve, answered: false, timer: null };
@@ -1112,7 +1121,7 @@ function askUser(req) {
  *          named?, like?, fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
  * Without a `filename`, `named` says where its name will come from, and `like` is a name of its type,
  * for the folder.
- * Resolves to `{action, filename, refresh?: 'yes' | 'no', reason?, report(result)}`.
+ * Resolves to `{action, filename, typed?, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
 async function maybeAsk(req) {
   await settingsReady;
@@ -1168,7 +1177,9 @@ async function captureLink(msg, sender) {
   filename = choice.filename || filename;
   const r = await deliver(choice, async () => send({
     url,
-    filename,
+    // The page's own name for it (its `download` attribute). One guessed from the address isn't sent:
+    // it would keep reIDM from using the server's.
+    filename: choice.typed || msg.filename || undefined,
     referer: msg.noreferrer ? undefined : refererFor(from, url),
     cookie: await cookieHeader(url, store, from),
     user_agent: navigator.userAgent,
@@ -1242,7 +1253,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
   const r = await deliver(choice, async () => send({
     url,
     referer: refererFor(from, url),
-    filename: name,
+    filename: choice.typed || filename, // see `captureLink`
     cookie: await cookieHeader(url, ctx.storeId, from),
     user_agent: navigator.userAgent,
     later: choice.action === 'later',

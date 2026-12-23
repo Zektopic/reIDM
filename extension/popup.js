@@ -209,7 +209,7 @@ function renderMedia() {
 async function queue(urls, typed = false) {
   const items = urls.map((url) => {
     const video = media.find((m) => m.url === url && m.ytdlp);
-    return video ? { url, video: true, title: video.name } : { url, typed, filename: baseName(url) || undefined };
+    return video ? { url, video: true, title: video.name } : { url, typed };
   });
   say('Handing over to reIDM…');
   const r = await ask({ type: 'queue-media', tabId: tab ? tab.id : undefined, incognito: !!(tab && tab.incognito), items });

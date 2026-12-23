@@ -1427,7 +1427,12 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         blocking(move || mgr.add_with(req, opts)).await
     };
     match r {
-        Ok(o) => (StatusCode::OK, serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome })),
+        Ok(o) => {
+            // What it is called in the list, for the notification. A video has its title only once
+            // yt-dlp has looked at it.
+            let name = app.mgr.get(o.id).filter(|i| i.request.media.is_none() || i.request.filename.is_some()).and_then(|i| Some(i.path.file_name()?.to_string_lossy().into_owned()));
+            (StatusCode::OK, serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome, "name": name }))
+        }
         Err(e) => ext_refusal(e),
     }
 }

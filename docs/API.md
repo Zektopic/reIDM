@@ -817,8 +817,11 @@ now serves another file than the one downloaded (its size, `ETag` or date differ
 they are the same), it is a `new` download beside the old one, not `already_complete`.
 
 ```json
-{ "ok": true, "id": 9, "outcome": "new" }
+{ "ok": true, "id": 9, "outcome": "new", "name": "report.pdf" }
 ```
+
+`name` is what the list calls it (from 0.31), or `null` for a video that has no name yet. Leave `filename`
+out unless somebody chose it: with one, the server's own name for the file is not used.
 
 `outcome` is `refreshed` when the address became the new address of a download waiting in
 [`refresh-capture`](#post-apidownloadsidrefresh-capture). A refusal is `400` with
