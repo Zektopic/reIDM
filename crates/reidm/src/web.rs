@@ -3982,7 +3982,7 @@ mod tests {
         let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "torbox" }] })).send().await.unwrap();
         assert_eq!(r.status(), 400);
         let list: serde_json::Value = s.get("/api/debrid").send().await.unwrap().json().await.unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 4);
+        assert_eq!(list.as_array().unwrap().len(), reidm_core::debrid::Service::ALL.len());
         assert_eq!((list[0]["name"].as_str(), list[0]["configured"].as_bool(), list[0]["enabled"].as_bool()), (Some("Real-Debrid"), Some(true), Some(false)));
         assert!(!list.to_string().contains("SECRETTOKEN123"));
         // Nothing enabled handles a link: 404.

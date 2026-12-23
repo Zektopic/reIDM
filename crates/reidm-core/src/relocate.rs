@@ -30,7 +30,7 @@ pub enum Relocation {
 impl Relocation {
     /// What a move cut off by the end of reIDM is, once it runs again.
     pub(crate) fn cut_off() -> Relocation {
-        Relocation::Failed { error: "reIDM was closed while moving it; the file is still where it was".into() }
+        Relocation::Failed { error: "reIDM was closed while it was being moved; the file is in the folder shown here".into() }
     }
 }
 
@@ -262,7 +262,10 @@ impl Manager {
                 Some(it) => {
                     it.path = to.clone();
                     it.request.dir = Some(dir.to_path_buf());
-                    it.moving = None;
+                    // A copy is not over until the original has gone.
+                    if file == from {
+                        it.moving = None;
+                    }
                     true
                 }
                 None => false,
@@ -294,8 +297,8 @@ impl Manager {
             let r = self.copy_away(id, &from, &dir, &stop);
             self.0.moves.lock().unwrap().waiting.pop_front();
             match r {
-                Ok(true) => {}
-                Ok(false) => self.moved(id, None),
+                // Moved, or stopped.
+                Ok(_) => self.moved(id, None),
                 Err(e) => {
                     tracing::warn!("download {id}: moving it to {}: {e:#}", dir.display());
                     self.moved(id, Some(Relocation::Failed { error: format!("{e:#}") }));
@@ -304,8 +307,8 @@ impl Manager {
         }
     }
 
-    /// `Ok(false)` when it was stopped, with the file still where it was.
-    fn copy_away(&self, id: u64, from: &Path, dir: &Path, stop: &AtomicBool) -> Result<bool> {
+    /// Stopped, it leaves the file where it was.
+    fn copy_away(&self, id: u64, from: &Path, dir: &Path, stop: &AtomicBool) -> Result<()> {
         let staging = dir.join(format!(".{id}.reidm-move"));
         let copied = copy_checked(from, &staging, stop, |percent| {
             match self.0.db.lock().unwrap().items.get_mut(&id) {
@@ -321,9 +324,9 @@ impl Manager {
         // Not there any more once it has its name.
         let _ = std::fs::remove_file(&staging);
         if !there? {
-            return Ok(false);
+            return Ok(());
         }
-        let Some(it) = self.get(id).filter(|it| it.path != from) else { return Ok(true) };
+        let Some(it) = self.get(id).filter(|it| it.path != from) else { return Ok(()) };
         if self.settings().mark_downloads {
             disk::mark_from_internet(&it.path, &it.request.url, it.request.referer.as_deref());
         }
@@ -333,8 +336,7 @@ impl Manager {
             bail!("it was copied to {}, but the list could not be saved, so the original was kept at {}", it.path.display(), from.display());
         }
         tracing::info!("download {id}: moved from {} to {}", from.display(), it.path.display());
-        std::fs::remove_file(from).with_context(|| format!("it was copied to {}, but the original could not be deleted: delete {} yourself", it.path.display(), from.display()))?;
-        Ok(true)
+        std::fs::remove_file(from).with_context(|| format!("it was copied to {}, but the original could not be deleted: delete {} yourself", it.path.display(), from.display()))
     }
 }
 
