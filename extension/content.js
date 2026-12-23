@@ -62,7 +62,7 @@
   // a link the page handles itself (an SPA route, a script that builds the real URL) arrives
   // here with `defaultPrevented` set and is left alone.
 
-  const KEYS = ['capture', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets', 'videoButton', 'buttonHideHosts'];
+  const KEYS = ['capture', 'captureMode', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets', 'videoButton', 'buttonHideHosts'];
   const cap = Object.fromEntries(KEYS.map((k) => [k, D[k]]));
   let reidmUp = false;
   chrome.storage.sync
@@ -131,6 +131,7 @@
       return '';
     }
   };
+  const noReferrer = (a) => a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
   /** Whether reIDM may act in this window at all. */
   const allowedHere = () => cap.capture && (!chrome.extension.inIncognitoContext || cap.captureIncognito);
 
@@ -182,12 +183,23 @@
       // replaced this one meets the download there.
       if (!ev.isTrusted || ev.button !== 0 || !alive()) return;
       const a = linkOf(ev);
+      const plain = !ev.defaultPrevented && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+      if (cap.captureMode === 'key') {
+        // Only what is Alt+clicked, and then any link, whatever its type. A button that starts a
+        // download by script can't be told from any other: what follows the click is taken.
+        if (!ev.altKey || !allowedHere()) return;
+        const link = a && plain && (isHttp(a.href) || (cap.captureMagnets && /^magnet:/i.test(a.href)));
+        if (!link) return void tell({ type: 'wanted' }).catch(() => {});
+        ev.preventDefault();
+        offer({ type: 'capture-link', url: a.href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a), wanted: true }, a);
+        return;
+      }
       if (!a) return;
       const href = a.href;
       // A magnet link is a torrent for reIDM — the browser has nothing to do with one but hand
       // it to some other program. Alt+click, or the switch in Options, leaves it to that program.
       if (/^magnet:/i.test(href)) {
-        if (!cap.captureMagnets || ev.altKey || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey || !allowedHere()) return;
+        if (!cap.captureMagnets || ev.altKey || !plain || !allowedHere()) return;
         ev.preventDefault();
         offer({ type: 'capture-link', url: href }, a);
         return;
@@ -198,14 +210,13 @@
         tell({ type: 'bypass', url: href }).catch(() => {});
         return;
       }
-      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (!plain) return;
       if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href) || skippedHost(location.href)) return;
       const name = promisedName(a);
       if (!listed(href) && !listed(name)) return;
 
       ev.preventDefault();
-      const noreferrer = a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
-      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer }, a);
+      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a) }, a);
     },
     false,
   );

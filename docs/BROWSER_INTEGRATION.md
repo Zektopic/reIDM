@@ -72,6 +72,9 @@ link says `rel="noreferrer"`.
 Only plain left clicks are taken. Ctrl/Shift/Cmd-clicks (new tab or window), clicks the page
 handles itself (single-page apps, script-built links), and **Alt+click** go to the browser.
 
+**The other way round:** with the extension's Options › *Which ones* › *Only what I Alt+click*, reIDM leaves
+the browser's downloads alone, and Alt+click gives it any link, whatever its type, or what a button starts.
+
 ### 2. Every other download is taken before the browser saves it
 
 Plenty of downloads can't be recognised from the link: `/download?id=123`, a button that runs a
@@ -82,8 +85,9 @@ them from there — before anything is saved:
    or writes the file. The extension holds that decision.
 2. It pauses the transfer and shows reIDM's **Download file info** dialog: the
    address, the file name (yours if you change it, else the one the server gives the file), the folder
-   it will be saved in and its size.
-   **Start download** carries on; **Download later** puts it in reIDM's scheduled queue;
+   it will be saved in and its size. *Folder* offers the ones used lately and each type's, for this
+   download only. **Start download** carries on; **Download later** puts it in reIDM's scheduled queue,
+   or in one of [your own queues](USER_GUIDE.md#queues-of-your-own) if you have any;
    **Cancel** (or Escape, or closing the dialog) means nobody downloads it — neither reIDM nor
    the browser. Enter starts the download from the name field; on a focused button it does what
    that button says. (*Don't ask again*, or Options › *Ask before each download*, turns the
@@ -164,7 +168,7 @@ hook needs Firefox 128 or later (older versions fall back to the manifests `webR
 | Files a page builds itself (`blob:`, `data:`) | they exist only inside the page |
 | Downloads started by other extensions | they asked for the browser's downloader specifically |
 | Downloads the browser flags as dangerous | the browser's own warning applies |
-| Alt+click | "let the browser have this one" |
+| Alt+click | "let the browser have this one" (with *Only what I Alt+click*: everything else) |
 | Sites on your never-capture list | your choice |
 | Sites paused from the popup, until the browser closes | your choice, for a while |
 | Incognito windows, unless enabled | reIDM keeps a history of what it downloaded |
@@ -307,7 +311,7 @@ or `/regular expression/`, by site, and by minimum image size (icons and spacers
 default; so are links to other web pages). **Get sizes** asks each server for its file size —
 only for addresses that name a file, never for plain page links.
 Then **Download with reIDM** sends the selection in one batch, with the page as the referrer and
-your cookies for each site — or **Download later** to put it in the scheduled queue, **Copy
+your cookies for each site — or **Download later** to put it in the scheduled queue or one of yours, **Copy
 addresses**, or **Export** as a URL list.
 
 ## Capture rules
@@ -318,6 +322,7 @@ most people need are at the top; the rest are under **Advanced**.
 | Setting | Default | |
 |---|---|---|
 | Take over browser downloads | on | The master switch. |
+| Which ones | all of them, unless I Alt+click | Or *Only what I Alt+click*. |
 | Take file links before the browser opens them | on | Click interception, for links whose address names a type on the list. |
 | Every download, whatever its type | on | Off: only downloads whose name has one of the listed types. |
 | File types | The built-in list | Space-separated extensions; `R0*` style wildcards work. |

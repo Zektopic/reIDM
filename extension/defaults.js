@@ -8,6 +8,9 @@
 globalThis.REIDM_DEFAULTS = Object.freeze({
   port: 61002,
   capture: true,
+  // 'all': every download, and Alt+click leaves one to the browser. 'key': the other way round, only
+  // what is Alt+clicked.
+  captureMode: 'all',
   // Take download links on click, before the browser requests them. Only for links whose
   // address ends in one of `fileTypes`, or that carry a `download` attribute.
   interceptClicks: true,

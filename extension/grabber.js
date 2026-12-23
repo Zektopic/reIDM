@@ -460,7 +460,7 @@ function setMsg(text, cls = '') {
 
 // ── acting ───────────────────────────────────────────────────────────────
 
-async function queue(later) {
+async function queue(later, into) {
   const list = chosen();
   if (!list.length) return;
   setMsg(`Handing ${list.length} to reIDM…`);
@@ -470,6 +470,7 @@ async function queue(later) {
     incognito: INCOGNITO,
     referer: pageInfo.url,
     later,
+    queue: into,
     items: list.map((it) => ({ url: it.url, filename: it.download || undefined })),
   });
   if (!r || !r.ok) return setMsg(`reIDM could not take them: ${(r && r.error) || 'no answer'}`, 'err');
@@ -549,7 +550,7 @@ function download(name, text) {
 // ── wiring ───────────────────────────────────────────────────────────────
 
 $('download').addEventListener('click', () => queue(false));
-$('later').addEventListener('click', () => queue(true));
+const setQueues = laterMenu($('later'), (into) => queue(true, into));
 $('sizes').addEventListener('click', getSizes);
 $('rescan').addEventListener('click', collect);
 $('copy').addEventListener('click', async () => {
@@ -583,6 +584,7 @@ for (const th of document.querySelectorAll('thead th[data-sort]')) {
 
 (async () => {
   chrome.runtime.sendMessage({ type: 'ping' }).then((r) => {
+    setQueues(r && r.ok && r.info.queues);
     $('dot').style.background = r && r.ok ? 'var(--ok)' : 'var(--err)';
     $('statusText').textContent = r && r.ok ? `reIDM ${r.info.version} is running` : 'reIDM is not running — it will be started when you download';
   });

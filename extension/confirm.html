@@ -20,8 +20,8 @@
   main { flex: 1; padding: 12px 16px 6px; display: grid; grid-template-columns: 74px 1fr; gap: 9px 10px; align-content: start; }
   .k { color: var(--mut); padding-top: 5px; }
   .v { min-width: 0; padding-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  input[type=text] { width: 100%; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--soft); color: var(--fg); }
-  input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type=text], select { width: 100%; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--soft); color: var(--fg); }
+  input[type=text]:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .hint { grid-column: 2; color: var(--mut); font-size: 11.5px; margin-top: -4px; }
   .err { grid-column: 1 / -1; color: var(--err); min-height: 1em; }
   .warn { grid-column: 1 / -1; color: var(--err); font-weight: 600; }
@@ -31,6 +31,7 @@
   footer label { display: flex; align-items: center; gap: 6px; color: var(--mut); font-size: 12px; margin-right: auto; }
   button { font: inherit; padding: 7px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  footer button { white-space: nowrap; }
   button:disabled { opacity: .5; cursor: default; }
   .ask { display: flex; gap: 8px; }
   .offer { grid-column: 1 / -1; margin: 0 0 2px; padding: 9px 11px; border-radius: 8px; background: var(--soft); }
@@ -52,8 +53,8 @@
   <span class="k">Address</span><span class="v" id="url">—</span>
   <span class="k" id="fromK" hidden>From</span><span class="v" id="from" hidden></span>
   <span class="k nr">Save as</span><input class="nr" type="text" id="name" spellcheck="false" autocomplete="off">
-  <span class="k nr">Folder</span><span class="v nr" id="dir">reIDM's download folder</span>
-  <span class="hint nr">Change it in reIDM's Options.</span>
+  <span class="k nr">Folder</span><span class="v nr" id="dir">reIDM's download folder</span><select class="nr" id="folder" aria-label="Folder" hidden></select>
+  <span class="hint nr" id="dirHint">Change it in reIDM's Options.</span>
   <span class="k">Size</span><span class="v" id="size">checking…</span>
   <span class="warn" id="program" hidden>This is a program. Run it only if you trust the site it came from.</span>
   <span class="err" id="err" role="alert"></span>
@@ -73,6 +74,7 @@
   </span>
   <button id="close" class="primary" hidden>Close</button>
 </footer>
+<script src="later-menu.js"></script>
 <script src="confirm.js"></script>
 </body>
 </html>

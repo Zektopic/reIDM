@@ -184,8 +184,7 @@ const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.s
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
 function publishStatus(next) {
-  const same = ['version', 'media', 'mediaDefault', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
-    && JSON.stringify(status.folders ?? null) === JSON.stringify(next.folders ?? null);
+  const same = JSON.stringify({ ...status, up: 0 }) === JSON.stringify({ ...next, up: 0 });
   status = next;
   if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
   if (status.up === publishedUp) return;
@@ -203,7 +202,7 @@ async function ping(port) {
     const r = await fetch(api(`/ext/ping?v=${encodeURIComponent(VERSION)}`, other ? port : settings.port), { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) return null;
     const info = await r.json();
-    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, dir: info.default_dir || null, folders: info.folders || null });
+    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [] });
     return info;
   } catch {
     if (!other) publishStatus({ up: false, version: null });
@@ -300,11 +299,11 @@ function refreshFields(choice, armed) {
   return choice.refresh === 'yes' ? { refresh_id: armed.id } : { no_refresh: true };
 }
 
-async function sendBatch(items, from, later, storeId) {
+async function sendBatch(items, from, later, storeId, queue) {
   const withCookies = await Promise.all(
     items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), cookie: await cookieHeader(it.url, storeId, from) })),
   );
-  const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later };
+  const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later, queue };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
   if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
   return r;
@@ -457,6 +456,11 @@ const postsReady = chrome.storage.session
  *  that the content script then gave back to the browser. */
 const bypass = new Map(); // url -> expiry
 
+/** With *Only what I Alt+click*: downloads are taken until then. A click may lead to its file by way of a
+ *  redirect, a script or a page that starts it, none of which says whose click it was. */
+let wantedUntil = 0;
+const WANTED_MS = 15000;
+
 function prune(map, maxAgeMs) {
   const now = Date.now();
   for (const [k, t] of map) if (now - t > maxAgeMs) map.delete(k);
@@ -521,8 +525,11 @@ function keepReason(item) {
   if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return 'site is on the never-capture list';
   if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
   if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
+  const byKey = settings.captureMode === 'key';
+  if (byKey && Date.now() > wantedUntil) return 'only what is Alt+clicked is taken';
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
   if (posted && Date.now() - posted < POST_MEMORY_MS) return 'a form submission (POST) cannot be repeated by reIDM';
+  if (byKey) return null; // asked for by hand, whatever its size and type
   const kb = Number(settings.minSizeKB) || 0;
   if (kb > 0 && item.totalBytes > 0 && item.totalBytes < kb * 1024) return 'smaller than the minimum size';
   if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return 'file type not on the list';
@@ -670,8 +677,7 @@ async function takeOver(item, suggest) {
     if (choice.action === 'release') return await leave(choice.reason || 'no answer', { choice, quiet: true });
     details.filename = choice.typed || chosen;
     name = choice.filename || name;
-    if (choice.action === 'later') details.later = true;
-    Object.assign(details, refreshFields(choice, armed));
+    Object.assign(details, whereTo(choice), refreshFields(choice, armed));
     let r = await send(details);
     // A redirect's target can be bound to the request that produced it; the original address
     // is worth one more try before giving up — after a no, not after silence, which may still
@@ -884,6 +890,17 @@ function folderFor(name) {
   return status.dir || null;
 }
 
+/** The folders the dialog offers besides that one: each category's, then those used lately. They go to
+ *  reIDM by name or number, never as a path; one before 0.31 knows neither, and offers none. */
+function folderChoices() {
+  if (!Array.isArray(status.recent)) return [];
+  const dirs = Object.entries((status.folders && status.folders.dirs) || {});
+  return [...dirs.map(([name, dir]) => ({ id: name, name, dir })), ...status.recent.map((r) => ({ id: r.id, name: null, dir: r.dir }))];
+}
+
+/** Where and when a download goes, as the dialog was answered: for `/ext/add`. */
+const whereTo = (choice) => ({ later: choice.action === 'later' || undefined, queue: choice.queue, folder: choice.folder });
+
 /** `filename*=UTF-8''a%20b.zip` or `filename="a b.zip"` from a Content-Disposition header. */
 function dispositionName(cd) {
   const star = /filename\*\s*=\s*"?(?:[\w!#$%&+^`{}~-]+'[^']*')?([^";]+)"?/i.exec(cd || '');
@@ -959,6 +976,8 @@ function advance() {
     sizeNote: r.sizeNote,
     dir: folderFor(r.filename || r.like),
     named: r.named || null,
+    folders: r.torrent ? [] : folderChoices(),
+    queues: status.queues || [],
     waiting: dialog.queue.length,
     fallback: FALLBACK_TEXT[r.fallback] || FALLBACK_TEXT.none,
     program: !!r.program,
@@ -1067,6 +1086,8 @@ function onDialogConnect(port) {
         refresh,
         filename: m.filename || cur.req.filename,
         typed: typedName(m),
+        queue: m.queue,
+        folder: m.folder,
         report: (r) => {
           if (dialog.current !== cur) return;
           if (r && r.ok) advance();
@@ -1078,7 +1099,7 @@ function onDialogConnect(port) {
       });
     } else if (m.type === 'answer-all' && cur && !cur.answered) {
       // "Start all": every waiting download with the name it came with.
-      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, typed: q === cur ? typedName(m) : undefined, report: () => {} });
+      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, typed: q === cur ? typedName(m) : undefined, folder: q === cur ? m.folder : undefined, report: () => {} });
       advance();
     } else if (m.type === 'ack' && cur && cur.answered) {
       advance();
@@ -1130,10 +1151,10 @@ function askUser(req) {
  * while reIDM waits for a new address (`refresh`): the user armed that a moment ago in reIDM,
  * and whether this link is the one they meant is theirs to say, not a guess.
  * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, store?, nameFromServer?,
- *          named?, like?, fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
+ *          named?, like?, torrent?, fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
  * Without a `filename`, `named` says where its name will come from, and `like` is a name of its type,
  * for the folder.
- * Resolves to `{action, filename, typed?, refresh?: 'yes' | 'no', reason?, report(result)}`.
+ * Resolves to `{action, filename, typed?, queue?, folder?, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
 async function maybeAsk(req) {
   await settingsReady;
@@ -1172,6 +1193,11 @@ async function captureLink(msg, sender) {
   if ([url, ...pages].some(sitePaused)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
+  // Asked for by hand, so a video's page is the video; from a plain click it is the browser's to open.
+  if (msg.wanted && (reidmVideoPage(url) || isStream(url))) {
+    return tellResult(await downloadVideoPage(url, null, null, { ...(await tabContext(sender.tab)), url: sender.url }));
+  }
+  if (msg.wanted) wantedUntil = Date.now() + WANTED_MS;
   let filename = msg.filename || nameFromUrl(url) || undefined;
   // The frame the click came from, not the top-level page: a Referer-checking host wants
   // the page hosting the link, and in an iframe that is `sender.url`.
@@ -1197,7 +1223,7 @@ async function captureLink(msg, sender) {
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   if (r.ok) {
@@ -1227,14 +1253,14 @@ async function captureMagnet(msg, sender) {
     /* no name, then */
   }
   const name = dn || 'torrent';
-  const choice = await maybeAsk({ url: msg.url, filename: name, sizeNote: 'known once peers describe the torrent', probe: false, fallback: 'browser' });
+  const choice = await maybeAsk({ url: msg.url, filename: name, sizeNote: 'known once peers describe the torrent', probe: false, torrent: true, fallback: 'browser' });
   if (choice.action === 'cancel') {
     recordCapture({ url: msg.url, filename: name, outcome: 'cancelled' });
     return { ok: true, cancelled: true };
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   // The name is the torrent's own; an edited one is not sent, as reIDM names it from the torrent.
-  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), later: choice.action === 'later' }));
+  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), ...whereTo(choice) }));
   if (r.ok) {
     recordCapture({ url: msg.url, filename: name, outcome: r.outcome, id: r.id });
     flashBadge('✓', '#2ea053', 2500);
@@ -1268,7 +1294,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
     filename: choice.typed || filename, // see `captureLink`
     cookie: await cookieHeader(url, ctx.storeId, from, from && ctx.url),
     user_agent: navigator.userAgent,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
@@ -1814,7 +1840,7 @@ async function downloadVideoPage(page, title, f, ctx) {
   const r = await deliver(choice, async () => send({
     url: page,
     filename: name,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
     cookie: await cookieHeader(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url),
@@ -1896,7 +1922,7 @@ async function downloadFormat(msg, sender) {
     referer: refererFor(frameUrl, url),
     cookie: await cookieHeader(url, ctx.storeId, frameUrl, ctx.url),
     user_agent: navigator.userAgent,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
@@ -1931,7 +1957,7 @@ async function queueMedia(items, tabId, incognito = false) {
 
 /** What a content script — and so, in the worst case, a compromised page — may ask for.
  *  Everything else is for the extension's own pages: the popup, the grabber, the options. */
-const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated', 'hide-button']);
+const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated', 'hide-button', 'wanted']);
 
 /** Answer with the handler's result, or with its error: the sender always hears back. */
 const answer = (reply, p) => {
@@ -1986,6 +2012,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       reply({ ok: true });
       return false;
+    case 'wanted':
+      wantedUntil = Date.now() + WANTED_MS;
+      reply({ ok: true });
+      return false;
     case 'hide-button': {
       // *Not on this site*: the site of the page, though the button may be in a frame of another.
       const host = sender.tab && hostOf(sender.tab.url);
@@ -2025,7 +2055,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const ctx = await tabContext(tabId, msg.incognito === true);
         if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
         const items = (Array.isArray(msg.items) ? msg.items : []).filter((it) => it && okUrl(it.url)).map((it) => ({ url: it.url, filename: short(it.filename) || undefined }));
-        const r = await sendBatch(items, ctx.url || msg.referer, msg.later, ctx.storeId);
+        const r = await sendBatch(items, ctx.url || msg.referer, msg.later, ctx.storeId, Number.isInteger(msg.queue) ? msg.queue : undefined);
         const n = ((r && r.results) || []).filter((x) => x.outcome === 'new').length;
         if (r && r.ok && n) toast(msg.later ? 'Added to reIDM for later' : 'Downloading in reIDM', `${n} download${n === 1 ? '' : 's'} added`);
         return r;

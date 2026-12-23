@@ -82,6 +82,9 @@ pub struct App {
     ext_answers: Arc<Mutex<HashMap<String, (Instant, Answer1)>>>,
     /// Links another download manager's extension sent, waiting for the user to pick from.
     offers: Arc<Mutex<crate::offers::Offers>>,
+    /// Folders the extension was offered, by number (from 1). Kept in order while reIDM runs, so that a
+    /// number means the same folder until it is used.
+    offered_folders: Arc<Mutex<Vec<std::path::PathBuf>>>,
     /// When the desktop window last asked for the list: whether one is open.
     window_seen: Arc<Mutex<Option<Instant>>>,
     /// Counts the requests to bring the window up; a window that sees it go up comes forward.
@@ -116,6 +119,7 @@ impl App {
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
             offers,
+            offered_folders: Arc::default(),
             lookups: Default::default(),
             ticket: Arc::default(),
             window_seen: Arc::default(),
@@ -1225,6 +1229,62 @@ struct PingQuery {
     v: Option<String>,
 }
 
+/// How many of the folders used lately the extension's dialog offers.
+const RECENT_FOLDERS: usize = 6;
+
+/// The folders used lately that are no category's, each with the number that chooses it.
+fn recent_folders(app: &App) -> Vec<serde_json::Value> {
+    let s = app.mgr.settings();
+    let own: Vec<std::path::PathBuf> = reidm_core::category::ALL.iter().map(|c| s.folder(*c)).collect();
+    let dirs = app.mgr.recent_dirs(RECENT_FOLDERS + own.len());
+    let mut offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
+    dirs.into_iter()
+        .filter(|d| !own.contains(d))
+        .take(RECENT_FOLDERS)
+        .map(|d| {
+            let shown = d.to_string_lossy().into_owned();
+            let at = offered.iter().position(|o| *o == d).unwrap_or_else(|| {
+                offered.push(d);
+                offered.len() - 1
+            });
+            serde_json::json!({ "id": at + 1, "dir": shown })
+        })
+        .collect()
+}
+
+/// Which folder an extension wants a download in. Never a path: any program on this computer can call
+/// `/ext/add`, without the token, and must not choose where on the disk something is written.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FolderChoice {
+    /// One of [`recent_folders`].
+    Recent(usize),
+    /// A category's, by its name.
+    Category(String),
+}
+
+fn chosen_folder(app: &App, choice: &FolderChoice) -> anyhow::Result<std::path::PathBuf> {
+    match choice {
+        FolderChoice::Category(name) => {
+            let c = reidm_core::category::ALL.into_iter().find(|c| c.name() == name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
+            Ok(app.mgr.settings().folder(c))
+        }
+        FolderChoice::Recent(id) => {
+            let offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = id.checked_sub(1).and_then(|i| offered.get(i)).ok_or_else(|| anyhow::anyhow!("reIDM has offered no folder number {id}"))?;
+            // Not made anew: it may be on a drive that isn't there now.
+            anyhow::ensure!(dir.is_dir(), "the folder {} is not there any more", dir.display());
+            Ok(dir.clone())
+        }
+    }
+}
+
+/// The queue an extension wants, if there is one of that number; else *Download Later*, so that a queue
+/// deleted meanwhile doesn't start the download at once.
+fn chosen_queue(app: &App, queue: Option<u32>) -> Option<u32> {
+    queue.map(|q| if app.mgr.settings().queues.iter().any(|d| d.id == q) { q } else { reidm_core::DEFAULT_QUEUE })
+}
+
 /// What the extension answers on start-up to decide whether reIDM is running.
 async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuery>) -> Response {
     if let Err(c) = extension_caller(&app, &h) {
@@ -1261,8 +1321,11 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "media": true,
         // A quality can be left to the settings, or named (from 0.31).
         "media_default": true,
-        // Where each type of file goes, for the extension's "Download file info" dialog.
+        // Where each type of file goes, for the extension's "Download file info" dialog; the folders
+        // used lately, and the queues besides *Download Later*, to choose from there.
         "folders": folders_json(&app),
+        "recent_folders": recent_folders(&app),
+        "queues": s.queues.iter().map(|q| serde_json::json!({ "id": q.id, "name": q.name })).collect::<Vec<_>>(),
     }))
     .into_response()
 }
@@ -1302,6 +1365,11 @@ struct ExtAdd {
     expect_size: Option<u64>,
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it.
+    #[serde(default)]
+    queue: Option<u32>,
+    #[serde(default)]
+    folder: Option<FolderChoice>,
     #[serde(default)]
     media: Option<AskMedia>,
     /// The checksum the finished file should have.
@@ -1369,13 +1437,17 @@ async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) ->
 
 /// What `/ext/add` answers to `b`.
 async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value) {
+    let dir = match b.folder.as_ref().map(|f| chosen_folder(app, f)).transpose() {
+        Ok(d) => d,
+        Err(e) => return ext_refusal(e),
+    };
     let req = Request {
         url: b.url.trim().to_string(),
         filename: b.filename.filter(|f| !f.trim().is_empty()),
         referer: b.referer.filter(|r| !r.is_empty()),
         cookie: b.cookie.filter(|c| !c.is_empty()),
         user_agent: b.user_agent.filter(|u| !u.is_empty()),
-        dir: None,
+        dir,
         media: None,
         torrent: None,
         checksum: b.checksum,
@@ -1422,7 +1494,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), ..Default::default() };
+    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), ..Default::default() };
     let r = if b.verify {
         app.mgr.add_checked(req, opts).await
     } else {
@@ -1458,6 +1530,9 @@ struct ExtBatch {
     user_agent: Option<String>,
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it.
+    #[serde(default)]
+    queue: Option<u32>,
 }
 
 /// Many links at once, from the extension's resource grabber. Answers per URL.
@@ -1481,8 +1556,8 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
         })
         .map(|r| app.mgr.pasted(r))
         .collect();
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, chosen_queue(&app, b.queue));
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
         .await
         .into_iter()
         .map(|(url, r)| match r {
@@ -2615,6 +2690,47 @@ mod tests {
         // The browser is getting a file from there (an answer reIDM can check against): that file.
         let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
         assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_extension_chooses_among_the_folders_and_queues_it_was_offered() {
+        let s = server("ext-choices", 0).await;
+        let night = serde_json::json!({ "id": 2, "name": "Night" });
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "queues": [night] })).send().await.unwrap().status(), 204);
+        let (lately, gone) = (s.dir.join("lately"), s.dir.join("gone"));
+        for (i, d) in [&gone, &lately].iter().enumerate() {
+            s.post("/api/downloads", serde_json::json!({ "url": format!("http://127.0.0.1:9/{i}.bin"), "later": true, "dir": d })).send().await.unwrap();
+        }
+        std::fs::remove_dir_all(&gone).unwrap();
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        assert_eq!(ping["queues"], serde_json::json!([night]));
+        assert_eq!(ping["recent_folders"], serde_json::json!([{ "id": 1, "dir": lately }, { "id": 2, "dir": gone }]), "the latest first");
+
+        let add = |n: u32, more: serde_json::Value| {
+            let mut body = serde_json::json!({ "url": format!("http://127.0.0.1:9/ext-{n}.bin"), "later": true });
+            body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let r = reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&body);
+            async move { r.send().await.unwrap().json::<serde_json::Value>().await.unwrap() }
+        };
+        let item = |v: &serde_json::Value| s.mgr.get(v["id"].as_u64().unwrap_or_else(|| panic!("{v}"))).unwrap();
+        let it = item(&add(1, serde_json::json!({ "folder": 1, "queue": 2 })).await);
+        assert_eq!((it.path.parent(), it.queue, it.scheduled), (Some(lately.as_path()), Some(2), true));
+        let it = item(&add(2, serde_json::json!({ "folder": "Video", "queue": 7 })).await);
+        assert!(it.path.parent().unwrap().ends_with("Video"));
+        assert_eq!((it.queue, it.scheduled), (None, true), "a queue that is gone: Download Later, not at once");
+        // Nothing it wasn't offered, and nothing made anew.
+        for (n, folder) in [(3, serde_json::json!(9)), (4, serde_json::json!(0)), (5, serde_json::json!("/etc")), (6, serde_json::json!("../Video")), (7, serde_json::json!(2))] {
+            let r = add(n, serde_json::json!({ "folder": folder })).await;
+            assert_eq!(r["ok"], false, "{folder}: {r}");
+        }
+        assert!(!gone.exists());
+        // The numbers hold when the list moves on.
+        s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/new.bin", "later": true, "dir": s.dir.join("newer") })).send().await.unwrap();
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        assert_eq!((ping["recent_folders"][0]["id"].as_u64(), ping["recent_folders"][1]["id"].as_u64()), (Some(3), Some(1)));
+        // Many links at once, into a queue.
+        let r: serde_json::Value = reqwest::Client::new().post(format!("{}/ext/add-batch", s.base)).json(&serde_json::json!({ "items": [{ "url": "http://127.0.0.1:9/b.bin" }], "queue": 2 })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(item(&r["results"][0]).queue, Some(2));
     }
 
     #[tokio::test(flavor = "multi_thread")]

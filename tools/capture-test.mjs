@@ -64,7 +64,8 @@
 //  18. links: one whose file type has a long name is taken on click; the server's name for a file is
 //      the one it gets, unless the user or the page gave it another; the links in a selection go to
 //      reIDM, one at once, several through the grabber; a cookie that the browser keeps apart per site
-//      reaches reIDM from the site it was set under, and from no other.
+//      reaches reIDM from the site it was set under, and from no other; the dialog's folders and queues,
+//      and the grabber's queues; with "Only what I Alt+click" nothing else is taken.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -232,6 +233,7 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:block;margin:4px;font:14px sans-serif}</style></head><body>
 <a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
 <a id="titled" href="/get/titled.zip">titled.zip (the server calls it something else)</a>
+<button id="scripted" onclick="location.href = '/dl/next?scripted'">a download by script</button>
 <p id="before">Ten links: <a href="/files/n0.zip">n0</a> <a href="/files/n1.zip">n1</a></p>
 <p id="some"><a href="/files/n2.zip">n2</a>, <a href="/about">a page</a>, and http://127.0.0.1:${SITE_PORT}/files/n4.zip as text.</p>
 <p id="one">Only <a href="/get?id=9" download="nine.pdf">the ninth</a>.</p><p id="none">No link at all.</p>
@@ -1671,6 +1673,68 @@ async function linkChecks() {
   await nameChecks();
   await selectionChecks();
   await apartChecks();
+  await choiceChecks();
+  await keyChecks();
+}
+
+/** The folder and the queue, chosen in the browser. */
+async function choiceChecks() {
+  const post = (p, body) => fetch(`${API}${p}`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  await post('/api/settings', { queues: [{ id: 2, name: 'Night' }] });
+  const lately = path.join(WORK, 'lately');
+  await post('/api/downloads', { url: `${onRoot()}/files/lately.zip`, dir: lately, later: true });
+  await inWorker('reidm.ping().then(() => true)');
+  await closeTestPages();
+  await openPage(`${onRoot()}/links`);
+  await ask(true);
+  let before = await ids();
+  await rightClick(`${onRoot()}/files/named.zip`, '/links');
+  let d = await dialog();
+  if (d) await dialogShowing(d, /named\.zip/);
+  const offered = d && (await d.run(`({ shown: !document.getElementById('folder').hidden, first: document.getElementById('folder').options[0].text, all: [...document.getElementById('folder').options].map((o) => o.text) })`));
+  check('the dialog offers folders: its own choice first, those used lately, each type’s', !!offered && offered.shown && /Compressed$/.test(offered.first) && offered.all[1] === lately && offered.all.some((t) => /^Video — /.test(t)), JSON.stringify(offered));
+  if (d) await d.run(`(() => { const s = document.getElementById('folder'); s.value = [...s.options].find((o) => o.text === ${JSON.stringify(lately)}).value; document.getElementById('later').click(); return true; })()`);
+  const menu = d && (await d.run(`[...document.querySelectorAll('.queues button')].map((b) => b.textContent)`));
+  check('Download later lists the queues', JSON.stringify(menu) === '["Download Later","Night"]', JSON.stringify(menu));
+  if (d) await d.run(`setTimeout(() => [...document.querySelectorAll('.queues button')].pop().click(), 0), true`);
+  let got = await added(before);
+  check('and the download goes to that folder and queue', !!got && path.dirname(got.path) === lately && got.queue === 2 && got.status.state === 'Paused', got && JSON.stringify([got.path, got.queue]));
+  await deleteItem(got);
+  await noDialog();
+  await ask(false);
+
+  const tab = await inWorker(`chrome.tabs.query({}).then((t) => t.find((x) => x.url.endsWith('/links')).id)`);
+  const g = await extensionPage(`grabber.html?tab=${tab}`);
+  await waitFor('grabber rows', () => g.run(`document.querySelectorAll('#rows tr').length`));
+  before = await ids();
+  await g.run(`(() => { document.querySelector('#rows input').click(); document.getElementById('later').click(); [...document.querySelectorAll('.queues button')].pop().click(); return true; })()`);
+  got = await added(before);
+  check('the grabber’s Download later has the queues too', !!got && got.queue === 2, got && String(got.queue));
+  await deleteItem(got);
+  await g.close();
+  await deleteItem((await reidmItems()).find((i) => i.request.url.endsWith('/files/lately.zip')));
+  await post('/api/settings', { queues: [] });
+}
+
+/** Options › "Only what I Alt+click". */
+async function keyChecks() {
+  await forgetBrowserDownloads(['model', 'next', 'named']);
+  await inWorker(`chrome.storage.sync.set({ captureMode: 'key' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await closeTestPages();
+  await openPage(`${onRoot()}/links`);
+  let before = await ids();
+  await click('#long');
+  check('only with Alt: a plain click is the browser’s', !!(await browserHas('model.safetensors', FILES['/files/model.safetensors'], 10000)) && (await ids()).size === before.size);
+  await click('#long', 1);
+  let got = await added(before);
+  check('only with Alt: Alt+click gives reIDM a link of any type', !!got && got.request.url.endsWith('/files/model.safetensors'), got && got.request.url);
+  await deleteItem(got);
+  await click('#scripted', 1);
+  got = await added(before);
+  check('only with Alt: and what a script starts after it', !!got && got.request.url.endsWith('/dl/next?scripted'), got && got.request.url);
+  await deleteItem(got);
+  await inWorker(`chrome.storage.sync.set({ captureMode: 'all' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await forgetBrowserDownloads(['model', 'next']);
 }
 
 /** Cookies that Chrome keeps per site of the page around: only a page of that site has them sent. */

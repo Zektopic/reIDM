@@ -780,8 +780,12 @@ window report the extension connected.
 
 ```json
 { "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
-  "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" } }
+  "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
+  "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
+
+`recent_folders` are the folders used lately that are no category's, each with the number that chooses it
+in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (both from 0.31).
 
 `refresh_armed` is the download waiting for a new address (see
 [`refresh-capture`](#post-apidownloadsidrefresh-capture)), with its file name, or `null`.
@@ -835,6 +839,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | Field | |
 |---|---|
 | `checksum` | as in [`POST /api/downloads`](#post-apidownloads) |
+| `queue` | into this queue, waiting for it; into *Download Later* if there is none of that number (from 0.31) |
+| `folder` | where to save it: a number from `recent_folders`, or a category's name (`"Video"`). Never a path: anything else is refused, as is a folder that is not there any more (from 0.31) |
 | `request_id` | a string of 1–64 characters that makes the request safe to send again. A repeat with the same id within ten minutes gets the first request's answer — refusals included — and one that arrives while the first is still being checked waits for its answer instead of checking again. At most 4,096 answers are kept |
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
@@ -851,8 +857,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 }
 ```
 
-Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
-with `"ok": true`.
+Up to 5,000 items; `queue` as for `/ext/add`. The answer is per item, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch), with `"ok": true`.
 
 ## Statistics
 

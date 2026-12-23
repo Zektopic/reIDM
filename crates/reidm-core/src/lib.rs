@@ -1768,6 +1768,21 @@ impl Manager {
         Ok(out)
     }
 
+    /// The folders downloads were last asked to be saved in by name, the latest first.
+    pub fn recent_dirs(&self, most: usize) -> Vec<PathBuf> {
+        let db = self.0.db.lock().unwrap();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for d in db.items.values().rev().filter_map(|i| i.request.dir.as_ref()) {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+                if dirs.len() == most {
+                    break;
+                }
+            }
+        }
+        dirs
+    }
+
     /// Every path a download in the list will be saved to.
     fn claimed_paths(db: &Db) -> HashSet<PathBuf> {
         db.items.values().map(|i| i.path.clone()).collect()
