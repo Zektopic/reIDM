@@ -29,7 +29,7 @@ impl App {
     pub(super) fn when_done_menu(&mut self, ui: &mut egui::Ui) {
         let current = self.snap.service.when_done.map(|w| w.action);
         ui.add_enabled_ui(current.is_some(), |ui| {
-            ui.menu_button("When done", |ui| {
+            ui.menu_button(tr("When done"), |ui| {
                 for a in Action::ALL {
                     if ui.radio(current == Some(a), a.label()).clicked() {
                         self.set_when_done(a);
@@ -72,7 +72,7 @@ impl App {
             ui.add_space(4.0);
             label(ui, p, "Started again because something was added? The countdown stops by itself.");
             ui.add_space(10.0);
-            let b = ui.add(egui::Button::new(RichText::new("Cancel").strong()).min_size(Vec2::new(110.0, 30.0)));
+            let b = ui.add(egui::Button::new(RichText::new(tr("Cancel")).strong()).min_size(Vec2::new(110.0, 30.0)));
             b.request_focus();
             if b.clicked() {
                 cancel = true;

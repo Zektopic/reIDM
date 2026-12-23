@@ -34,6 +34,8 @@ arboard = { version = "3.6.1", default-features = false }
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # Desktop notifications when a download finishes; over D-Bus (zbus) on Linux.
 notify-rust = { version = "4.19", default-features = false, features = ["z"] }
+# Already in the tree through `reidm-core`; for dates in the computer's own time zone.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Waits for a file picker on a thread of its own, so the window keeps drawing.
 pollster = "0.4"
 
@@ -44,10 +46,16 @@ raw-window-handle = "0.6"
 # whether anything shows tray icons at all.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
+[target.'cfg(unix)'.dependencies]
+# Already in the tree through eframe; to ask how much room a drive has.
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through `notify-rust`; used to see whether Windows will show a
 # notification at all (they can be switched off for everything), and for the sign-in entry.
-windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_System_Registry", "Win32_Globalization"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_System_Registry", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Storage_FileSystem"] }
+# Already in the tree through eframe; the window's handle, for the taskbar button.
+raw-window-handle = "0.6"
 
 [build-dependencies]
 # Only used on Windows; the build script no-ops elsewhere.

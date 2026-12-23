@@ -31,10 +31,10 @@ impl App {
             ui.label(RichText::new("Made by Zektopic.").color(p.text_dim).size(12.0));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Check for updates").clicked() {
+                if ui.button(tr("Check for updates")).clicked() {
                     do_check = true;
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(tr("Close")).clicked() {
                     self.about = false;
                 }
             });

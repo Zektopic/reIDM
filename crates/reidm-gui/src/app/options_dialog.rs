@@ -39,6 +39,9 @@ pub(super) struct OptionsDialog {
     /// The videos' settings, as edited and as found; `None` until they have loaded.
     videos: Option<Videos>,
     videos_before: Option<Videos>,
+    /// The same for opening magnet links, `.torrent` files and `reidm://` links.
+    links: Option<bool>,
+    links_before: Option<bool>,
 }
 
 impl Default for OptionsDialog {
@@ -53,6 +56,8 @@ impl Default for OptionsDialog {
             autostart_before: None,
             videos: None,
             videos_before: None,
+            links: None,
+            links_before: None,
         }
     }
 }
@@ -124,6 +129,8 @@ impl App {
         o.autostart = crate::autostart::enabled();
         o.autostart_before = o.autostart;
         (o.videos, o.videos_before) = (None, None);
+        o.links = crate::links::enabled();
+        o.links_before = o.links;
         o.tab = OptTab::General;
         o.open = true;
         self.cmd.run(|c| {
@@ -284,7 +291,19 @@ impl App {
             (Some(on), true) => crate::autostart::set(on).err().map(|e| format!("Options saved, but starting at sign-in could not be changed: {e}")),
             _ => None,
         };
-        let saved = autostart.unwrap_or_else(|| "Options saved".into());
+        let links = match (o.links, o.links != o.links_before) {
+            (Some(on), true) => {
+                let r = crate::links::set(on);
+                // Windows leaves the choice of program to its own settings.
+                #[cfg(windows)]
+                if on && r.is_ok() {
+                    open_external("ms-settings:defaultapps?registeredAppUser=reIDM");
+                }
+                r.err().map(|e| format!("Options saved, but which program opens magnet links could not be changed: {e}"))
+            }
+            _ => None,
+        };
+        let saved = autostart.or(links).unwrap_or_else(|| "Options saved".into());
         let mut patch = self.options.base.as_ref().map(|b| self.options.form.changes(b)).unwrap_or_default();
         if let (Some(v), Some(b)) = (&self.options.videos, &self.options.videos_before) {
             patch.extend(v.changes(b));
@@ -309,6 +328,14 @@ impl App {
         if let Some(on) = &mut o.autostart {
             ui.checkbox(on, "Start reIDM when you sign in");
             caption(ui, p, "Starts the download service in the background, so downloads from the browser are caught before you open this window.");
+        }
+        if let Some(on) = &mut o.links {
+            ui.checkbox(on, "Open magnet links, .torrent files and reidm:// links with reIDM");
+            caption(ui, p, if cfg!(windows) {
+                "Clicked in a browser or another program, they open Add URL or Add torrent here; nothing is downloaded until you start it. Windows' settings open next, to choose reIDM there."
+            } else {
+                "Clicked in a browser or another program, they open Add URL or Add torrent here; nothing is downloaded until you start it."
+            });
         }
         if let Some(on) = &mut o.form.keep_awake {
             ui.checkbox(on, "Keep the computer awake while downloading");
@@ -344,6 +371,17 @@ impl App {
             OnFinish::Dialog => "The small Download complete window, with buttons to open the file or its folder.",
             OnFinish::Nothing => "The list still shows it as complete.",
         });
+        ui.horizontal(|ui| {
+            ui.label("Open these types of file by themselves");
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.open_types).hint_text("none — for example pdf, epub, mp3").desired_width(280.0));
+        });
+        match crate::opens::refused(&self.prefs.open_types).as_slice() {
+            [] => caption(ui, p, "As soon as they have finished, while reIDM's window or icon is there. Only documents, pictures, music and videos: never a program, a script or an archive."),
+            never => {
+                ui.label(RichText::new(format!("Never opened by itself: {}. Only documents, pictures, music and videos are.", never.join(", "))).color(p.warn).size(12.0));
+                ui.add_space(6.0);
+            }
+        }
 
         section(ui, "Look");
         ui.horizontal(|ui| {
@@ -413,7 +451,7 @@ impl App {
         section(ui, "Download folder");
         ui.horizontal(|ui| {
             ui.add_sized(Vec2::new(440.0, 24.0), egui::TextEdit::singleline(&mut self.options.form.dir));
-            if ui.button("Browse…").clicked() {
+            if ui.button(tr("Browse…")).clicked() {
                 self.picker.open(&self.ctx, PickFor::DownloadDir, Ask::Folder { start: self.options.form.dir.clone() });
             }
         });
@@ -430,11 +468,11 @@ impl App {
                 let on = sort || name == "General";
                 ui.add_enabled_ui(on, |ui| ui.label(if name == "General" { "Everything else" } else { name }));
                 ui.add_enabled_ui(on, |ui| ui.add_sized(Vec2::new(330.0, 22.0), egui::TextEdit::singleline(dir).hint_text(default.as_str())));
-                if ui.add_enabled(on, egui::Button::new("Browse…")).clicked() {
+                if ui.add_enabled(on, egui::Button::new(tr("Browse…"))).clicked() {
                     let start = if dir.is_empty() { default.clone() } else { dir.clone() };
                     pick = Some((name, start));
                 }
-                if ui.add_enabled(!dir.is_empty(), egui::Button::new("Default")).on_hover_text("Back to the folder under the download folder").clicked() {
+                if ui.add_enabled(!dir.is_empty(), egui::Button::new(tr("Default"))).on_hover_text("Back to the folder under the download folder").clicked() {
                     dir.clear();
                 }
                 ui.end_row();
@@ -582,7 +620,7 @@ impl App {
             section(ui, "Watched folder");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(dir).hint_text("none").desired_width(400.0));
-                if ui.button("Browse…").clicked() {
+                if ui.button(tr("Browse…")).clicked() {
                     pick_watch = Some(dir.clone());
                 }
                 if ui.add_enabled(!dir.is_empty(), egui::Button::new("None").small()).on_hover_text("Watch no folder").clicked() {
@@ -645,7 +683,7 @@ impl App {
                     AdvValue::Text(t) => t,
                 };
                 // Ids by setting rather than by position: rows come and go with the service.
-                let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new("Default").small()).on_hover_text(format!("Back to {default}")));
+                let reset = ui.push_id(a.key, |ui| ui.add_enabled(on && !a.is_default(f), egui::Button::new(tr("Default")).small()).on_hover_text(format!("Back to {default}")));
                 if reset.inner.clicked() {
                     a.set(f, a.default());
                 }
@@ -664,11 +702,11 @@ impl App {
         let temp_default = reidm_core::default_data_dir().join("parts").to_string_lossy().into_owned();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text(temp_default.as_str()).desired_width(400.0));
-            if ui.button("Browse…").clicked() {
+            if ui.button(tr("Browse…")).clicked() {
                 let start = if f.temp.is_empty() { temp_default.clone() } else { f.temp.clone() };
                 pick_temp = Some(start);
             }
-            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new("Default").small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
+            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
                 f.temp.clear();
             }
         });

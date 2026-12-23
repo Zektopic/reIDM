@@ -20,6 +20,12 @@ pub enum SortKey {
     Rate,
     LastTry,
     Address,
+    Folder,
+    // What an unfinished download doesn't have yet: those come last, whichever way it is sorted.
+    Added,
+    Finished,
+    Taken,
+    Average,
     /// Place in the queue: unfinished downloads first, in the order they will start.
     Queue,
 }
@@ -47,6 +53,10 @@ pub struct Counts {
     /// One per entry of `CATEGORIES` (All first).
     pub categories: [usize; 8],
     pub unfinished: usize,
+    /// Bytes the unfinished ones still have to download, where the size is known…
+    pub left: u64,
+    /// …and how many there are whose size isn't.
+    pub left_unknown: usize,
     /// Waiting for a free slot (`Queued`).
     pub waiting: usize,
     pub paused: usize,
@@ -101,6 +111,10 @@ impl ViewModel {
             }
             if it.status != Status::Done {
                 counts.unfinished += 1;
+                match it.left() {
+                    Some(n) => counts.left += n,
+                    None => counts.left_unknown += 1,
+                }
                 match (it.scheduled, it.queue) {
                     (true, None) => counts.queued += 1,
                     (true, Some(q)) => *counts.named.entry(q).or_default() += 1,
@@ -132,8 +146,22 @@ impl ViewModel {
                 _ => f64::INFINITY,
             }
         };
+        let known = |i: usize| -> Option<f64> {
+            let it = &items[i];
+            match sort {
+                SortKey::Added => Some(it.added as f64).filter(|t| *t > 0.0),
+                SortKey::Finished => it.finished_at.map(|t| t as f64),
+                SortKey::Taken => it.taken_secs().map(|t| t as f64),
+                SortKey::Average => it.average_rate(),
+                _ => Some(0.0),
+            }
+        };
         rows.sort_by(|&a, &b| {
             let (x, y) = (&items[a], &items[b]);
+            let (kx, ky) = (known(a), known(b));
+            if kx.is_some() != ky.is_some() {
+                return ky.is_some().cmp(&kx.is_some());
+            }
             let o = match sort {
                 SortKey::Name => x.name_lower().cmp(y.name_lower()),
                 SortKey::Size => x.size.unwrap_or(0).cmp(&y.size.unwrap_or(0)),
@@ -142,6 +170,8 @@ impl ViewModel {
                 SortKey::Rate => rate(a).partial_cmp(&rate(b)).unwrap_or(Ordering::Equal),
                 SortKey::LastTry => x.last_try.unwrap_or(0).cmp(&y.last_try.unwrap_or(0)),
                 SortKey::Address => x.url_lower().cmp(y.url_lower()),
+                SortKey::Folder => x.folder().cmp(y.folder()),
+                SortKey::Added | SortKey::Finished | SortKey::Taken | SortKey::Average => kx.partial_cmp(&ky).unwrap_or(Ordering::Equal),
                 SortKey::Queue => place(a).cmp(&place(b)),
             }
             // Equal keys keep a stable order (newest last), so rows don't jump between frames.
@@ -264,6 +294,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_is_left_leaves_out_the_finished_and_counts_the_unknown() {
+        let (mut unknown, mut more) = (row(4, "u.bin", "Running", 700), row(5, "grew.bin", "Paused", 1200));
+        unknown.size = None;
+        more.size = Some(1000);
+        let s = snap(vec![row(1, "a.bin", "Done", 1000), row(2, "b.bin", "Paused", 400), row(3, "c.bin", "Failed", 0), unknown, more], 1);
+        let mut vm = ViewModel::default();
+        // Of the whole list, whatever the search shows.
+        vm.update(&s, View::Finished, "a.bin", SortKey::Name, false);
+        assert_eq!((vm.counts.left, vm.counts.left_unknown), (600 + 1000, 1));
+    }
+
+    #[test]
     fn each_named_queue_has_its_own_view_and_count() {
         let mut later = row(1, "later.zip", "Paused", 0);
         later.scheduled = true;
@@ -289,6 +331,37 @@ pub(crate) mod tests {
         let mut vm = ViewModel::default();
         vm.update(&s, View::Category(Category::All), "", SortKey::TimeLeft, false);
         assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn what_is_not_known_sorts_last_both_ways() {
+        let mut items = vec![row(1, "a.bin", "Paused", 10), row(2, "b.bin", "Done", 1000), row(3, "c.bin", "Done", 1000), row(4, "d.bin", "Done", 1000)];
+        (items[0].added, items[1].added, items[2].added) = (30, 10, 20);
+        (items[1].finished_at, items[2].finished_at, items[3].finished_at) = (Some(200), Some(100), Some(300));
+        (items[0].active_secs, items[1].active_secs, items[2].active_secs) = (5, 10, 2);
+        let s = snap(items, 1);
+        let mut vm = ViewModel::default();
+        let mut sorted = |k, desc| {
+            vm.update(&s, View::Category(Category::All), "", k, desc);
+            vm.ids(&s).collect::<Vec<_>>()
+        };
+        assert_eq!((sorted(SortKey::Added, false), sorted(SortKey::Added, true)), (vec![2, 3, 1, 4], vec![1, 3, 2, 4]), "an old entry has no date");
+        assert_eq!((sorted(SortKey::Finished, false), sorted(SortKey::Finished, true)), (vec![3, 2, 4, 1], vec![4, 2, 3, 1]));
+        assert_eq!(sorted(SortKey::Taken, false), vec![3, 2, 1, 4], "what isn't finished has taken no time yet");
+        assert_eq!(sorted(SortKey::Average, false), vec![2, 3, 1, 4], "1000 bytes in 10 s, then in 2 s");
+    }
+
+    #[test]
+    fn folders_sort_by_where_the_file_is_and_a_torrent_by_where_its_files_are() {
+        let mut v = serde_json::json!({ "id": 1, "url": "magnet:?xt=urn:btih:x", "path": "/z/show", "status": { "state": "Done" }, "torrent": { "folder": "/a/show" } });
+        let t: Item = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(t.folder(), "/a/show");
+        (v["torrent"], v["id"]) = (serde_json::Value::Null, 2.into());
+        let s = snap(vec![serde_json::from_value(v).unwrap(), t], 1);
+        let mut vm = ViewModel::default();
+        vm.update(&s, View::Category(Category::All), "", SortKey::Folder, false);
+        assert_eq!(vm.ids(&s).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(s.item(2).unwrap().folder(), "/z");
     }
 
     #[test]

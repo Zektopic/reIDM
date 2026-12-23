@@ -276,27 +276,61 @@ impl App {
     }
 
     /// Queue every URL in a line- or file-shaped list, and say what happened.
-    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool) {
+    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool, dir: Option<String>) {
         if urls.is_empty() {
             return self.toast("No URLs to add");
         }
-        self.queue_batch(serde_json::json!({ "urls": urls, "later": later }), later, None);
+        self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later }), later, None);
     }
 
     /// `typed`: the Add URL dialog this came from, to go back to if the service refuses it all.
     pub(super) fn queue_batch(&mut self, body: serde_json::Value, later: bool, typed: Option<AddState>) {
         self.toast("Adding…");
+        let dir = body["dir"].as_str().map(str::to_string);
         self.cmd.run(move |c| {
             // A big batch can keep the service busy for a while.
             let r = c.with_timeout(Duration::from_secs(600)).batch(body);
             reply(move |app: &mut App| {
                 let refused = r.is_err();
+                if r.as_ref().is_ok_and(|all| all.iter().any(|one| one.error.is_none())) {
+                    app.saved_into(dir);
+                }
                 app.report_batch(r, later);
                 if let (true, Some(t)) = (refused, typed) {
                     app.add_again(t);
                 }
             })
         });
+    }
+
+    /// The service took downloads into this folder: it is offered again.
+    pub(super) fn saved_into(&mut self, dir: Option<String>) {
+        if dir.is_some_and(|d| self.prefs.saved_into(&d)) {
+            self.prefs.save();
+        }
+    }
+
+    fn default_dir(&self) -> Option<&str> {
+        self.snap.service.settings.as_ref().map(|s| s.default_dir.as_str())
+    }
+
+    /// Bytes free, and how many of them reIDM leaves, in `dir` or the download folder.
+    pub(super) fn room_in(&mut self, ctx: &egui::Context, dir: Option<&str>) -> Option<(u64, u64)> {
+        let s = self.snap.service.settings.as_ref()?;
+        let keep = s.min_free_space_mib.unwrap_or(0).saturating_mul(1 << 20);
+        Some((self.rooms.free(ctx, dir.unwrap_or(&s.default_dir))?, keep))
+    }
+
+    pub(super) fn open_batch(&mut self) {
+        let mut folder = std::mem::take(&mut self.batch.folder);
+        folder.follow(self.default_dir());
+        (self.batch.folder, self.batch.open) = (folder, true);
+    }
+
+    pub(super) fn open_grabber(&mut self) {
+        let mut folder = std::mem::take(&mut self.grab.folder);
+        folder.follow(self.default_dir());
+        (self.grab.folder, self.show_grabber) = (folder, true);
     }
 
     /// Open the Add URL dialog, with whatever links are on the clipboard.
@@ -309,13 +343,9 @@ impl App {
                 }
             }
         }
-        if self.add.dir.is_empty() || self.add.dir == self.add.dir_default {
-            if let Some(s) = &self.snap.service.settings {
-                self.add.dir = s.default_dir.clone();
-                self.add.dir_default = s.default_dir.clone();
-            }
-        }
-        self.add.open = true;
+        let mut folder = std::mem::take(&mut self.add.folder);
+        folder.follow(self.default_dir());
+        (self.add.folder, self.add.open) = (folder, true);
     }
 
     /// Read URLs from a text file.
@@ -346,7 +376,7 @@ impl App {
                     });
                     return;
                 }
-                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false);
+                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
             }
             Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
         }
@@ -401,7 +431,9 @@ impl App {
         let Some((purpose, path)) = self.picker.poll() else { return };
         let dir = path.to_string_lossy().into_owned();
         match purpose {
-            PickFor::AddDir => self.add.dir = dir,
+            PickFor::AddDir => self.add.folder.dir = dir,
+            PickFor::BatchDir => self.batch.folder.dir = dir,
+            PickFor::GrabDir => self.grab.folder.dir = dir,
             PickFor::DownloadDir => self.options.form.dir = dir,
             PickFor::CategoryDir(name) => {
                 if let Some((_, d)) = self.options.form.folders.iter_mut().find(|(n, _)| *n == name) {
@@ -463,6 +495,7 @@ impl App {
         match result {
             Ok(files) => {
                 self.grab.selected = vec![true; files.len()];
+                self.grab.pick = Default::default();
                 self.grab.found = files;
                 if self.grab.found.is_empty() {
                     self.grab.error = Some("No downloadable files found on that page".into());
@@ -550,9 +583,50 @@ impl App {
         self.action(id, if reveal { "folder" } else { "open" });
     }
 
+    /// Copy: the finished files of the selection, to paste into a folder, a chat or a mail; with
+    /// none finished, the addresses.
+    pub(super) fn copy_selected(&mut self, ctx: &egui::Context) {
+        let items = self.selected_items();
+        let mut files: Vec<std::path::PathBuf> = items.iter().filter(|i| i.status == Status::Done).map(|i| i.on_disk().to_path_buf()).collect();
+        if files.is_empty() {
+            let urls: Vec<&str> = items.iter().map(|i| i.request.url.as_str()).collect();
+            let (n, text) = (urls.len(), urls.join("\n"));
+            if n > 0 {
+                self.copy_text(ctx, text);
+                self.toast(if n == 1 { "Address copied".to_string() } else { format!("{n} addresses copied") });
+            }
+            return;
+        }
+        // Looking for the files can wait on a network drive: not on the window's thread.
+        self.cmd.run(move |_| {
+            let wanted = files.len();
+            files.retain(|f| f.exists());
+            reply(move |app: &mut App| app.copy_files(files, wanted))
+        });
+    }
+
+    fn copy_files(&mut self, files: Vec<std::path::PathBuf>, wanted: usize) {
+        let gone = match wanted - files.len() {
+            0 => String::new(),
+            1 if wanted == 1 => return self.toast("That file is no longer where it was saved"),
+            n if n == wanted => return self.toast("Those files are no longer where they were saved"),
+            n => format!("; {n} are no longer where they were saved"),
+        };
+        // Kept while the window is open: on X11 the program that copied serves every paste.
+        if self.copied_files.is_none() {
+            self.copied_files = arboard::Clipboard::new().ok();
+        }
+        let r = self.copied_files.as_mut().ok_or("no clipboard".to_string()).and_then(|c| c.set().file_list(&files).map_err(|e| e.to_string()));
+        self.toast(match (r, files.len()) {
+            (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
+            (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
+            (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+        });
+    }
+
     pub(super) fn open_props(&mut self, id: u64) {
         let limit = self.item(id).and_then(|i| i.speed_limit);
-        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, conn: None });
+        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, pick: Default::default(), conn: None });
     }
 
     /// Keep Properties' full copy of its download fresh: about once a second, and never more

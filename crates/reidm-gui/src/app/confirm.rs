@@ -75,7 +75,7 @@ impl App {
                 match c {
                     Confirm::Remove(_) => {
                         // Enter takes it only where it loses nothing.
-                        if ui.button(RichText::new("Remove from list").strong()).clicked() || enter && lost.is_empty() {
+                        if ui.button(RichText::new(tr("Remove from list")).strong()).clicked() || enter && lost.is_empty() {
                             choice = Some("remove");
                         }
                         if ui.add(danger(if for_good { "Remove and delete the files for good" } else { "Remove and delete the files" })).clicked() {
@@ -111,7 +111,7 @@ impl App {
                         }
                     }
                 }
-                if ui.button("Cancel").clicked() || esc {
+                if ui.button(tr("Cancel")).clicked() || esc {
                     choice = Some("cancel");
                 }
             });
