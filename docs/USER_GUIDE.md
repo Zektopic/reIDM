@@ -286,6 +286,9 @@ the file it had (`If-Range`) and checks the total size. If the server now has a 
 the download stops with *The file changed on the server since this download began*, instead of
 splicing two versions together. Use **Restart** to fetch the new version.
 
+**Restart** never leaves you with less than you had: the finished file is replaced, or for a video
+deleted, only once the new one is there. A torrent's files are checked again, and what is wrong or
+missing is fetched.
 
 **Retrying.** A connection that drops is retried five times, waiting 3 seconds, then twice as long
 each time (up to a minute). A server that stops sending entirely for 60 seconds counts as a dropped
@@ -344,6 +347,10 @@ player gets works for this one download, on this computer, until reIDM's service
 Many download links stop working after a while — signed CDN links, session links. The download then
 fails with *the link has expired*, and keeps what it has: it can carry on from where it was with a
 fresh link to the same file: **right-click › Refresh download address…**
+
+**Before it comes to that** reIDM tries by itself: a download the browser sent remembers the link it
+began with, and when the address that link led to has expired, reIDM asks the link for a new one. It
+is used only if the file at the end of it is the same, by its size and its version.
 
 - **Open the download page.** reIDM opens the page the download came from, when it knows it, and waits up
   to three minutes: click the link there again, and it becomes this download's new address.

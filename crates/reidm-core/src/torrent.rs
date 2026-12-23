@@ -71,7 +71,7 @@ pub struct TorrentStatus {
     /// What of `uploaded` the engine has counted since it last started the torrent: its own count
     /// begins at nothing each time, and after every restart of reIDM.
     #[serde(skip)]
-    counted: u64,
+    pub(crate) counted: u64,
     /// Peers connected now.
     pub peers: u32,
     /// Sharing it with others now that it is complete.
@@ -279,7 +279,8 @@ impl Manager {
     /// Fetch a `.torrent` from the web, with the download's cookies, referer and user agent (a
     /// private tracker's site wants them), and at most [`MAX_TORRENT_FILE`] of it.
     pub(crate) async fn fetch_torrent_file(&self, req: &Request) -> Result<Vec<u8>> {
-        let r = self.http().get(req.url.trim()).headers(self.headers(req)).timeout(Duration::from_secs(30)).send().await.map_err(|e| Trouble::broken(&req.url, e))?;
+        let (ask, http, within) = (crate::follow::Asker::new(req, self.headers(req)), self.http(), Duration::from_secs(30));
+        let r = Self::answer(&req.url, within, ask.send(&http, &[])).await?;
         read_capped(accepted(r)?, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
     }
 
@@ -1155,7 +1156,8 @@ fn trash_torrent(t: &TorrentStatus, item_path: &Path) {
 
 fn delete_recorded_files(t: &TorrentStatus, item_path: &Path) {
     let Some(folder) = &t.folder else { return };
-    for f in t.files.iter().filter(|f| f.selected) {
+    // Those not chosen as well: the engine makes every file of a torrent, if only an empty one.
+    for f in &t.files {
         let Some(rel) = safe_relative_path(&f.path) else {
             tracing::warn!("ignoring unsafe torrent file path {:?}", f.path);
             continue;

@@ -339,8 +339,7 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Response {
     let body = blocking(move || {
         let mut items = mgr.list();
         for i in &mut items {
-            i.request.cookie = None; // never expose session cookies to the page
-            i.request.authorization = None;
+            i.request.hide_secrets(); // never expose session cookies to the page
         }
         serde_json::to_vec(&items).unwrap_or_default()
     })
@@ -396,8 +395,7 @@ async fn get_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> R
     let mgr = app.mgr.clone();
     match blocking(move || mgr.get(id)).await {
         Some(mut it) => {
-            it.request.cookie = None;
-            it.request.authorization = None;
+            it.request.hide_secrets(); // never expose session cookies to the page
             Json(it).into_response()
         }
         None => not_found(id),
@@ -521,6 +519,8 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
+        site_cookies: Vec::new(),
+        origin: None,
     };
     let req = match with_video(&app.mgr, req, b.media) {
         Ok(r) => r,
@@ -1470,6 +1470,12 @@ struct ExtAdd {
     referer: Option<String>,
     #[serde(default)]
     cookie: Option<String>,
+    /// Those of the cookies that are for a whole domain, for where the server sends it on to.
+    #[serde(default)]
+    site_cookies: Vec<reidm_core::SiteCookie>,
+    /// Where the browser's redirects to `url` began.
+    #[serde(default)]
+    origin: Option<reidm_core::Origin>,
     #[serde(default)]
     user_agent: Option<String>,
     /// Check the address works before accepting. The extension asks for this when it is
@@ -1572,6 +1578,8 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         torrent: None,
         checksum: b.checksum,
         authorization: None,
+        site_cookies: b.site_cookies,
+        origin: b.origin,
     };
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
     // so is the new address of one that is waiting for it.
@@ -1641,6 +1649,8 @@ struct ExtBatchItem {
     referer: Option<String>,
     #[serde(default)]
     cookie: Option<String>,
+    #[serde(default)]
+    site_cookies: Vec<reidm_core::SiteCookie>,
 }
 
 #[derive(Deserialize)]
@@ -1671,6 +1681,7 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             filename: i.filename.filter(|f| !f.trim().is_empty()),
             referer: i.referer.filter(|r| !r.is_empty()),
             cookie: i.cookie.filter(|c| !c.is_empty()),
+            site_cookies: i.site_cookies,
             user_agent: b.user_agent.clone().filter(|u| !u.is_empty()),
             ..Default::default()
         })

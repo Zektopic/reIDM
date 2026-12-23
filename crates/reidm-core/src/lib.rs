@@ -14,6 +14,7 @@ pub mod debrid;
 mod disk;
 pub mod extract;
 pub mod feeds;
+mod follow;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -44,6 +45,7 @@ pub use again::Retry;
 pub use category::Category;
 pub use checksum::Checksum;
 pub use disk::raise_open_files;
+pub use follow::SiteCookie;
 pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
@@ -62,7 +64,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use store::{Db, DbCell};
-use trouble::{accepted, is_busy, is_forbidden, Trouble};
+use trouble::{accepted, is_busy, is_forbidden, is_gone, Trouble};
 
 const MIN_SPLIT: u64 = 1 << 20; // don't split files under 1 MiB
 /// Dynamic segmentation never hands a connection less than this: below it, the cost of a new
@@ -134,6 +136,34 @@ pub struct Request {
     /// cookies, and like them never shown back by the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<String>,
+    /// Those of the cookies that are for a whole domain, so that a server which sends the request
+    /// on to another of its machines finds them there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_cookies: Vec<SiteCookie>,
+    /// Where the browser started from, when redirects led it to `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// The address a link on a page had, before the server sent the browser on to one that may be
+/// good for a minute only: asked again, it gives a new one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Origin {
+    pub url: String,
+    #[serde(default)]
+    pub cookie: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+}
+
+impl Request {
+    /// Take out what signs somebody in, before the request is shown to anybody.
+    pub fn hide_secrets(&mut self) {
+        self.cookie = None;
+        self.authorization = None;
+        self.site_cookies.clear();
+        self.origin = None;
+    }
 }
 
 /// How to add a download, beyond what to fetch.
@@ -375,6 +405,10 @@ pub struct Item {
     /// download finishes is kept, and the download takes another name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     replace: bool,
+    /// Where that earlier copy waits while yt-dlp fetches the video again: it goes once the new
+    /// one is there, and back to its place when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_copy: Option<PathBuf>,
     /// The file at `path` is this download, whole, though it is not `Done` yet: its checksum is
     /// still being worked out, say. Only a file known to be the download's own is ever deleted
     /// with it, and one in place is never fetched again.
@@ -682,7 +716,7 @@ impl Live {
 struct RunCtx {
     id: u64,
     url: String,
-    headers: HeaderMap,
+    ask: follow::Asker,
     part: PathBuf,
     /// The part file, shared by every connection: each writes at its own offset.
     file: Arc<std::fs::File>,
@@ -1117,6 +1151,31 @@ fn write_error(e: std::io::Error, part: &Path) -> anyhow::Error {
     anyhow::Error::new(e).context(format!("cannot write the download to {} — {what}", part.display()))
 }
 
+/// Where the finished file at `path` waits while download `id` is fetched again.
+fn old_name(path: &Path, id: u64) -> PathBuf {
+    let mut n = path.as_os_str().to_owned();
+    n.push(format!(".old-{id}"));
+    n.into()
+}
+
+/// Give a file set aside with [`old_name`] its name back. Where that is taken by now it gets a
+/// free one, and `None` when it isn't there, or can't be moved.
+fn put_back(aside: &Path) -> Option<PathBuf> {
+    let name = aside.file_name()?.to_str()?;
+    let name = &name[..name.rfind(".old-")?];
+    if !aside.exists() {
+        return None;
+    }
+    let to = unique_path(aside.parent()?, name, |_| false);
+    match std::fs::rename(aside, &to) {
+        Ok(()) => Some(to),
+        Err(e) => {
+            tracing::warn!("{} can't have its name back: {e}", aside.display());
+            None
+        }
+    }
+}
+
 /// Sleep, but wake early when the download is stopped.
 async fn nap(d: Duration, cancel: &Cancel) {
     tokio::select! {
@@ -1137,17 +1196,6 @@ fn scheduler_mark(prev: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> ch
     }
 }
 
-/// Ten redirects at most. The client takes cookies and sign-ins off a request that is sent on to
-/// another host or port, which for `http` in place of `https` is another port. Not where both are
-/// said to be on one: nothing legitimate is, and it would read the password.
-fn redirects() -> reqwest::redirect::Policy {
-    let ten = reqwest::redirect::Policy::limited(10);
-    reqwest::redirect::Policy::custom(move |a| {
-        let open = a.previous().last().is_some_and(|p| p.scheme() == "https" && a.url().scheme() == "http" && p.port_or_known_default() == a.url().port_or_known_default());
-        if open { a.error("sent on from https to http on the same port") } else { ten.redirect(a) }
-    })
-}
-
 /// The client every request reIDM makes goes through, built from the settings.
 fn http_client(s: &Settings) -> Result<reqwest::Client> {
     let b = reqwest::Client::builder()
@@ -1159,7 +1207,9 @@ fn http_client(s: &Settings) -> Result<reqwest::Client> {
         // A connection that died silently is noticed instead of being reused.
         .tcp_keepalive(Duration::from_secs(30))
         .pool_idle_timeout(Duration::from_secs(30))
-        .redirect(redirects())
+        .redirect(follow::policy())
+        // The page's own stays, whatever the address before was.
+        .referer(false)
         // The bytes on disk must be the bytes the server stores. With transparent
         // decompression a misconfigured server's `.gz` would be saved decompressed, and a
         // compressed response to a range request cannot be decoded at all.
@@ -1192,6 +1242,8 @@ struct Probe {
     last_modified: Option<String>,
     /// The media type without parameters, lower-cased.
     content_type: Option<String>,
+    /// Where the redirects led.
+    url: String,
 }
 
 impl Probe {
@@ -1256,7 +1308,6 @@ struct Prepared {
 #[derive(Default)]
 struct Effects {
     pump: bool,
-    delete: Vec<PathBuf>,
     /// The unfinished data of downloads that start again, or go.
     parts: Vec<PathBuf>,
     /// Media downloads whose old pieces are to be found and deleted with their file. The scan
@@ -1829,7 +1880,7 @@ impl Manager {
         if let Some(it) = fetching.filter(|i| as_expected(i.size).is_ok()) {
             return Ok(Checked::File(None, Listed::Is(it.id)));
         }
-        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&req.url, &self.headers(req))).await {
+        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&follow::Asker::new(req, self.headers(req)))).await {
             Ok(r) => r?,
             Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
         };
@@ -1947,6 +1998,12 @@ impl Manager {
                 // link again is how the user hands over a fresh one. Same address, so these
                 // are safe to take.
                 let r = &mut it.request;
+                if req.cookie.is_some() {
+                    r.site_cookies = std::mem::take(&mut req.site_cookies);
+                }
+                if req.origin.is_some() {
+                    r.origin = req.origin.take();
+                }
                 for (slot, new) in [(&mut r.cookie, &mut req.cookie), (&mut r.referer, &mut req.referer), (&mut r.user_agent, &mut req.user_agent)] {
                     if new.is_some() {
                         *slot = new.take();
@@ -2018,6 +2075,7 @@ impl Manager {
             extracted: None,
             part: None,
             replace: false,
+            old_copy: None,
             placed: false,
             order: db.next_order,
             checksum_ok: None,
@@ -2108,9 +2166,6 @@ impl Manager {
 
     /// Do what changing the list called for, once the list is no longer locked.
     fn apply(&self, fx: Effects) {
-        for f in &fx.delete {
-            let _ = std::fs::remove_file(f);
-        }
         for p in &fx.leftovers_of {
             // Scanned here, not while the list was locked: a slow or synced folder must not
             // hold up everything waiting for the list.
@@ -2122,8 +2177,9 @@ impl Manager {
             Self::delete_part(p);
         }
         for (t, path) in fx.forget {
-            // From nothing: the torrent engine forgets it, and its files go.
-            self.forget_torrent(t, path, Delete::ForGood);
+            // The torrent engine looks at its files again, from nothing, and fetches what is wrong
+            // or missing: they are known by their checksums, and nobody may have them any more.
+            self.forget_torrent(t, path, Delete::Keep);
         }
         self.save_now();
         if fx.pump {
@@ -2251,14 +2307,17 @@ impl Manager {
         it.active_secs = 0;
         it.part = None;
         it.status = Status::Queued;
-        if let Some(t) = it.torrent.take() {
-            fx.forget.push((t, it.path.clone()));
+        if let Some(t) = it.torrent.as_mut() {
+            fx.forget.push((t.clone(), it.path.clone()));
+            // Its name, folder and files stay known, so that it carries on with its own files.
+            (t.seeding, t.peers, t.uploaded, t.counted) = (false, 0, 0, 0);
+            for f in &mut t.files {
+                f.done = 0;
+            }
         }
         if it.request.media.is_some() {
-            // yt-dlp would otherwise find the finished file and its pieces and stop there.
-            if it.replace {
-                fx.delete.push(it.path.clone());
-            }
+            // The finished file waits aside while yt-dlp runs, which would otherwise find it and
+            // stop there: see `Manager::set_aside`. Its pieces go.
             fx.leftovers_of.push(it.path.clone());
         }
         fx.pump = true;
@@ -2375,6 +2434,16 @@ impl Manager {
         if it.request.media.is_some() {
             for f in media::leftovers(&it.path) {
                 let _ = std::fs::remove_file(f);
+            }
+        }
+        // Its earlier copy, when it was being fetched again: back to its place, or gone with it.
+        if let Some(aside) = &it.old_copy {
+            match (how, put_back(aside)) {
+                (Delete::ForGood, Some(p)) => {
+                    let _ = std::fs::remove_file(p);
+                }
+                (Delete::Trash, Some(p)) => trash_or_keep(&p),
+                _ => {}
             }
         }
         if let Some(t) = &it.torrent {
@@ -2575,9 +2644,14 @@ impl Manager {
 
     /// Drop the browser's cookies from `req` unless the cookie setting lets its site have them.
     pub fn cookie_policy(&self, req: &mut Request) {
-        if req.cookie.is_some() && !self.0.settings.lock().unwrap().browser_cookies.allows(&req.url) {
+        let policy = self.0.settings.lock().unwrap().browser_cookies.clone();
+        if let Some(o) = req.origin.as_mut().filter(|o| !policy.allows(&o.url)) {
+            o.cookie = None;
+        }
+        if (req.cookie.is_some() || !req.site_cookies.is_empty()) && !policy.allows(&req.url) {
             tracing::debug!("not using the browser's cookies for {}: Options say not for that site", hosts::host_of(&req.url).unwrap_or_default());
             req.cookie = None;
+            req.site_cookies.clear();
         }
     }
 
@@ -2801,15 +2875,17 @@ impl Manager {
         // still where it was, and many servers want to hear of it.)
         let old = url::Url::parse(&req.url).ok();
         if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
-            req.cookie = None;
-            req.authorization = None;
+            req.hide_secrets();
         }
+        // The new address comes from elsewhere than the old one's.
+        req.origin = new.origin;
         req.url = u.to_string();
         if new.referer.is_some() {
             req.referer = new.referer;
         }
         if new.cookie.is_some() {
             req.cookie = new.cookie;
+            req.site_cookies = new.site_cookies;
         }
         if new.user_agent.is_some() {
             req.user_agent = new.user_agent;
@@ -2818,7 +2894,7 @@ impl Manager {
             req.authorization = new.authorization;
         }
         self.cookie_policy(&mut req);
-        let p = self.probe(&req.url, &self.headers(&req)).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
+        let p = self.probe(&follow::Asker::new(&req, self.headers(&req))).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
         Self::same_file(&item, &p)?;
 
         // Its connections are still using the old address.
@@ -3015,7 +3091,7 @@ impl Manager {
             h.insert(header::AUTHORIZATION, v);
         }
         let mut put = |k: header::HeaderName, v: &Option<String>| {
-            if let Some(Ok(hv)) = v.as_deref().map(HeaderValue::from_str) {
+            if let Some(Ok(hv)) = v.as_deref().map(|v| HeaderValue::from_bytes(v.as_bytes())) {
                 h.insert(k, hv);
             }
         };
@@ -3027,18 +3103,19 @@ impl Manager {
         h
     }
 
-    /// Send `rq`, a request to `url`, and wait for the head of its answer.
-    async fn answer(url: &str, within: Duration, rq: reqwest::RequestBuilder) -> Result<reqwest::Response, Trouble> {
-        match tokio::time::timeout(within, rq.send()).await {
-            Ok(r) => r.map_err(|e| Trouble::broken(url, e)),
+    /// Wait for the head of the answer to a request to `url`.
+    async fn answer(url: &str, within: Duration, rq: impl std::future::Future<Output = Result<reqwest::Response, Trouble>>) -> Result<reqwest::Response, Trouble> {
+        match tokio::time::timeout(within, rq).await {
+            Ok(r) => r,
             Err(_) => Err(Trouble::silent(url, within)),
         }
     }
 
     /// One 1-byte ranged GET tells us size, range support, name and validators in one request.
-    async fn probe(&self, url: &str, headers: &HeaderMap) -> Result<Probe> {
+    async fn probe(&self, ask: &follow::Asker) -> Result<Probe> {
+        let (url, http) = (ask.url.as_str(), self.http());
         let answer = self.0.settings.lock().unwrap().connect_timeout();
-        let r = Self::answer(url, answer, self.http().get(url).headers(headers.clone()).header(header::RANGE, "bytes=0-0")).await?;
+        let r = Self::answer(url, answer, ask.send(&http, &[(header::RANGE, "bytes=0-0".into())])).await?;
         // `416` is how a server reports "that range does not exist", which for `bytes=0-0`
         // means the resource is empty. Treating it as an error made zero-byte files
         // undownloadable. But only when it says that the file has 0 bytes: some servers answer so
@@ -3046,7 +3123,7 @@ impl Manager {
         let refused = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
         let empty = refused && r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split_once('/').is_some_and(|(_, total)| total.trim() == "0"));
         let r = match (refused, empty) {
-            (true, false) => accepted(Self::answer(url, answer, self.http().get(url).headers(headers.clone())).await?)?,
+            (true, false) => accepted(Self::answer(url, answer, ask.send(&http, &[])).await?)?,
             (_, true) => r,
             _ => accepted(r)?,
         };
@@ -3066,19 +3143,70 @@ impl Manager {
         let filename = h.get(header::CONTENT_DISPOSITION).and_then(|v| filename_from_disposition(&text_of(v.as_bytes())));
         let last_modified = text(header::LAST_MODIFIED);
         let content_type = text(header::CONTENT_TYPE).map(|t| t.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        let url = r.url().to_string();
         // Dropping the response closes the connection, so a server that ignored the range and
         // started sending the whole file is not read any further.
         drop(r);
-        Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type })
+        Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type, url })
     }
 
     /// Returns Ok(true) when finished, Ok(false) when paused/cancelled.
     async fn run(&self, id: u64, live: Live) -> Result<bool> {
         let fresh = self.get(id).is_some_and(|i| !i.segments.iter().any(|s| s.done > 0 || s.finished));
-        match self.run_once(id, live.clone()).await {
-            Err(e) if fresh && self.fetch_whole(id, &live, &e) => self.run_once(id, live).await,
+        let mut r = match self.run_once(id, live.clone()).await {
+            Err(e) if fresh && self.fetch_whole(id, &live, &e) => self.run_once(id, live.clone()).await,
             r => r,
+        };
+        // Again and again if need be, as long as each new address brings the download on.
+        let mut had = None;
+        while let Err(e) = &r {
+            let have = self.0.db.lock().unwrap().items.get(&id).map(|i| i.downloaded);
+            if had.is_some_and(|had| have <= had) || !self.renew_address(id, &live, e).await {
+                // Paused while the new address was asked for.
+                return if had != Some(have) && live.cancel.asked.load(Ordering::SeqCst) && is_gone(e) { Ok(false) } else { r };
+            }
+            had = Some(have);
+            r = self.run_once(id, live.clone()).await;
         }
+        r
+    }
+
+    /// Download `id`, part of which is here, has just been refused with `e`: its address, which a
+    /// server had sent the browser on to, may have been good for a minute only. The address the
+    /// browser started from gives a new one, which takes its place if it is for the same file.
+    async fn renew_address(&self, id: u64, live: &Live, e: &anyhow::Error) -> bool {
+        if !is_gone(e) {
+            return false;
+        }
+        let Some(item) = self.get(id).filter(|i| i.downloaded > 0) else { return false };
+        let Some(origin) = item.request.origin.clone().filter(|o| url::Url::parse(&o.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))) else { return false };
+        let req = Request { url: origin.url, cookie: origin.cookie, referer: origin.referer, user_agent: item.request.user_agent.clone(), ..Default::default() };
+        // The connection that was refused stopped the others; Pause may come meanwhile.
+        if !live.cancel.go_on() {
+            return false;
+        }
+        let ask = follow::Asker::new(&req, self.headers(&req));
+        let new = tokio::select! {
+            p = tokio::time::timeout(PROBE_LIMIT, self.probe(&ask)) => p.ok().and_then(Result::ok),
+            _ = live.cancel.cancelled() => None,
+        };
+        let Some(new) = new.filter(|n| n.same_as(&item) == Some(true) && n.resumable == item.resumable && n.url != item.request.url) else {
+            live.cancel.halt();
+            return false;
+        };
+        let mut db = self.0.db.lock().unwrap();
+        let Some(it) = db.items.get_mut(&id) else { return false };
+        let host = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+        if host(&it.request.url) != host(&new.url) {
+            // Those were for the machine that had the file before.
+            (it.request.cookie, it.request.authorization) = (None, None);
+            it.request.site_cookies.clear();
+        }
+        db.set_url(id, new.url);
+        drop(db);
+        tracing::info!("download {id}: its address was good for a while only; carrying on with a new one from {}", hosts::host_of(&req.url).unwrap_or_default());
+        self.save();
+        true
     }
 
     /// Whether download `id`, which began in this run and has just failed with `e`, starts over
@@ -3107,6 +3235,61 @@ impl Manager {
         true
     }
 
+    /// Move a video's finished file out of the way of the run that fetches it again. The site may
+    /// not have the video any more, so it is deleted only once the new one is there.
+    async fn set_aside(&self, id: u64) -> Result<()> {
+        let path = {
+            let mut db = self.0.db.lock().unwrap();
+            let Some(it) = db.items.get(&id).filter(|it| it.replace && it.old_copy.is_none()) else { return Ok(()) };
+            let path = it.path.clone();
+            // Recorded, and saved, before it is moved: a crash must not leave it unknown.
+            let Some(it) = db.items.get_mut(&id) else { return Ok(()) };
+            it.old_copy = Some(old_name(&path, id));
+            it.replace = false;
+            path
+        };
+        self.persisted().await;
+        let aside = old_name(&path, id);
+        let from = path.clone();
+        match tokio::task::spawn_blocking(move || std::fs::rename(&from, &aside)).await.map_err(std::io::Error::other)? {
+            // Deleted or moved since: there is nothing to keep.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                    it.old_copy = None;
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                    (it.old_copy, it.replace) = (None, true);
+                }
+                Err(anyhow::Error::new(e).context(format!("cannot move the file there now out of the way ({}): close the program that has it open, then resume the download", path.display())))
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// The end of what [`Manager::set_aside`] began: with the new file `whole`, the old copy goes;
+    /// else it is put back, and is the download's file again.
+    fn settle_old_copy(&self, id: u64, whole: bool) {
+        // One removed meanwhile is settled with its files (see `purge_files`).
+        let Some(aside) = self.0.db.lock().unwrap().items.get(&id).and_then(|it| it.old_copy.clone()) else { return };
+        let back = if whole {
+            let _ = std::fs::remove_file(&aside);
+            None
+        } else {
+            put_back(&aside)
+        };
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.old_copy = None;
+            if let Some(p) = back {
+                it.path = p;
+                it.replace = true;
+            }
+        }
+        self.save();
+    }
+
     async fn run_once(&self, id: u64, live: Live) -> Result<bool> {
         #[cfg(test)]
         self.0.faults.run();
@@ -3118,7 +3301,13 @@ impl Manager {
         if item.request.media.is_some() {
             // yt-dlp has names of its own that sites know: only the user's choice replaces them.
             item.request.user_agent = item.request.user_agent.or(Some(self.settings().user_agent).filter(|a| !a.is_empty()));
-            return self.run_media(id, live, item).await;
+            item.replace = false;
+            self.set_aside(id).await?;
+            let r = self.run_media(id, live, item).await;
+            let me = self.clone();
+            let whole = matches!(r, Ok(true));
+            let _ = tokio::task::spawn_blocking(move || me.settle_old_copy(id, whole)).await;
+            return r;
         }
         if item.request.torrent.is_some() {
             return self.run_torrent(id, live, item).await;
@@ -3153,20 +3342,19 @@ impl Manager {
                 tracing::info!("download {id}: through {}", a.service.name());
                 // The host's cookies and page mean nothing to the service's servers.
                 item.request.url = d.link;
-                item.request.cookie = None;
+                item.request.hide_secrets();
                 item.request.referer = None;
-                item.request.authorization = None;
                 debrid_name = d.filename.map(|n| sanitize_filename(&n));
                 debrid_req = Some(item.request.clone());
             }
         }
-        let headers = self.headers(&item.request);
+        let ask = follow::Asker::new(&item.request, self.headers(&item.request));
 
         // What is known of the file from when it was added is about the host's own link, which
         // may be a web page: with a debrid service in it, the address is looked at again.
         let begun = item.segments.iter().any(|s| s.done > 0 || s.finished);
         if item.segments.is_empty() || !begun && (debrid_req.is_some() || unasked.is_some()) {
-            let Some(p) = self.patiently(id, &live, || self.probe(&item.request.url, &headers)).await? else { return Ok(false) };
+            let Some(p) = self.patiently(id, &live, || self.probe(&ask)).await? else { return Ok(false) };
             // A file host's "wait 60 seconds" page, say, when the service that would have given the
             // file could not say whether it knows the host.
             if let (Some(why), Some("text/html" | "application/xhtml+xml")) = (&unasked, p.content_type.as_deref()) {
@@ -3299,7 +3487,7 @@ impl Manager {
         let ctx = Arc::new(RunCtx {
             id,
             url: item.request.url.clone(),
-            headers,
+            ask,
             part: part.clone(),
             file: file.clone(),
             resumable: item.resumable,
@@ -3741,15 +3929,16 @@ impl Manager {
             bail!("this server sends the file only whole, and byte {from} was to be next; restart the download");
         }
         // Taken for each request, so a new proxy applies from the next connection on.
-        let mut rb = self.http().get(&ctx.url).headers(ctx.headers.clone());
+        let http = self.http();
+        let mut extra = Vec::new();
         if ctx.resumable {
-            rb = rb.header(header::RANGE, format!("bytes={from}-{end}"));
+            extra.push((header::RANGE, format!("bytes={from}-{end}")));
             if let Some(v) = &ctx.validator {
-                rb = rb.header(header::IF_RANGE, v.as_str());
+                extra.push((header::IF_RANGE, v.clone()));
             }
         }
         let resp = tokio::select! {
-            r = Self::answer(&ctx.url, ctx.opts.connect_timeout(), rb) => r?,
+            r = Self::answer(&ctx.url, ctx.opts.connect_timeout(), ctx.ask.send(&http, &extra)) => r?,
             _ = ctx.live.cancel.cancelled() => return Ok(()),
         };
         let resp = if ctx.resumable {
@@ -4188,6 +4377,37 @@ mod tests {
             note.contains("needs 100.0 MiB more free space, 100.0 MiB free (reIDM keeps 200.0 MiB free"),
             "{note}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Three files that each fit alone filled the drive together, and none was finished.
+    #[tokio::test]
+    async fn room_promised_to_a_running_download_is_not_there_for_the_next() {
+        let dir = std::env::temp_dir().join(format!("reidm-space-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+        m.update_settings(SettingsPatch { min_free_space_mib: Some(200), ..Default::default() }).unwrap();
+        let ids = [1, 2].map(|n| m.add_with(Request { url: format!("http://127.0.0.1:9/{n}.bin"), ..Default::default() }, AddOptions { later: true, ..Default::default() }).unwrap().id);
+        for id in ids {
+            m.0.db.lock().unwrap().items.get_mut(&id).unwrap().size = Some(1000 << 20);
+        }
+        // Room for one and a half, above the 200 MiB to keep.
+        m.0.faults.free_space.store((1700 << 20) + 1, Ordering::SeqCst);
+        let shortage = |id| m.space_shortage(&m.get(id).unwrap());
+        assert_eq!((shortage(ids[0]), shortage(ids[1])), (None, None), "each fits alone");
+        let live = Live::new(0, None, &m.0.rev);
+        m.0.live.lock().unwrap().insert(ids[0], live);
+        assert_eq!(shortage(ids[0]), None, "the first carries on");
+        let why = shortage(ids[1]).expect("no room for both");
+        assert!(why.contains("already running") && why.contains("needs 500.0 MiB more"), "{why}");
+        {
+            let mut db = m.0.db.lock().unwrap();
+            let it = db.items.get_mut(&ids[1]).unwrap();
+            it.waiting_for_space = true;
+        }
+        assert_eq!(m.retry_waiting_for_space(), 0, "nor does it start by itself");
+        m.0.live.lock().unwrap().clear();
+        assert_eq!(m.retry_waiting_for_space(), 1, "until the first is done");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

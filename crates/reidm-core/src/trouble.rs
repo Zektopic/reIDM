@@ -23,6 +23,8 @@ pub(crate) enum Trouble {
     },
     /// Asked for a part, the server sends the whole file, or says that it has no such part.
     NoParts,
+    /// Sent on from address to address without end, or to one that isn't safe.
+    Astray(&'static str),
     /// No answer, or one that broke off.
     Broken { host: String, error: reqwest::Error },
     /// Not a word from the server in all the time it had.
@@ -151,8 +153,8 @@ impl Trouble {
     pub(crate) fn may_pass(&self) -> bool {
         match self {
             Trouble::Refused { status, .. } => status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429),
-            Trouble::Broken { error, .. } => !(error.is_builder() || error.is_redirect() || matches!(Cause::of(error), Cause::Certificate(_) | Cause::ProxySignIn)),
-            Trouble::NoParts => false,
+            Trouble::Broken { error, .. } => !(error.is_builder() || matches!(Cause::of(error), Cause::Certificate(_) | Cause::ProxySignIn)),
+            Trouble::NoParts | Trouble::Astray(_) => false,
             Trouble::Silent { .. } | Trouble::Quiet(_) => true,
         }
     }
@@ -191,7 +193,7 @@ impl Trouble {
                 (format!("{what} (HTTP {code})"), todo)
             }
             Trouble::NoParts => ("the server now sends this file only whole".into(), "this download can't go on from where it is; try again later, or restart it to begin again"),
-            Trouble::Broken { error, .. } if error.is_redirect() => ("the link leads in circles".into(), "look for a new link on the page it came from"),
+            Trouble::Astray(_) => ("the link leads in circles".into(), "look for a new link on the page it came from"),
             Trouble::Broken { host, error } => {
                 let own = (proxy.mode == ProxyMode::Manual && !proxy.passes_by(host)).then(|| format!("{}:{}", proxy.host, proxy.port));
                 match (Cause::of(error), own) {
@@ -224,6 +226,7 @@ impl std::fmt::Display for Trouble {
         match self {
             Trouble::Refused { status, .. } => write!(f, "HTTP {status}"),
             Trouble::NoParts => f.write_str("the server doesn't serve this part of the file"),
+            Trouble::Astray(what) => f.write_str(what),
             Trouble::Broken { host, .. } => write!(f, "no answer from {host}"),
             Trouble::Silent { host, within } => write!(f, "{host} did not answer within {}s", within.as_secs()),
             Trouble::Quiet(what) => f.write_str(what),
@@ -267,6 +270,11 @@ pub(crate) fn may_pass(e: &anyhow::Error) -> bool {
 /// `403 Forbidden` or `401`: a no, unless others are being served at that moment.
 pub(crate) fn is_forbidden(e: &anyhow::Error) -> bool {
     matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, .. }) if matches!(status.as_u16(), 401 | 403))
+}
+
+/// What the server says of an address that was good for a while only.
+pub(crate) fn is_gone(e: &anyhow::Error) -> bool {
+    is_forbidden(e) || matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, .. }) if matches!(status.as_u16(), 404 | 410))
 }
 
 pub(crate) fn is_busy(e: &anyhow::Error) -> bool {

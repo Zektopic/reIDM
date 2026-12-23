@@ -609,3 +609,39 @@ async fn ytdlp_trusts_the_computers_certificates_when_its_own_are_not_enough() {
     assert!(first[1].contains("no-certifi") && !first[1].contains("no-check"), "{first:?}");
     assert_eq!(std::path::PathBuf::from(std::fs::read_to_string(tools.join("ran-in.txt")).unwrap().trim()), tools.canonicalize().unwrap(), "not wherever reIDM was started");
 }
+
+/// The site may not have the video any more: the finished file used to be deleted before the new
+/// one was there, and both were gone.
+#[tokio::test]
+async fn fetching_a_video_again_keeps_the_old_file_until_the_new_one_is_there() {
+    let (m, dl, tools, _dir) = setup("again", "");
+    let id = m.add(video(&dl, "18")).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done)).await;
+    std::fs::write(&it.path, "the old one").unwrap();
+    std::fs::write(tools.join("mode"), "fail").unwrap();
+    m.restart(id).await.unwrap();
+    let failed = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert!(matches!(failed.status, Status::Failed(_)));
+    assert_eq!(std::fs::read_to_string(&it.path).unwrap(), "the old one", "still there, under its name");
+    assert_eq!(failed.path, it.path);
+    // Stopped half way: the same.
+    std::fs::write(tools.join("mode"), "slow").unwrap();
+    m.resume(id).unwrap();
+    wait_for(&m, id, |s| matches!(s, Status::Running)).await;
+    let end = Instant::now() + Duration::from_secs(10);
+    while m.get(id).unwrap().downloaded == 0 {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    m.pause(id);
+    wait_for(&m, id, |s| matches!(s, Status::Paused)).await;
+    assert_eq!(std::fs::read_to_string(&it.path).unwrap(), "the old one");
+    // And with the new one there the old one goes.
+    std::fs::write(tools.join("mode"), "exists").unwrap();
+    m.resume(id).unwrap();
+    let new = wait_for(&m, id, |s| matches!(s, Status::Done)).await;
+    assert_eq!(new.path, it.path, "the same name again");
+    assert_eq!(std::fs::read_to_string(&it.path).unwrap(), "video");
+    let left: Vec<_> = std::fs::read_dir(&dl).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != ".reidm-parts").collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}

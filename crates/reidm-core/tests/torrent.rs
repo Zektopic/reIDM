@@ -340,9 +340,12 @@ async fn starting_a_finished_torrent_again_downloads_it_again() {
     let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
     let first = finished(&m, id).await;
     assert_eq!(first.status, Status::Done);
-    // "Start again": its files are deleted and it is fetched anew. The deletion happens in the
-    // background; the new run must wait for it rather than pick up the torrent being removed
-    // (whose files would then be deleted from under it), or find its old file and step aside.
+    // "Start again": its files are looked at afresh, and what is wrong or missing is fetched.
+    // The engine forgets the old copy in the background; the new run must wait for that rather
+    // than pick up the torrent being removed, or find its old file and step aside.
+    let mut hurt = data.clone();
+    hurt[50_000..70_000].fill(0);
+    std::fs::write(&first.path, &hurt).unwrap();
     m.restart(id).await.unwrap();
     let again = finished(&m, id).await;
     assert_eq!(again.status, Status::Done, "{:?}", again.status);
@@ -665,4 +668,51 @@ async fn a_damaged_session_file_is_put_aside() {
     assert_eq!(finished(&m, id).await.status, Status::Done);
     let names: Vec<String> = std::fs::read_dir(&torrents).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().any(|n| n.starts_with("session.json.damaged-")), "{names:?}");
+}
+
+/// Nobody may share a torrent any more by the time it is started again: its files used to be
+/// deleted first.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_a_torrent_again_without_peers_loses_nothing() {
+    let dir = tmp("restart-alone");
+    std::fs::create_dir_all(dir.join("seeder")).unwrap();
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(dir.join("seeder").join("disc.iso"), &data).unwrap();
+    let (bytes, hash, peer, seeder) = seed(&dir.join("seeder").join("disc.iso")).await;
+    let m = quiet_manager(&dir);
+    let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
+    let first = finished(&m, id).await;
+    assert_eq!(first.status, Status::Done);
+    seeder.stop().await;
+    m.restart(id).await.unwrap();
+    let again = finished(&m, id).await;
+    assert_eq!((again.status, &again.path), (Status::Done, &first.path));
+    assert!(std::fs::read(&again.path).unwrap() == data);
+}
+
+/// The engine makes a file for each of a torrent's, chosen or not, and those stayed behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_not_chosen_go_with_the_rest() {
+    let dir = tmp("unticked");
+    let pack = dir.join("seeder").join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join("a.bin"), vec![1u8; 100_000]).unwrap();
+    std::fs::write(pack.join("b.bin"), vec![2u8; 100_000]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&pack).await;
+    let id;
+    let folder;
+    {
+        let m = quiet_manager(&dir);
+        let mut req = from_peer(&dir, "t", &bytes, &hash, &peer);
+        req.torrent.as_mut().unwrap().files = Some(vec![0]);
+        id = m.add(req).unwrap();
+        let it = finished(&m, id).await;
+        assert_eq!(it.status, Status::Done);
+        folder = it.path.clone();
+        assert!(folder.join("b.bin").exists(), "the engine's own doing");
+        assert!(m.flush());
+    }
+    let m = quiet_manager(&dir);
+    m.remove(id, true);
+    wait_for("the folder to go", || !folder.exists()).await;
 }

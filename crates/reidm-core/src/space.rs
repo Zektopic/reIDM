@@ -5,6 +5,7 @@
 use crate::{disk, human, Item, Manager, Status, SPACE_RETRY_EVERY};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 impl Manager {
     /// What `it` still has to write, and where: `(folder, bytes)` per drive it writes to. A
@@ -33,22 +34,50 @@ impl Manager {
         }
     }
 
+    /// What the running downloads still have to write, and where: all of them, or only those
+    /// `before` this one in the queue. Free space that is promised to them isn't there for it:
+    /// three files that each fit alone would else fill the drive together, and none be finished.
+    /// One that nothing has come for in a while (a torrent without peers) keeps nobody waiting.
+    fn space_promised(&self, before: Option<&Item>) -> Vec<(PathBuf, u64)> {
+        let others: Vec<Item> = {
+            let db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let running = live.iter().filter(|(_, l)| !l.cancel.load(Ordering::SeqCst) && !l.aside.load(Ordering::SeqCst));
+            running
+                .filter_map(|(id, l)| db.items.get(id).map(|i| (i, l)))
+                .filter(|(i, _)| before.is_none_or(|b| (i.order, i.id) < (b.order, b.id)))
+                .map(|(i, l)| {
+                    let mut i = (**i).clone();
+                    Self::overlay(&mut i, l);
+                    i
+                })
+                .collect()
+        };
+        others.iter().flat_map(|i| self.space_needs(i)).collect()
+    }
+
     /// Why `it` can't carry on without taking a drive below the space to keep free, if it
     /// can't. Asks the file system: call it off the async runtime.
     pub(crate) fn space_shortage(&self, it: &Item) -> Option<String> {
         let keep = self.0.settings.lock().unwrap().min_free_space_mib.saturating_mul(1 << 20);
-        self.space_needs(it).into_iter().filter(|(_, need)| *need > 0).find_map(|(dir, need)| {
-            let free = self.free_space_at(&dir)?;
+        let needs = self.space_needs(it);
+        let promised = self.space_promised(Some(it));
+        needs.into_iter().filter(|(_, need)| *need > 0).find_map(|(dir, need)| {
+            let on_disk = self.free_space_at(&dir)?;
+            let drive = if promised.is_empty() { None } else { disk::volume(&dir) };
+            let promised: u64 = promised.iter().filter(|(d, _)| disk::volume(d) == drive).map(|(_, n)| *n).fold(0, u64::saturating_add);
+            let free = on_disk.saturating_sub(promised);
             (free < need.saturating_add(keep)).then(|| {
                 // How much *more* free space the drive needs for the download to fit above
                 // the floor — not how many bytes the download still has to write, which with
                 // the size not known yet would read as "needs 1 B more".
                 let short = need.saturating_add(keep).saturating_sub(free);
                 format!(
-                    "not enough space on {}: needs {} more free space, {} free (reIDM keeps {} free; it carries on by itself when there is room)",
+                    "not enough space on {}{}: needs {} more free space, {} free (reIDM keeps {} free; it carries on by itself when there is room)",
                     dir.display(),
+                    if promised > 0 { " with the downloads already running" } else { "" },
                     human(short),
-                    human(free),
+                    human(on_disk),
                     human(keep)
                 )
             })
@@ -94,8 +123,13 @@ impl Manager {
             return 0;
         }
         let keep = self.0.settings.lock().unwrap().min_free_space_mib.saturating_mul(1 << 20);
-        // Per drive: what is free, less what the downloads started here will use.
+        // Per drive: what is free, less what the running downloads and those started here will use.
         let mut free: HashMap<Option<String>, Option<u64>> = HashMap::new();
+        for (dir, need) in self.space_promised(None) {
+            if let Some(f) = free.entry(disk::volume(&dir)).or_insert_with(|| self.free_space_at(&dir)) {
+                *f = f.saturating_sub(need);
+            }
+        }
         let mut start = Vec::new();
         for it in &waiting {
             let needs = self.space_needs(it);
