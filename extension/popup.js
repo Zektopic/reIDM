@@ -196,7 +196,7 @@ function renderMedia() {
     const kind = (it.kind || 'media').toLowerCase();
     const meta = el('span', 'meta');
     const bits = [it.mime, humanBytes(it.size), it.formats && it.formats.length ? `${it.formats.length} qualities` : null].filter(Boolean);
-    if (it.ytdlp) bits.push(it.guess ? 'its best quality, if yt-dlp knows this site' : 'best quality, through yt-dlp');
+    if (it.ytdlp) bits.push(it.guess ? 'if yt-dlp knows this site' : 'through yt-dlp');
     meta.append(el('div', 'fn', it.title || baseName(it.url)), el('div', 'sub', [hostOf(it.url), ...bits].join(' · ')));
     meta.title = it.url;
     row.append(cb, el('span', `kind ${kind}`, kind), meta);

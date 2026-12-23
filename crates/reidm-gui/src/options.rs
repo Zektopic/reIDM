@@ -10,12 +10,43 @@
 //! sends it, so a 0.8 window works with a 0.7 service and shows only what that one can do.
 
 use crate::model::{Performance, Proxy, ProxyKind, ProxyMode, Settings};
+use reidm_core::media::VideoCodec;
+use reidm_core::VideoDefault;
 use serde_json::{json, Map, Value};
 
 /// The ranges the service accepts (`reidm_core::Manager::update_settings` clamps to them). A
 /// slider narrower than this would quietly lower a value set elsewhere on the next Save.
 pub const CONNECTIONS: std::ops::RangeInclusive<usize> = 1..=32;
 pub const AT_ONCE: std::ops::RangeInclusive<usize> = 1..=64;
+
+/// What videos come in when nobody chose, and what goes into their files. Read from the service on its own
+/// when the dialog opens; `None` from one before 0.31, and then none of it is shown.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Videos {
+    #[serde(rename = "video_default")]
+    pub quality: VideoDefault,
+    #[serde(rename = "video_metadata")]
+    pub metadata: bool,
+}
+
+impl Videos {
+    /// What nearly every phone, TV and editor plays.
+    pub fn plays_anywhere() -> VideoDefault {
+        VideoDefault { height: 1080, codec: VideoCodec::H264, container: "mp4".into() }
+    }
+
+    /// What changed since `base`, for the service.
+    pub fn changes(&self, base: &Videos) -> Map<String, Value> {
+        let mut m = Map::new();
+        if self.quality != base.quality {
+            m.insert("video_default".into(), json!(self.quality));
+        }
+        if self.metadata != base.metadata {
+            m.insert("video_metadata".into(), self.metadata.into());
+        }
+        m
+    }
+}
 
 /// The write buffer when the service doesn't say (its default).
 const BUFFER_DEFAULT: u32 = 256;
@@ -884,6 +915,16 @@ pub(crate) mod tests {
                        "password_set": true, "bypass": ["*.lan", "10.0.0.0/8"], "remote_dns": true, "torrents": false, "videos": true },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_videos_part_is_read_on_its_own_and_sends_only_changes() {
+        let read = |v: Value| serde_json::from_value::<Videos>(v).ok();
+        assert_eq!(read(json!({ "connections": 8 })), None, "a service that knows nothing of it");
+        let base = read(json!({ "connections": 8, "video_default": { "height": 0, "codec": "Any", "container": "" }, "video_metadata": true })).unwrap();
+        assert!(base.changes(&base).is_empty());
+        let new = Videos { quality: Videos::plays_anywhere(), ..base.clone() };
+        assert_eq!(Value::Object(new.changes(&base)), json!({ "video_default": { "height": 1080, "codec": "H264", "container": "mp4" } }));
     }
 
     #[test]

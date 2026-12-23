@@ -9,7 +9,8 @@
 use super::*;
 use crate::model::{Performance, ProxyKind, ProxyMode};
 use crate::notify::OnFinish;
-use crate::options::{AdvValue, Kind, ADVANCED};
+use crate::options::{AdvValue, Kind, Videos, ADVANCED};
+use reidm_core::media::VideoCodec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum OptTab {
@@ -35,6 +36,9 @@ pub(super) struct OptionsDialog {
     /// Starting at sign-in, as edited and as found; `None` where it can't be told.
     autostart: Option<bool>,
     autostart_before: Option<bool>,
+    /// The videos' settings, as edited and as found; `None` until they have loaded.
+    videos: Option<Videos>,
+    videos_before: Option<Videos>,
 }
 
 impl Default for OptionsDialog {
@@ -47,8 +51,38 @@ impl Default for OptionsDialog {
             prefs_before: None,
             autostart: None,
             autostart_before: None,
+            videos: None,
+            videos_before: None,
         }
     }
+}
+
+/// The quality, codec and container of a video nobody chose them for.
+fn videos_row(ui: &mut egui::Ui, v: &mut Videos) {
+    let q = &mut v.quality;
+    let height = |h: u32| if h == 0 { "Best quality".to_string() } else { format!("Up to {h}p") };
+    let kept_in = |c: &str| if c.is_empty() { "As it comes".to_string() } else { c.to_uppercase() };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("video-height").selected_text(height(q.height)).show_ui(ui, |ui| {
+            for h in [0, 2160, 1440, 1080, 720, 480, 360] {
+                ui.selectable_value(&mut q.height, h, height(h));
+            }
+        });
+        let codec = |c: VideoCodec| if c == VideoCodec::Any { "Any codec" } else { c.label() };
+        egui::ComboBox::from_id_salt("video-codec").selected_text(codec(q.codec)).show_ui(ui, |ui| {
+            for c in VideoCodec::ALL {
+                ui.selectable_value(&mut q.codec, c, codec(c));
+            }
+        });
+        egui::ComboBox::from_id_salt("video-container").selected_text(kept_in(&q.container)).show_ui(ui, |ui| {
+            for c in std::iter::once("").chain(reidm_core::media::CONTAINERS) {
+                ui.selectable_value(&mut q.container, c.to_string(), kept_in(c));
+            }
+        });
+        if ui.add_enabled(*q != Videos::plays_anywhere(), egui::Button::new("Plays anywhere")).on_hover_text("1080p, H.264, MP4: what nearly every phone, TV and editor plays").clicked() {
+            *q = Videos::plays_anywhere();
+        }
+    });
 }
 
 /// What a tab asks for that the dialog does after drawing.
@@ -89,14 +123,19 @@ impl App {
         o.prefs_before = Some(self.prefs.clone());
         o.autostart = crate::autostart::enabled();
         o.autostart_before = o.autostart;
+        (o.videos, o.videos_before) = (None, None);
         o.tab = OptTab::General;
         o.open = true;
         self.cmd.run(|c| {
             let s = c.settings();
+            let videos = c.get("/api/settings").ok().and_then(|t| serde_json::from_str::<Videos>(&t).ok());
             reply(move |app: &mut App| {
                 let Ok(s) = s else { return };
                 let fresh = OptionsForm::from_settings(&s);
                 let o = &mut app.options;
+                if o.videos == o.videos_before {
+                    (o.videos, o.videos_before) = (videos.clone(), videos);
+                }
                 // Unless the user has started editing, show the very latest.
                 if o.base.as_ref().is_none_or(|b| *b == o.form) {
                     o.form = fresh.clone();
@@ -246,7 +285,10 @@ impl App {
             _ => None,
         };
         let saved = autostart.unwrap_or_else(|| "Options saved".into());
-        let patch = self.options.base.as_ref().map(|b| self.options.form.changes(b)).unwrap_or_default();
+        let mut patch = self.options.base.as_ref().map(|b| self.options.form.changes(b)).unwrap_or_default();
+        if let (Some(v), Some(b)) = (&self.options.videos, &self.options.videos_before) {
+            patch.extend(v.changes(b));
+        }
         if patch.is_empty() {
             self.toast(saved);
             return;
@@ -435,6 +477,13 @@ impl App {
             ui.add_enabled(f.limit_on, egui::DragValue::new(&mut f.limit_kb).range(1..=10_000_000).suffix(" KB/s"));
         });
         caption(ui, p, "Shared by every download, and applied at once. One download can have a lower limit of its own in its Properties.");
+
+        if let Some(v) = &mut self.options.videos {
+            section(ui, "Videos");
+            videos_row(ui, v);
+            caption(ui, p, "For links you paste, the browser's popup and right-click menu, and feeds. Where a video has no such format it comes in the nearest. A quality picked from a list is the one you get.");
+            ui.checkbox(&mut v.metadata, "Put the title and chapters into videos and music, and the cover into music");
+        }
 
         section(ui, "File hosts");
         if ui.button(tr("Debrid accounts…")).clicked() {

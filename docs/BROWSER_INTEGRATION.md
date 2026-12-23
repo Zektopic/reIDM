@@ -179,8 +179,7 @@ Click the reIDM icon in the toolbar to see:
   the reason), or *not downloaded*;
 - **Media on this page** — video and audio the extension has seen, with type and size.
   **Download selected** hands over what you tick, each through the *Download file info* dialog;
-  it carries on after the popup closes. A stream arrives as a video in its best quality, named after
-  the page. *This page's video* is the page's address for yt-dlp to look at: ticked on the sites reIDM
+  it carries on after the popup closes. A stream arrives as a video, named after the page. *This page's video* is the page's address for yt-dlp to look at: ticked on the sites reIDM
   knows, there to try on any other page with media. A player of such a site framed by another page,
   such as an embedded YouTube video, has a row of its own;
 - **Grab resources…** — the resource grabber for the current page;
@@ -197,7 +196,7 @@ kept one.
 | a link | **Download with reIDM** — a link to a video's page (YouTube, Vimeo, TikTok, X, …) gives the video |
 | an image, video or audio | **Download this media with reIDM** |
 | selected text | **Download the selected links with reIDM** — the links in it, and addresses written as text. One goes to reIDM at once; several open in the grabber, ticked, to look over first |
-| the page, a frame or a video | **Download this page's video with reIDM** — through yt-dlp, in the best quality |
+| the page, a frame or a video | **Download this page's video with reIDM** — through yt-dlp, in the quality set in reIDM's Options |
 | the page | **Download all links on this page with reIDM…** — opens the grabber with the links to files (video, audio, documents, archives, programs) ticked; press *Download* to hand them over |
 | the page or a frame | **Grab resources from this page with reIDM…** |
 
@@ -256,7 +255,9 @@ choice to [yt-dlp](https://github.com/yt-dlp/yt-dlp), which keeps up with YouTub
 - The list starts with **Best**: yt-dlp's own choice of the best picture and sound, which works
   even before the page has shown its list for that video. After moving to another video, the list
   is always that video's, never the previous one's.
-- The toolbar popup offers the video on a YouTube page as one row, in the best quality.
+- The toolbar popup offers the video on a YouTube page as one row, in the quality set in reIDM's Options ›
+  Downloads › *Videos*: the best there is, unless you changed it. Pasted links and the right-click menu
+  follow it too.
 
 **The first YouTube download takes a minute longer:** reIDM fetches what it needs, once, into
 the `tools` folder of its data folder, from each project's GitHub releases, and checks each file

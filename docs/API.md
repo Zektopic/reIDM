@@ -531,6 +531,8 @@ a new speed limit included, to transfers already running.
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
+| `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |
+| `video_metadata` | put the title, artist and chapters into videos and music, and the cover into music (on); needs ffmpeg, and is left out without it (from 0.31) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
@@ -778,13 +780,14 @@ window report the extension connected.
 
 ```json
 { "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
-  "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" } }
+  "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" } }
 ```
 
 `refresh_armed` is the download waiting for a new address (see
 [`refresh-capture`](#post-apidownloadsidrefresh-capture)), with its file name, or `null`.
 
-`media: true` means `/ext/add` accepts `media` (from 0.5.0). An older reIDM would save a video's
+`media: true` means `/ext/add` accepts `media` (from 0.5.0), and `media_default: true` that it may be `true`
+or a quality's name (from 0.31). An older reIDM would save a video's
 web page instead, so the extension checks this first.
 
 #### `POST /ext/add`

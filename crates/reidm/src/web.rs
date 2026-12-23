@@ -1259,6 +1259,8 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "max_concurrent": s.max_concurrent,
         // Video pages can be handed over for yt-dlp to resolve (`media` in /ext/add).
         "media": true,
+        // A quality can be left to the settings, or named (from 0.31).
+        "media_default": true,
         // Where each type of file goes, for the extension's "Download file info" dialog.
         "folders": folders_json(&app),
     }))
@@ -1722,6 +1724,10 @@ struct SettingsBody {
     #[serde(default)]
     video_sponsorblock: Option<bool>,
     #[serde(default)]
+    video_default: Option<reidm_core::VideoDefault>,
+    #[serde(default)]
+    video_metadata: Option<bool>,
+    #[serde(default)]
     video_cookie_file: Option<String>,
     #[serde(default)]
     extract_archives: Option<bool>,
@@ -1910,6 +1916,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "video_subtitles": s.video_subtitles,
         "video_auto_subtitles": s.video_auto_subtitles,
         "video_sponsorblock": s.video_sponsorblock,
+        "video_metadata": s.video_metadata,
         "extract_archives": s.extract_archives,
         "remote_access": s.remote_access,
         "remote_port": s.remote_port,
@@ -1928,6 +1935,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
     out["keep_statistics"] = s.keep_statistics.into();
+    out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
     out["data_quota_mib"] = s.data_quota_mib.into();
@@ -2007,6 +2015,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
         video_sponsorblock: b.video_sponsorblock,
+        video_default: b.video_default,
+        video_metadata: b.video_metadata,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         remote_access: b.remote_access,

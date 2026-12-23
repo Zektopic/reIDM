@@ -116,23 +116,30 @@ pub fn playlist_id(link: &str) -> Option<String> {
 }
 
 /// What a video gets when nobody chose a quality for it.
-pub fn default_media(_s: &Settings) -> Media {
-    Media { format: media::BEST.into(), ..Default::default() }
+pub fn default_media(s: &Settings) -> Media {
+    let v = &s.video_default;
+    let format = match (v.height, v.codec) {
+        (0, VideoCodec::Any) => media::BEST.into(),
+        (h, codec) => media::selector((h > 0).then_some(h), codec),
+    };
+    Media { format, container: Some(v.container.clone()).filter(|c| !c.is_empty()), ..Default::default() }
 }
 
 /// What to ask yt-dlp for, for a quality by its name: `best`, a height (`720` or `720p`), or the sound
 /// alone as `mp3` (also `audio`), `m4a`, `opus` or `flac`.
 pub fn media_for(quality: &str, s: &Settings) -> Result<Media> {
     let q = quality.trim().to_ascii_lowercase();
-    let video = |format: String| Media { format, ..Default::default() };
+    // The codec and container that are set count for a height too: they are what plays.
+    let video = |format: String| Media { format, ..default_media(s) };
+    let sound = |format: String| Media { format, ..Default::default() };
     Ok(match q.as_str() {
         "best" => video(media::BEST.into()),
         // The web's own sound is M4A nearly everywhere: taken as it is, not made again.
-        "m4a" => video(media::audio_selector("m4a")),
+        "m4a" => sound(media::audio_selector("m4a")),
         "audio" => media_for("mp3", s)?,
-        a if media::AUDIO_FORMATS.contains(&a) => Media { audio: Some(q.clone()), ..video(media::audio_selector(a)) },
+        a if media::AUDIO_FORMATS.contains(&a) => Media { audio: Some(q.clone()), ..sound(media::audio_selector(a)) },
         h => match h.trim_end_matches('p').parse::<u32>() {
-            Ok(h) if (100..=8640).contains(&h) => video(media::selector(Some(h), VideoCodec::Any)),
+            Ok(h) if (100..=8640).contains(&h) => video(media::selector(Some(h), s.video_default.codec)),
             _ => bail!("a video's quality is \"best\", a height such as \"720\", or \"mp3\", \"m4a\", \"opus\" or \"flac\" for its sound alone, not {quality:?}"),
         },
     })
@@ -224,6 +231,18 @@ mod tests {
         assert_eq!(q("720").format, media::selector(Some(720), VideoCodec::Any));
         assert_eq!((q("audio").audio.as_deref(), q("flac").audio.as_deref(), q("m4a").audio), (Some("mp3"), Some("flac"), None));
         assert!(q("m4a").format.starts_with("bestaudio"));
+
+        // As set in Options: for a video nobody chose a quality for, and what a height leaves open.
+        assert_eq!(default_media(&s).format, media::BEST);
+        let mut tv = s.clone();
+        tv.video_default = crate::VideoDefault { height: 1080, codec: VideoCodec::H264, container: "mp4".into() };
+        let d = default_media(&tv);
+        assert_eq!((d.format, d.container.as_deref()), (media::selector(Some(1080), VideoCodec::H264), Some("mp4")));
+        let h = media_for("720", &tv).unwrap();
+        assert_eq!((h.format, h.container.as_deref()), (media::selector(Some(720), VideoCodec::H264), Some("mp4")));
+        let best = media_for("best", &tv).unwrap();
+        assert_eq!((best.format.as_str(), best.container.as_deref()), (media::BEST, Some("mp4")));
+        assert_eq!(media_for("mp3", &tv).unwrap().container, None);
         for bad in ["", "huge", "p", "12", "99999", "720x"] {
             assert!(media_for(bad, &s).is_err(), "{bad:?}");
         }

@@ -270,10 +270,10 @@ fn video(svc: &dyn Service, m: &Value) -> Value {
         }
         // The stream the player loaded: yt-dlp fetches its pieces, as from its page.
         Some(s) if is_stream(s, m["mime"].as_str()) => {
-            json!({ "url": s, "referer": fetched_referer.clone().or(Some(page.clone())), "cookie": cookie, "user_agent": ua, "media": media(BEST, None) })
+            json!({ "url": s, "referer": fetched_referer.clone().or(Some(page.clone())), "cookie": cookie, "user_agent": ua, "media": true })
         }
         // The page itself, for yt-dlp to read: YouTube, Vimeo and the many sites it knows.
-        _ => json!({ "url": page, "referer": web_url(m["referrer"].as_str()), "cookie": cookie, "user_agent": ua, "media": media(BEST, None) }),
+        _ => json!({ "url": page, "referer": web_url(m["referrer"].as_str()), "cookie": cookie, "user_agent": ua, "media": true }),
     };
     if let Err(r) = up(svc) {
         return r;
@@ -453,10 +453,10 @@ mod tests {
         answer_with(&svc, &json!({ "video": true, "direct": true, "url": "https://site/page", "src": "https://cdn/clip.mp4", "mime": "video/mp4" }), &f);
         let a = svc.calls("add");
         assert_eq!(a[0]["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        assert_eq!(a[0]["media"]["format"], BEST);
+        assert_eq!(a[0]["media"], true, "in the quality set in Options");
         assert_eq!(a[1]["url"], "https://cdn/x/master.m3u8");
         assert_eq!(a[1]["referer"], "https://site/player");
-        assert_eq!(a[1]["media"]["format"], BEST);
+        assert_eq!(a[1]["media"], true);
         assert_eq!(a[2]["url"], "https://cdn/clip.mp4");
         assert!(a[2]["media"].is_null());
     }

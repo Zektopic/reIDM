@@ -184,7 +184,7 @@ const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.s
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
 function publishStatus(next) {
-  const same = ['version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
+  const same = ['version', 'media', 'mediaDefault', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
     && JSON.stringify(status.folders ?? null) === JSON.stringify(next.folders ?? null);
   status = next;
   if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
@@ -203,7 +203,7 @@ async function ping(port) {
     const r = await fetch(api(`/ext/ping?v=${encodeURIComponent(VERSION)}`, other ? port : settings.port), { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) return null;
     const info = await r.json();
-    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, dir: info.default_dir || null, folders: info.folders || null });
+    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, dir: info.default_dir || null, folders: info.folders || null });
     return info;
   } catch {
     if (!other) publishStatus({ up: false, version: null });
@@ -1239,7 +1239,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
   await settingsReady;
   if (!isHttp(url)) return { ok: false, error: 'that is not an http or https link' };
   // Asked for as it is, a video's page would be saved as a web page, and a stream as its playlist.
-  if (reidmVideoPage(url) || isStream(url)) return downloadVideoPage(url, null, { ytdlp: BEST }, { ...ctx, url: from });
+  if (reidmVideoPage(url) || isStream(url)) return downloadVideoPage(url, null, null, { ...ctx, url: from });
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = filename || nameFromUrl(url) || undefined;
   const armed = await refreshArmed(url);
@@ -1747,11 +1747,9 @@ function formatFilename(title, format, url) {
  * AAC first, which plays anywhere. A format without sound gets the best audio in its own
  * container joined to it (WebM with Opus, MP4 with AAC), so the file stays the type the dialog
  * named rather than becoming an MKV. "Stable volume" audio is yt-dlp's `<itag>-drc`, else the
- * plain one. With nothing picked (`null` from the popup's "best quality" row too), the best
- * there is. reIDM names the file after yt-dlp's result, whatever the extension sent.
+ * plain one. reIDM names the file after yt-dlp's result, whatever the extension sent.
  */
 function ytdlpFormat(f) {
-  f = f || {};
   const id = Number.isInteger(f.itag) ? String(f.itag) : null;
   if (f.audioOnly) return [id && f.drc ? `${id}-drc` : null, id, 'bestaudio[ext=m4a]', 'bestaudio'].filter(Boolean).join('/');
   const h = Number(f.height) || parseInt(f.quality, 10) || 0;
@@ -1774,8 +1772,8 @@ async function reidmResolves() {
 }
 
 /** A video that only yt-dlp can resolve — a page on YouTube, a stream elsewhere: hand reIDM the
- *  address and a format, and yt-dlp fetches and joins the pieces. Without a `title` the video is named
- *  after its own, which yt-dlp finds out. */
+ *  address and a format, and yt-dlp fetches and joins the pieces. Without a format (`f`) it comes as set in
+ *  reIDM's Options; without a `title` it is named after its own, which yt-dlp finds out. */
 async function downloadVideoPage(page, title, f, ctx) {
   await settingsReady;
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
@@ -1809,7 +1807,8 @@ async function downloadVideoPage(page, title, f, ctx) {
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
     cookie: await cookieHeader(page, ctx.storeId, ctx.url),
     user_agent: navigator.userAgent,
-    media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f), audio: (f && f.audio) || undefined },
+    // Nothing chosen: the quality set in reIDM's Options, which one before 0.31 doesn't have.
+    media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined } : status.mediaDefault ? true : { format: BEST },
   }));
   recordResult(page, label, r);
   return { ...r, name: label };
@@ -1851,7 +1850,8 @@ async function downloadFormat(msg, sender) {
   if (msg.source === 'youtube') {
     // Only a YouTube frame may ask for a YouTube download, and only of a YouTube page.
     if (!isYouTube(frameUrl) || !isYouTube(msg.page)) return { ok: false, error: 'that page is not a YouTube video' };
-    return downloadVideoPage(msg.page, title, f, ctx);
+    const best = f.itag == null && !f.quality && !f.audioOnly;
+    return downloadVideoPage(msg.page, title, best ? { ytdlp: BEST } : f, ctx);
   }
   if (msg.source === 'page') {
     // The page the button is on. Another address counts only as that of one of its videos: in a feed,
@@ -1902,7 +1902,7 @@ async function queueMedia(items, tabId, incognito = false) {
   const results = await Promise.all(list.map((it) => {
     if (it.video) return downloadVideoPage(it.url, short(it.title), null, ctx);
     const { kind, mime } = seen.get(it.url) || {};
-    if (!it.typed && isStream(it.url, kind, mime)) return downloadVideoPage(it.url, short(ctx.tab && ctx.tab.title), { ytdlp: BEST }, ctx);
+    if (!it.typed && isStream(it.url, kind, mime)) return downloadVideoPage(it.url, short(ctx.tab && ctx.tab.title), null, ctx);
     // An address typed into the popup has nothing to do with the page behind it.
     return addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined });
   }));
@@ -2112,7 +2112,7 @@ async function onMenu(info, tab) {
   // A player that is fed by a script has no address of its own (`blob:`), but its page has.
   if (info.menuItemId === MENU.video || (info.menuItemId === MENU.media && /^blob:/i.test(info.srcUrl || ''))) {
     const page = reidmVideoPage(info.linkUrl) ? info.linkUrl : info.frameUrl || ctx.url;
-    tellResult(okUrl(page) ? await downloadVideoPage(page, null, { ytdlp: BEST }, ctx) : { ok: false, error: 'there is no video on this page to look for' });
+    tellResult(okUrl(page) ? await downloadVideoPage(page, null, null, ctx) : { ok: false, error: 'there is no video on this page to look for' });
     return;
   }
   if (info.menuItemId === MENU.selection && !isHttp((info.selectionText || '').trim())) {

@@ -1459,6 +1459,16 @@ async function pastedChecks() {
   let got = await added(before);
   check('popup: a pasted video page is the video, named by yt-dlp', !!got && got.request.url === VIDEO && /^bestvideo/.test((got.request.media || {}).format || '') && !got.request.filename, JSON.stringify(got && got.request));
   await deleteItem(got);
+
+  // In the quality set in Options; what is picked from a list is not touched by it.
+  const quality = (v) => fetch(`${API}/api/settings`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ video_default: v }) });
+  await quality({ height: 720, codec: 'H264', container: 'mp4' });
+  before = await ids();
+  await pop.run(`document.getElementById('url').value = '${VIDEO}'; document.getElementById('addUrl').click(); true`);
+  got = await added(before);
+  check('popup: a video comes in the quality set in reIDM’s Options', !!got && /^bestvideo\[height<=720\]\[vcodec\^=avc1\]/.test(got.request.media.format) && got.request.media.container === 'mp4', JSON.stringify(got && got.request.media));
+  await deleteItem(got);
+  await quality({ height: 0, codec: 'Any', container: '' });
   await pop.close();
 
   const menu = (link) => inWorker(`chrome.tabs.query({}).then((t) => reidm.onMenu({ menuItemId: 'reidm-link', linkUrl: '${link}' }, t.find((x) => x.url === '${onRoot()}/'))).then(() => true)`);

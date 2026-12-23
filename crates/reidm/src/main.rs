@@ -78,8 +78,8 @@ enum Cmd {
         /// downloads on first use. Not needed for a video's page on YouTube, Vimeo, TikTok and the
         /// like, or for a stream (.m3u8, .mpd), which reIDM knows by their addresses; any other of
         /// the many sites yt-dlp supports needs it.
-        /// FORMAT is a yt-dlp format selector; without one, the best video with its sound.
-        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = reidm_core::media::BEST)]
+        /// FORMAT is a yt-dlp format selector; without one, the quality set in Options.
+        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "")]
         video: Option<String>,
         /// Save what the addresses themselves answer with, though they are a video's page or a stream.
         #[arg(long, conflicts_with = "video")]
@@ -1285,13 +1285,15 @@ async fn main() -> Result<()> {
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
-            if !reidm_core::valid_format(&format) {
-                bail!("not a yt-dlp format selector: {format:?}");
-            }
+            let media = match format.as_str() {
+                "" => serde_json::json!(true),
+                f if reidm_core::valid_format(f) => serde_json::json!({ "format": f }),
+                f => bail!("not a yt-dlp format selector: {f:?}"),
+            };
             let mut results = Vec::new();
             for url in urls {
                 // Without --output, yt-dlp names the file after the video's title.
-                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": { "format": format } });
+                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": media });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": url, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),

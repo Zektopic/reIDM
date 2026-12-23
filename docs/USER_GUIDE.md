@@ -716,6 +716,7 @@ or later.
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
+| Videos | the quality, codec and container of a video nobody chose them for: a link you paste, the browser's popup and right-click menu, feeds. *Plays anywhere* is 1080p, H.264, MP4. *Put the title and chapters into videos and music, and the cover into music* is on by default and needs ffmpeg |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
 | Debrid accounts… | file hosts' links through [your own account](#debrid-accounts) |
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |

@@ -121,7 +121,7 @@ with. For any other site, `--video` says the addresses are pages with a video â€
 â€” and reIDM fetches each through yt-dlp (see
 [YouTube](BROWSER_INTEGRATION.md#youtube) for what it fetches the first time). `FORMAT` is a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection); without one, the
-best video with its sound. Without `--output`, the file is named after the video's title and
+video comes in the quality set in Options. Without `--output`, the file is named after the video's title and
 height:
 
 ```text
