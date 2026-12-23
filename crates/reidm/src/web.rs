@@ -450,15 +450,22 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
+    let (mgr, opts) = (app.mgr.clone(), AddOptions { later: b.later, queue: b.queue, ..Default::default() });
+    if let Some(q) = opts.queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     // A .torrent file sent whole.
     if let Some(data) = b.torrent.as_ref().and_then(|t| t.data.as_deref()) {
         let bytes = match decode_torrent(data) {
             Ok(b) => b,
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
-        let (mgr, files, later) = (app.mgr.clone(), b.torrent.as_ref().and_then(|t| t.files.clone()), b.later);
+        let files = b.torrent.as_ref().and_then(|t| t.files.clone());
         let peers = b.torrent.as_ref().map(|t| t.peers.clone()).unwrap_or_default();
-        return match blocking(move || mgr.add_torrent_file(&bytes, files, peers, later)).await {
+        return match blocking(move || mgr.add_torrent_file(&bytes, files, peers, dir, opts)).await {
             Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
             Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
         };
@@ -469,19 +476,13 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         filename: b.filename.filter(|f| !f.trim().is_empty()),
         cookie: b.cookie,
         user_agent: b.user_agent,
-        dir: b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from),
+        dir,
         media: b.media,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
     };
-    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
-    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
-        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
-            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
-        }
-    }
-    match blocking(move || mgr.add_with(req, AddOptions { later, queue, ..Default::default() })).await {
+    match blocking(move || mgr.add_with(req, opts)).await {
         Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -2564,6 +2565,24 @@ mod tests {
         assert_eq!(s.post("/api/settings", serde_json::json!({ "torrent_watch_dir": "" })).send().await.unwrap().status(), 204);
         let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
         assert_eq!(v["torrent_watch_dir"], "", "none watched");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_file_goes_into_the_queue_and_folder_asked_for() {
+        use base64::Engine;
+        let s = server("torrent-queue", 0).await;
+        let mut file = b"d4:infod6:lengthi5e4:name5:a.bin12:piece lengthi16384e6:pieces20:".to_vec();
+        file.extend([7u8; 20]);
+        file.extend(b"ee");
+        let data = base64::engine::general_purpose::STANDARD.encode(file);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "queues": [{ "id": 2, "name": "Night" }] })).send().await.unwrap().status(), 204);
+        let dir = s.dir.join("films");
+        let body = |queue: u32| serde_json::json!({ "url": "", "later": true, "queue": queue, "dir": dir, "torrent": { "data": data } });
+        assert_eq!(s.post("/api/downloads", body(7)).send().await.unwrap().status(), 400, "no such queue");
+        let r = s.post("/api/downloads", body(2)).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+        let it = &s.mgr.list()[0];
+        assert_eq!((it.queue, it.scheduled, it.request.dir.as_deref()), (Some(2), true, Some(dir.as_path())));
     }
 
     #[tokio::test(flavor = "multi_thread")]

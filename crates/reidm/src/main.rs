@@ -1305,7 +1305,7 @@ async fn main() -> Result<()> {
             for f in files {
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&f).with_context(|| format!("cannot read {f}"))?);
-                let body = serde_json::json!({ "url": "", "later": later || queue.is_some(), "torrent": { "data": data } });
+                let body = serde_json::json!({ "url": "", "later": later || queue.is_some(), "queue": queue, "torrent": { "data": data } });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": f, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": f, "error": format!("{e:#}") }),

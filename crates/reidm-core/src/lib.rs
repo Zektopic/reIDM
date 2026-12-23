@@ -1482,9 +1482,9 @@ impl Manager {
         tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe, listed)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
     }
 
-    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
+    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, dir: Option<PathBuf>, opts: AddOptions) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), later)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), dir, opts)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
     }
 
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
@@ -1503,7 +1503,7 @@ impl Manager {
             None => check.await?,
         };
         match checked {
-            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, opts.later).await,
+            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, req.dir, opts).await,
             Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
         }
     }

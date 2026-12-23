@@ -245,8 +245,9 @@ impl Manager {
 
     /// Add a torrent from a `.torrent` file's bytes: a copy is kept in the data folder, and the
     /// download is known by its info hash, as one added by magnet link is.
-    /// `peers` (`ip:port` or `host:port`) are tried before any others.
-    pub fn add_torrent_file(&self, bytes: &[u8], files: Option<Vec<usize>>, peers: Vec<String>, later: bool) -> Result<AddOutcome> {
+    /// `peers` (`ip:port` or `host:port`) are tried before any others; `dir` is its folder when
+    /// not the usual one.
+    pub fn add_torrent_file(&self, bytes: &[u8], files: Option<Vec<usize>>, peers: Vec<String>, dir: Option<PathBuf>, opts: AddOptions) -> Result<AddOutcome> {
         if bytes.len() > MAX_TORRENT_FILE {
             bail!("that file is larger than {} MiB, too large to be a .torrent", MAX_TORRENT_FILE >> 20);
         }
@@ -256,8 +257,8 @@ impl Manager {
         let file = self.keep_torrent_file(&hash, bytes)?;
         let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
         let url = format!("magnet:?xt=urn:btih:{hash}{}", if name.is_empty() { String::new() } else { format!("&dn={}", enc(&name)) });
-        let req = Request { url, torrent: Some(TorrentRequest { files, file: Some(file), peers }), ..Default::default() };
-        self.add_with(req, AddOptions { later, ..Default::default() })
+        let req = Request { url, torrent: Some(TorrentRequest { files, file: Some(file), peers }), dir, ..Default::default() };
+        self.add_with(req, opts)
     }
 
     /// Keep a `.torrent` in the data folder, named by its info hash.
@@ -951,7 +952,7 @@ impl Manager {
                 continue;
             }
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            let suffix = match self.add_torrent_file(&bytes, None, Vec::new(), false) {
+            let suffix = match self.add_torrent_file(&bytes, None, Vec::new(), None, AddOptions::default()) {
                 Ok(o) => {
                     // One already in the list is renamed as well, but not counted.
                     if matches!(o.outcome, Outcome::New) {

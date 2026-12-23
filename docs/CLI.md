@@ -111,8 +111,7 @@ reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE] [--video [F
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them, and `--queue NAME` puts them in one of [your queues](#queue) (a `.torrent` file always goes to
-*Download Later*; `reidm queue move` moves it on).
+them, and `--queue NAME` puts them in one of [your queues](#queue).
 
 `--video` says the addresses are pages with a video — YouTube, and the
 [many other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)

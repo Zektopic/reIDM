@@ -64,6 +64,9 @@ Filename: "{app}\reidm-gui.exe"; Parameters: "--background"; Flags: nowait runhi
 Filename: "{app}\reidm-gui.exe"; Description: "Open reIDM now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+; The service registers the helper for more browsers than Setup does (Firefox, Chromium), and for
+; other managers' extensions: all of it goes, before the program that knows where it is.
+Filename: "{app}\reidm.exe"; Parameters: "uninstall-host"; Flags: runhidden; RunOnceId: "UninstallHost"
 Filename: "{app}\reidm-gui.exe"; Parameters: "--unregister-links"; Flags: runhidden; RunOnceId: "UnregisterLinks"
 
 [Code]
