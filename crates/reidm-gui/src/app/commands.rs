@@ -685,7 +685,7 @@ impl App {
 
     pub(super) fn open_props(&mut self, id: u64) {
         let limit = self.item(id).and_then(|i| i.speed_limit);
-        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, password: String::new(), remember: false, pick: Default::default(), conn: None });
+        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, certificate: None, password: String::new(), remember: false, pick: Default::default(), conn: None });
     }
 
     /// Keep Properties' full copy of its download fresh: about once a second, and never more

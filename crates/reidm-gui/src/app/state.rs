@@ -271,6 +271,8 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    /// The certificate its server was refused for, once asked: `None` while waiting.
+    pub(super) certificate: Option<Option<Result<serde_json::Value, String>>>,
     /// The archive's password, being typed, and whether to save it.
     pub(super) password: String,
     pub(super) remember: bool,

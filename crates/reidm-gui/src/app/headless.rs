@@ -638,3 +638,36 @@ fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
     assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_file_on_its_way_to_another_folder_says_how_far_it_is_and_can_be_stopped() {
+    let mut w = Window::new(four());
+    let mut items = four();
+    let done = items.iter_mut().find(|i| i.status == Status::Done).expect("one of them is finished");
+    done.moving = Some(reidm_core::Relocation::Running { to: "/media/disk".into(), percent: 40 });
+    let name = done.file_name().to_string();
+    w.show(items.clone());
+    assert!(w.shows("Moving (40%)"));
+    w.right_click(w.at(&name));
+    assert!(w.shows("Stop moving") && !w.shows("Move to folder…"));
+    w.key(Key::Escape);
+    items.iter_mut().find(|i| i.moving.is_some()).unwrap().moving = Some(reidm_core::Relocation::Failed { error: "the disk is full".into() });
+    w.show(items);
+    assert!(w.shows("Not moved"));
+    w.right_click(w.at(&name));
+    assert!(w.shows("Move to folder…"));
+}
+
+#[test]
+fn a_refused_certificate_is_shown_before_it_can_be_allowed() {
+    let mut items = four();
+    items[0].status = Status::Failed("the certificate of nas.lan has expired: the connection would not be safe".into());
+    let id = items[0].id;
+    let mut w = Window::new(items);
+    w.app.open_props(id);
+    w.settle();
+    assert!(w.shows("Look at it…") && !w.shows("Allow this certificate for nas.lan"));
+    w.app.props.as_mut().unwrap().certificate = Some(Some(Ok(serde_json::json!({ "host": "nas.lan", "sha256": "ab".repeat(32), "why": "has expired", "changed": false }))));
+    w.settle();
+    assert!(w.shows("Allow this certificate for nas.lan") && w.shows(&["ab"; 16].join(":")));
+}

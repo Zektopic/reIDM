@@ -9,6 +9,7 @@ mod again;
 pub mod backup;
 mod carry_on;
 pub mod category;
+mod certs;
 pub mod checksum;
 pub mod debrid;
 mod disk;
@@ -47,6 +48,7 @@ mod webseed;
 
 pub use again::Retry;
 pub use category::Category;
+pub use certs::{AllowedCertificate, RefusedCertificate};
 pub use checksum::Checksum;
 pub use disk::raise_open_files;
 pub use power::WhenDone;
@@ -1182,6 +1184,8 @@ pub(crate) fn http_builder(s: &Settings) -> Result<reqwest::ClientBuilder> {
         // compressed response to a range request cannot be decoded at all.
         .no_gzip()
         .no_brotli();
+    // Without any, TLS stays entirely the HTTP library's business.
+    let b = if s.allowed_certificates.is_empty() { b } else { b.use_preconfigured_tls(certs::tls(&s.allowed_certificates, None)?) };
     s.proxy.configure(b)
 }
 

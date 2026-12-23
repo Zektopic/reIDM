@@ -575,6 +575,19 @@ always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
 `--password` asks for the archive's password, or takes it from `REIDM_ARCHIVE_PASSWORD`; `--remember`
 saves it for other archives if it fits.
 
+### `certificate`
+
+```text
+reidm certificate show ADDRESS
+reidm certificate allow HOST FINGERPRINT
+reidm certificate [list]
+reidm certificate forget HOST
+```
+
+For a server of your own whose HTTPS certificate nobody vouches for. `show` tells its SHA-256
+fingerprint and what is wrong with it; `allow` accepts that very certificate for that server. When the
+server has another one later, it is refused again.
+
 ### `archive-passwords`
 
 ```text

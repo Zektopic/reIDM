@@ -317,6 +317,15 @@ directly, and if you like the only sites to use it for). The system's proxy scri
 Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
 settings file, readable by your user only, and never shown again.
 
+**A server with a certificate of its own making.** An old router, a NAS or a lab server often has an HTTPS
+certificate that it signed itself, or one that has expired, and reIDM refuses it. The failed download's
+Properties has **Look at it…**, which shows what is wrong and the certificate's fingerprint. If the server
+is yours and its settings page shows the same fingerprint, **Allow this certificate**: from then on that
+certificate is good for that server, and for nothing else. Should the server ever answer with
+another, it is refused again and reIDM says that it changed, since that is also what it looks like when
+somebody else answers in its place. Options › Network lists those you allowed, and forgets them; so does
+`reidm certificate`. Videos and FTPS servers aren't covered.
+
 **When a download finishes** reIDM shows a desktop notification (where there is a notification
 area) or the small *Download complete* window, with *Open*, *Open folder* and *Close* — Options
 › General chooses, or nothing at all. When many finish at once, one notification counts them.

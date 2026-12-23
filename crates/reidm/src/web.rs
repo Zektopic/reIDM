@@ -1893,6 +1893,30 @@ struct InspectBody {
     data: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct CertificateBody {
+    #[serde(default)]
+    url: Option<String>,
+    /// A download, for its address.
+    #[serde(default)]
+    id: Option<u64>,
+}
+
+/// The certificate a server is refused for: its fingerprint and what is wrong with it, for the user
+/// to decide. Allowing it is a setting, `allowed_certificates`.
+async fn certificate(State(app): State<App>, h: HeaderMap, Json(b): Json<CertificateBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let Some(url) = b.id.and_then(|id| app.mgr.get(id)).map(|it| it.request.url).or(b.url) else {
+        return (StatusCode::BAD_REQUEST, "give an https address (url), or a download (id)").into_response();
+    };
+    match app.mgr.refused_certificate(&url).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
 /// What a torrent holds, to choose its files before adding it. For a magnet link this waits for
 /// a peer to describe it (up to two minutes).
 async fn torrent_inspect(State(app): State<App>, h: HeaderMap, Json(b): Json<InspectBody>) -> Response {
@@ -2004,6 +2028,9 @@ struct SettingsBody {
     /// that site and user, since passwords are never sent back.
     #[serde(default)]
     sign_ins: Option<Vec<SignInBody>>,
+    /// Every certificate allowed for a server: one left out is refused again.
+    #[serde(default)]
+    allowed_certificates: Option<Vec<reidm_core::AllowedCertificate>>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -2285,6 +2312,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["allowed_certificates"] = serde_json::json!(s.allowed_certificates);
     out["torrents"] = s.torrents.into();
     out["seed_idle_minutes"] = s.seed_idle_minutes.into();
     out["seed_hours"] = s.seed_hours.into();
@@ -2383,6 +2411,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         proxy: b.proxy,
         user_agent: b.user_agent,
         sign_ins,
+        allowed_certificates: b.allowed_certificates,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
@@ -2836,6 +2865,7 @@ pub fn router(app: App) -> Router {
         .route("/api/media/lookup", post(start_lookup))
         .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
         .route("/api/media/lookup/:token/pick", post(pick_lookup))
+        .route("/api/certificate", post(certificate))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))

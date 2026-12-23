@@ -313,6 +313,8 @@ pub struct OptionsForm {
     pub proxy: Option<ProxyForm>,
     /// Settings that are one value and nothing else (see [`MORE`]), those the service has.
     pub more: BTreeMap<&'static str, More>,
+    /// The certificates allowed for a server, as the service has them, when it can.
+    pub certificates: Option<Vec<Value>>,
     /// An archive password to save with those there are, when the service keeps any.
     pub new_archive_password: Option<String>,
     /// Forget the saved archive passwords; `None` when there are none.
@@ -420,6 +422,7 @@ impl OptionsForm {
             cookie_except: s.browser_cookies.as_ref().map(|c| c.mode == reidm_core::CookieMode::Except),
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
             more: MORE.iter().filter_map(|k| Some((*k, More::read(s.rest.get(*k)?)?))).collect(),
+            certificates: s.rest.get("allowed_certificates").and_then(Value::as_array).cloned(),
             new_archive_password: s.rest.get("archive_passwords").map(|_| String::new()),
             forget_archive_passwords: s.rest.get("archive_passwords").and_then(Value::as_u64).filter(|n| *n > 0).map(|_| false),
         }
@@ -585,6 +588,7 @@ impl OptionsForm {
         for (k, v) in &self.more {
             put(k, base.more.get(k).is_some_and(|b| b.wire() != v.wire()), v.wire());
         }
+        put("allowed_certificates", self.certificates.is_some() && self.certificates != base.certificates, self.certificates.clone().into());
         put("archive_passwords_forget", self.forget_archive_passwords == Some(true), true.into());
         if let Some(p) = self.new_archive_password.as_deref().filter(|p| !p.is_empty()) {
             put("archive_passwords_add", true, vec![p].into());
@@ -1149,6 +1153,7 @@ pub(crate) mod tests {
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
             "extract_then_trash": false, "archive_passwords": 2,
+            "allowed_certificates": [{ "host": "nas.lan", "sha256": "ab", "added": 1 }],
             "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },

@@ -211,6 +211,17 @@ enum Cmd {
         #[arg(long, requires = "password")]
         remember: bool,
     },
+    /// A server's certificate that nobody vouches for (self-signed, expired): `show` its fingerprint,
+    /// `allow` it for that server alone, `list` those allowed, `forget` one.
+    Certificate {
+        /// `show ADDRESS`, `allow HOST FINGERPRINT`, `list`, `forget HOST`.
+        #[arg(default_value = "list")]
+        action: String,
+        /// For `show`, an https address; else the server's name, like nas.lan.
+        target: Option<String>,
+        /// The certificate's SHA-256, as `show` gives it.
+        fingerprint: Option<String>,
+    },
     /// The passwords reIDM tries on archives: how many are saved, `add` one, or `forget` them all.
     ArchivePasswords {
         #[arg(default_value = "list")]
@@ -577,6 +588,52 @@ fn ask_secret(var: &str, what: &str) -> Result<String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+async fn certificate_command(action: &str, target: Option<&str>, fingerprint: Option<&str>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    let mut list = v["allowed_certificates"].as_array().cloned().context("this service allows no certificates; restart it to use the one you have installed")?;
+    let target = || target.context("which server? For example nas.lan");
+    let host = || anyhow::Ok(target()?.trim().to_ascii_lowercase());
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no certificates allowed: `reidm certificate show https://nas.lan/file`");
+            }
+            for c in &list {
+                println!("{:<30} {}", c["host"].as_str().unwrap_or(""), c["sha256"].as_str().unwrap_or(""));
+            }
+            return Ok(());
+        }
+        "show" => {
+            let c = api_post("/api/certificate", serde_json::json!({ "url": target()? })).await?;
+            let (host, sum) = (c["host"].as_str().unwrap_or(""), c["sha256"].as_str().unwrap_or(""));
+            println!("the certificate of {host} {}", c["why"].as_str().unwrap_or("is not right"));
+            if c["changed"] == true {
+                println!("ANOTHER one is allowed for {host}: unless you know that it was renewed, somebody else may be answering in its place");
+            }
+            println!("SHA-256 {sum}");
+            println!("If the server's own settings page shows the same fingerprint, allow it: reidm certificate allow {host} {sum}");
+            return Ok(());
+        }
+        "allow" => {
+            let sum = fingerprint.context("the fingerprint? `reidm certificate show` gives it")?;
+            let host = host()?;
+            list.retain(|c| c["host"] != host.as_str());
+            list.push(serde_json::json!({ "host": host, "sha256": sum }));
+        }
+        "forget" | "remove" | "rm" => {
+            let (host, had) = (host()?, list.len());
+            list.retain(|c| c["host"] != host.as_str());
+            if list.len() == had {
+                bail!("no certificate is allowed for {host}; `reidm certificate` lists them");
+            }
+        }
+        other => bail!("{other:?}: use show, allow, list or forget"),
+    }
+    api_post_empty("/api/settings", serde_json::json!({ "allowed_certificates": list })).await?;
+    println!("{}: {}", host()?, if action == "allow" { "this certificate is allowed" } else { "forgotten" });
+    Ok(())
 }
 
 async fn archive_passwords_command(action: &str) -> Result<()> {
@@ -1744,6 +1801,7 @@ async fn main() -> Result<()> {
                 report_batch(&v);
             }
         }
+        Cmd::Certificate { action, target, fingerprint } => certificate_command(&action, target.as_deref(), fingerprint.as_deref()).await?,
         Cmd::ArchivePasswords { action } => archive_passwords_command(&action).await?,
         Cmd::Options { name, value } => options_command(name.as_deref(), &value).await?,
         Cmd::Extract { id, password, remember } => {

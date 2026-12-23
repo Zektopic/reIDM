@@ -414,6 +414,9 @@ pub struct Settings {
     /// User names and passwords for sites that ask for them.
     #[serde(default)]
     pub sign_ins: Vec<SignIn>,
+    /// Certificates that nobody vouches for, each allowed by the user for one server.
+    #[serde(default)]
+    pub allowed_certificates: Vec<crate::AllowedCertificate>,
     /// What reIDM calls itself to servers (`User-Agent`) where whoever handed over the link didn't
     /// say; empty for [`Settings::agent`]'s choice.
     #[serde(default)]
@@ -657,6 +660,7 @@ impl Settings {
             retry_failed: true,
             proxy: Proxy::default(),
             sign_ins: Vec::new(),
+            allowed_certificates: Vec::new(),
             user_agent: String::new(),
             browser_agent: String::new(),
             keep_awake: true,
@@ -783,6 +787,9 @@ impl Settings {
         if let Some(list) = &mut patch.sign_ins {
             crate::signin::validate(list)?;
         }
+        if let Some(list) = &mut patch.allowed_certificates {
+            crate::certs::validate(list)?;
+        }
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
@@ -849,7 +856,7 @@ impl Settings {
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
-        let of_client = |s: &Settings| (s.proxy.clone(), s.connect_timeout_secs, s.idle_timeout_secs, s.agent().to_string());
+        let of_client = |s: &Settings| (s.proxy.clone(), s.allowed_certificates.clone(), s.connect_timeout_secs, s.idle_timeout_secs, s.agent().to_string());
         let before = of_client(self);
         // The preset first: numbers given in the same change are the user's own and win.
         if let Some(p) = patch.performance {
@@ -957,6 +964,9 @@ impl Settings {
         }
         if let Some(v) = patch.sign_ins {
             self.sign_ins = v;
+        }
+        if let Some(v) = patch.allowed_certificates {
+            self.allowed_certificates = v;
         }
         if let Some(v) = patch.user_agent {
             self.user_agent = v.trim().to_string();
@@ -1152,6 +1162,8 @@ pub struct SettingsPatch {
     /// Every saved sign-in, all at once; one left out is forgotten.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,
+    #[serde(default)]
+    pub allowed_certificates: Option<Vec<crate::AllowedCertificate>>,
     /// What reIDM calls itself to servers; empty for its own choice.
     #[serde(default)]
     pub user_agent: Option<String>,

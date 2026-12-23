@@ -688,6 +688,23 @@ impl App {
             list.push(Default::default());
         }
         caption(ui, p, "For a server that asks for a user name and password, as a NAS does, and for FTP. Each password goes to that very site only, and one given for https:// never over http://. A sign-in page is something else: start such downloads in the browser.");
+        let Some(certs) = self.options.form.certificates.as_mut().filter(|l| !l.is_empty()) else { return };
+        section(ui, "Certificates you allowed");
+        let mut forget = None;
+        for (i, c) in certs.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let sum = c["sha256"].as_str().unwrap_or_default();
+                ui.label(c["host"].as_str().unwrap_or_default());
+                ui.label(RichText::new(format!("{}…", sum.get(..16).unwrap_or(sum))).monospace().color(p.text_dim)).on_hover_text(sum);
+                if ui.button("Forget it").clicked() {
+                    forget = Some(i);
+                }
+            });
+        }
+        if let Some(i) = forget {
+            certs.remove(i);
+        }
+        caption(ui, p, "Servers whose certificate nobody vouches for, each allowed with that one certificate from a download's Properties. Forgotten, the server is refused again.");
     }
 
     /// Options › Torrents: how long to share, and how fast.
