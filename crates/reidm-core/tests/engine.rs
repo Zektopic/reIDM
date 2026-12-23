@@ -1365,3 +1365,16 @@ fn unused() -> usize {
     static N: AtomicUsize = AtomicUsize::new(0);
     N.fetch_add(1, Ordering::SeqCst)
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_link_to_a_shared_file_is_the_file_without_the_page_s_cookies() {
+    let (m, _dl, _dir) = manager("shared", 1);
+    let ask = |url: &str, name: Option<&str>| m.pasted(Request { url: url.into(), filename: name.map(str::to_string), cookie: Some("SID=1".into()), ..Default::default() });
+    let r = ask("https://drive.google.com/file/d/abc/view?usp=sharing", Some("view"));
+    assert!(r.url.starts_with("https://drive.usercontent.google.com/download?id=abc&"), "{}", r.url);
+    assert_eq!((r.cookie, r.filename, r.media.is_some()), (None, None, false), "another host, and the page's name is not the file's");
+    let r = ask("https://github.com/a/b/blob/main/c.txt", Some("mine.txt"));
+    assert_eq!((r.url.as_str(), r.cookie.as_deref(), r.filename.as_deref()), ("https://github.com/a/b/raw/main/c.txt", Some("SID=1"), Some("mine.txt")));
+    let r = ask("https://example.com/file/d/abc/view", None);
+    assert_eq!((r.url.as_str(), r.cookie.as_deref()), ("https://example.com/file/d/abc/view", Some("SID=1")));
+}

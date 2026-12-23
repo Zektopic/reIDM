@@ -27,6 +27,7 @@ pub mod pages;
 pub mod power;
 pub mod queue;
 pub mod schedule;
+pub mod shared;
 pub mod stats;
 mod settings;
 pub mod signin;

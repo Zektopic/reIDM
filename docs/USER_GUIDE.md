@@ -137,6 +137,11 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
+- **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
+  page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
+  file. In the same places, and only when the link opens without signing in: what is shared with your
+  account alone is downloaded from the browser. Google Docs, shared Drive and SharePoint folders and personal
+  OneDrive links are left as they are.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
