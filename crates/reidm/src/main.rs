@@ -1366,13 +1366,17 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
         _ = tokio::signal::ctrl_c() => {}
         _ = terminated() => {}
         _ = stopped.wait_for(|s| *s) => {}
-        r = &mut web => bail!("reIDM's API stopped: {}", r.map_err(anyhow::Error::from).and_then(|r| r).err().map(|e| format!("{e:#}")).unwrap_or_default()),
+        // Asked to stop, the API may be done before the branch above has its turn: no failure, and
+        // the list still has to be saved.
+        r = &mut web => if !*stop.borrow() { bail!("reIDM's API stopped: {}", r.map_err(anyhow::Error::from).and_then(|r| r).err().map(|e| format!("{e:#}")).unwrap_or_default()) },
     }
     tracing::info!("shutting down");
     // Stop serving and take the token file away; downloads carry on from their last checkpoint
     // at the next start (see `Manager::carry_on`).
     let _ = stop.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
+    if !web.is_finished() {
+        let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
+    }
     // The list is written a moment after each change; make sure the last ones are on disk.
     if !tokio::task::spawn_blocking(move || mgr.flush()).await.unwrap_or(false) {
         tracing::error!("could not save the download list before stopping; the most recent changes may be lost");
