@@ -21,6 +21,7 @@ pub mod listfile;
 pub mod lists;
 pub mod media;
 pub mod network;
+pub mod pages;
 pub mod power;
 pub mod queue;
 pub mod schedule;
@@ -37,7 +38,7 @@ pub use power::WhenDone;
 pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
-pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, DEFAULT_QUEUE};
+pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, VideoDefault, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -1775,6 +1776,21 @@ impl Manager {
         };
         self.apply(fx);
         Ok(out)
+    }
+
+    /// The folders downloads were last asked to be saved in by name, the latest first.
+    pub fn recent_dirs(&self, most: usize) -> Vec<PathBuf> {
+        let db = self.0.db.lock().unwrap();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for d in db.items.values().rev().filter_map(|i| i.request.dir.as_ref()) {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+                if dirs.len() == most {
+                    break;
+                }
+            }
+        }
+        dirs
     }
 
     /// Every path a download in the list will be saved to.

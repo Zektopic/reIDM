@@ -97,6 +97,9 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
         sub=$(printf '%s' "$out" | sed 's/%(ext)s/en.srt/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
         printf '1\n00:00:00,000 --> 00:00:01,000\nHello\n' > "$sub"; printf 'Hallo' > "${sub%.en.srt}.de.srt"; exit 0 ;;
+  # A cover that can't be put into the file: the file is there, and yt-dlp ends with an error.
+  badcover) case " $* " in *" --embed-metadata "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 140"
+              echo "ERROR: Postprocessing: Supported filetypes for thumbnail embedding are: mp3, mkv/mka" >&2; exit 1 ;; esac ;;
   # A title in another encoding, on both outputs.
   latin1) printf 'REIDM-NAME %s\n' "$file"; printf 'caf\351 \377\376\n'; printf 'caf\351 on stderr\n' >&2 ;;
 esac
@@ -499,4 +502,38 @@ async fn a_cookies_file_reaches_ytdlp_as_a_private_copy() {
     let id = m.add(req).unwrap();
     wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert!(!tools.join("cookies-at.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn videos_and_music_carry_their_title_and_cover() {
+    let (m, dl, tools, _dir) = setup("cover", "");
+    // An ffmpeg of its own, whether or not this computer has one.
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n");
+    let get = |page: &str, format: &str, audio: Option<&str>| Request {
+        url: format!("https://videos.example/{page}"),
+        dir: Some(dl.join(page)), // the stand-in gives them all one name
+        media: Some(Media { format: format.into(), audio: audio.map(Into::into), ..Default::default() }),
+        ..Default::default()
+    };
+    for (page, format, audio, cover) in [("a", "18", None, false), ("b", "bestaudio/best", Some("mp3"), true), ("c", "bestaudio[ext=m4a]/bestaudio", None, true), ("d", "137+bestaudio", None, false)] {
+        let id = m.add(get(page, format, audio)).unwrap();
+        wait_for(&m, id, |s| *s == Status::Done).await;
+        let run = runs(&tools).pop().unwrap();
+        assert!(run.contains("--embed-metadata"), "{page}: {run}");
+        assert_eq!(run.contains("--embed-thumbnail --convert-thumbnails jpg"), cover, "{page}: {run}");
+    }
+    // One whose file can't take it is still downloaded.
+    std::fs::write(tools.join("mode"), "badcover").unwrap();
+    std::fs::remove_file(tools.join("runs.txt")).unwrap();
+    let id = m.add(get("e", "bestaudio", None)).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done);
+    let r = runs(&tools);
+    assert_eq!((r.len(), r[1].contains("--embed-")), (2, false), "once more, without");
+    // Not when it is off.
+    m.update_settings(SettingsPatch { video_metadata: Some(false), ..Default::default() }).unwrap();
+    let id = m.add(get("f", "bestaudio", None)).unwrap();
+    wait_for(&m, id, |s| *s == Status::Done).await;
+    assert!(!runs(&tools).pop().unwrap().contains("--embed-"));
 }

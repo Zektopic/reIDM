@@ -59,6 +59,33 @@ function showWaiting(n) {
   $('all').hidden = state !== 'asking' || !waiting;
 }
 
+/** The folders to choose from: where reIDM would put the file by itself first. A reIDM that offers none
+ *  (before 0.31) leaves the plain line there. */
+function showFolders(list, dir) {
+  $('folder').hidden = !list.length;
+  $('dir').hidden = !!list.length;
+  $('dirHint').hidden = !!list.length;
+  if (!list.length) return;
+  const option = (text, value) => {
+    const o = new Option(text, value);
+    o.title = text;
+    return o;
+  };
+  const group = (label, some) => {
+    const g = document.createElement('optgroup');
+    g.label = label;
+    g.append(...some);
+    return some.length ? [g] : [];
+  };
+  // As JSON, so that a category's name and a folder's number come back as what they are.
+  const others = list.filter((f) => f.dir !== dir);
+  $('folder').replaceChildren(
+    option(dir || "reIDM's download folder", ''),
+    ...group('Used lately', others.filter((f) => !f.name).map((f) => option(f.dir, JSON.stringify(f.id)))),
+    ...group('By type', others.filter((f) => f.name).map((f) => option(`${f.name} — ${f.dir}`, JSON.stringify(f.id)))),
+  );
+}
+
 /** Focus what Enter should do: the name field in the form, *Refresh* in the offer. */
 function focusFirst() {
   if (mode === 'offer') $('offerRefresh').focus();
@@ -82,9 +109,12 @@ port.onMessage.addListener((m) => {
     $('from').textContent = m.from || '';
     $('from').hidden = $('fromK').hidden = !m.from;
     $('name').value = m.filename || '';
+    $('name').placeholder = m.named || '';
     delete $('name').dataset.edited;
     $('dir').textContent = m.dir || "reIDM's download folder";
     $('dir').title = m.dir || '';
+    showFolders(m.folders || [], m.dir);
+    setQueues(m.queues);
     $('size').textContent = human(m.size) || (m.probing ? 'checking…' : m.sizeNote || 'unknown');
     $('program').hidden = !m.program;
     $('err').textContent = '';
@@ -139,19 +169,22 @@ const heartbeat = setInterval(() => {
 
 $('name').addEventListener('input', () => ($('name').dataset.edited = '1'));
 
-function answer(action) {
+function answer(action, queue) {
   if (state !== 'asking') return;
   $('err').textContent = '';
   const filename = $('name').value.trim();
-  if (action === 'all') port.postMessage({ type: 'answer-all', filename });
-  else port.postMessage({ type: 'answer', id: current, action, filename, noAsk: mode === 'form' && $('noAsk').checked });
+  // Whether it is the user's: a name that was only proposed gives way to the server's.
+  const edited = !!$('name').dataset.edited;
+  const folder = !$('folder').hidden && $('folder').value ? JSON.parse($('folder').value) : undefined;
+  if (action === 'all') port.postMessage({ type: 'answer-all', filename, edited, folder });
+  else port.postMessage({ type: 'answer', id: current, action, filename, edited, folder, queue, noAsk: mode === 'form' && $('noAsk').checked });
   // Cancel moves straight on; Start and Later wait for reIDM's answer, which brings the next
   // download, a refusal to show, or the window's close.
   setState(action === 'cancel' ? 'idle' : 'sending');
 }
 
 $('start').addEventListener('click', () => answer('start'));
-$('later').addEventListener('click', () => answer('later'));
+const setQueues = laterMenu($('later'), (queue) => answer('later', queue));
 $('all').addEventListener('click', () => answer('all'));
 $('cancel').addEventListener('click', () => answer('cancel'));
 $('offerRefresh').addEventListener('click', () => answer('refresh'));

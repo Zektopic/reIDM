@@ -92,13 +92,17 @@ pub fn video_only_selector(height: Option<u32>, codec: VideoCodec) -> String {
     alts.join("/")
 }
 
+/// The best picture and sound there is, joined: what yt-dlp chooses by itself.
+pub const BEST: &str = "bestvideo*+bestaudio/best";
+
 /// The audio formats [`Media::audio`] may name.
 pub const AUDIO_FORMATS: [&str; 4] = ["mp3", "m4a", "opus", "flac"];
 
 /// A video codec to prefer, for [`selector`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoCodec {
     /// Whatever is best at that resolution.
+    #[default]
     Any,
     /// Plays anywhere: every phone, TV and editor.
     H264,
@@ -208,7 +212,7 @@ pub struct HeightInfo {
 const MAX_ANSWER: usize = 64 << 20;
 
 /// Run yt-dlp for information only (`-J`), and parse what it prints.
-async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
+pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
     let exe = ytdlp(&m.http(), &data_dir).await?;
@@ -343,11 +347,13 @@ pub struct VideoExtras {
     pub auto_subtitles: bool,
     /// Cut YouTube's sponsor segments out (SponsorBlock).
     pub sponsorblock: bool,
+    /// Put the title, artist and chapters into the file, and the cover into music.
+    pub metadata: bool,
 }
 
 impl VideoExtras {
     pub fn from_settings(s: &Settings) -> VideoExtras {
-        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock }
+        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock, metadata: s.video_metadata }
     }
 
     /// yt-dlp's arguments for them. `cut`: SponsorBlock may cut (a YouTube video, with ffmpeg).
@@ -364,6 +370,12 @@ impl VideoExtras {
         }
         a
     }
+}
+
+/// Whether what is asked for is sound without a picture, which gets a cover: a video would only have it
+/// shown for a moment by the players that do, and not every container for one can hold it.
+fn sound_only(m: &Media) -> bool {
+    m.audio.is_some() || m.format.split('/').next().is_some_and(|f| !f.contains('+') && (f.starts_with("bestaudio") || f.starts_with("ba")))
 }
 
 /// The languages in `s` ("en, de pt-BR"), each checked: letters, digits, `-`, `.`, `*`. Anything
@@ -979,6 +991,9 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
     if msg.contains("Sign in to confirm") {
         return format!("{msg} (YouTube wants a signed-in browser: open the video while signed in to YouTube and try again)");
     }
+    if msg.contains("Unsupported URL") {
+        return "yt-dlp finds no video on this page; if one plays there, open the list of the reIDM button over it (or the extension's popup) and pick a stream".into();
+    }
     msg
 }
 
@@ -1198,8 +1213,10 @@ impl Manager {
         }
         let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.subtitles_only);
         let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
+        // What is known of the video goes into the file, until that has failed for it once.
+        let mut embed = extras.metadata && !media.subtitles_only;
         // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
-        let merging = media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
+        let merging = embed || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1316,6 +1333,13 @@ impl Manager {
             if let Some(ua) = &item.request.user_agent {
                 cmd.args(["--user-agent", ua]);
             }
+            // Left out without ffmpeg: the file matters more than its cover.
+            if embed && ffmpeg.is_some() {
+                cmd.arg("--embed-metadata");
+                if sound_only(&media) {
+                    cmd.args(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
+                }
+            }
             // Nothing to cut when there is no video.
             cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
@@ -1401,6 +1425,12 @@ impl Manager {
                     return Ok(true);
                 }
                 Ended::Failed { stderr, code, progressed } => {
+                    // The video is there; what to put into it, or its container, was the trouble.
+                    if embed && stderr.iter().any(|l| l.starts_with("ERROR: Postprocessing")) {
+                        tracing::info!("download {id}: {}; carrying on without its cover and title", explain(&stderr, code));
+                        embed = false;
+                        continue;
+                    }
                     // Partway through: most often the video's addresses expired, or a
                     // connection dropped. Run it again; it reads the page afresh and continues
                     // from its pieces.
@@ -1985,6 +2015,7 @@ mod tests {
         let e = explain(&["ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to errors".into()], Some(1));
         assert!(e.contains("install ffmpeg"));
         assert_eq!(explain(&[], Some(2)), "yt-dlp stopped (exit code 2)");
+        assert!(explain(&["ERROR: Unsupported URL: https://example.com/a".into()], Some(1)).contains("pick a stream"));
     }
 
     #[test]

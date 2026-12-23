@@ -11,6 +11,9 @@ const lines = (id) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
+/** Sites, one a line, as a pasted address or by name. */
+const hosts = (id) => lines(id).map((h) => h.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '')).filter(Boolean);
+
 function setStatus(text, cls = '') {
   $('status').textContent = text;
   $('status').className = cls;
@@ -18,10 +21,13 @@ function setStatus(text, cls = '') {
 
 function show(s) {
   for (const k of ['capture', 'interceptClicks', 'captureAll', 'captureIncognito', 'captureMagnets', 'launchReidm', 'notifications', 'askBeforeDownload', 'sniffMedia']) $(k).checked = !!s[k];
+  $('captureMode').value = s.captureMode;
   $('port').value = s.port;
   $('minSizeKB').value = s.minSizeKB;
   $('fileTypes').value = s.fileTypes;
   $('skipHosts').value = (s.skipHosts || []).join('\n');
+  $('videoButton').value = s.videoButton;
+  $('buttonHideHosts').value = (s.buttonHideHosts || []).join('\n');
   $('ignore').value = (s.ignore || []).join('\n');
   syncEnabled();
 }
@@ -29,7 +35,10 @@ function show(s) {
 /** Sub-options of "take over" mean nothing while it is off. */
 function syncEnabled() {
   const on = $('capture').checked;
-  for (const id of ['interceptClicks', 'captureAll', 'fileTypes', 'minSizeKB', 'skipHosts', 'captureIncognito', 'captureMagnets']) $(id).disabled = !on;
+  const byKey = $('captureMode').value === 'key';
+  $('captureMode').disabled = !on;
+  for (const id of ['captureAll', 'fileTypes', 'interceptClicks']) $(id).disabled = !on || byKey;
+  for (const id of ['minSizeKB', 'skipHosts', 'captureIncognito', 'captureMagnets']) $(id).disabled = !on;
 }
 
 /** Whether the user has edited something not yet saved. Until then, a change made elsewhere
@@ -48,6 +57,7 @@ const clampPort = (v) => {
 };
 
 $('capture').addEventListener('change', syncEnabled);
+$('captureMode').addEventListener('change', syncEnabled);
 
 $('test').addEventListener('click', async () => {
   const port = clampPort($('port').value);
@@ -77,11 +87,14 @@ $('save').addEventListener('click', async () => {
   await chrome.storage.sync.set({
     port,
     capture: $('capture').checked,
+    captureMode: $('captureMode').value,
     interceptClicks: $('interceptClicks').checked,
     captureAll: $('captureAll').checked,
     fileTypes,
     minSizeKB: Math.max(0, Number($('minSizeKB').value) || 0),
-    skipHosts: lines('skipHosts').map((h) => h.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '')).filter(Boolean),
+    skipHosts: hosts('skipHosts'),
+    videoButton: $('videoButton').value,
+    buttonHideHosts: hosts('buttonHideHosts'),
     captureIncognito: $('captureIncognito').checked,
     captureMagnets: $('captureMagnets').checked,
     launchReidm: $('launchReidm').checked,
@@ -97,8 +110,8 @@ $('save').addEventListener('click', async () => {
 });
 
 $('reset').addEventListener('click', async () => {
-  if (!confirm('Put every setting back to its default? Your list of sites to leave alone is kept.')) return;
-  const { skipHosts, ...rest } = DEFAULTS;
+  if (!confirm('Put every setting back to its default? Your lists of sites are kept.')) return;
+  const { skipHosts, buttonHideHosts, ...rest } = DEFAULTS;
   await chrome.storage.sync.set(rest);
   dirty = false;
   await load();

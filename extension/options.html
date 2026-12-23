@@ -15,11 +15,12 @@
   section h2 { font-size: 12px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--mut); }
   label.field { display:block; margin-bottom:14px; }
   label.field > span { display:block; color:var(--mut); font-size:12.5px; margin-bottom:5px; }
-  input[type=number], input[type=text], textarea {
+  input[type=number], input[type=text], select, textarea {
     width:100%; box-sizing:border-box; font:inherit; padding:7px 10px; border:1px solid var(--line);
     border-radius:7px; background:var(--bg); color:var(--fg);
   }
   input[type=number] { width: 140px; }
+  select { width: 260px; }
   textarea { min-height:84px; resize:vertical; font-family: ui-monospace, monospace; font-size: 12.5px; }
   .check { display:flex; align-items:flex-start; gap:10px; margin-bottom:13px; }
   .check input { margin-top:4px; }
@@ -52,6 +53,13 @@
           cannot, so nothing is ever lost.</div>
       </div>
     </div>
+    <label class="field">
+      <span>Which ones</span>
+      <select id="captureMode">
+        <option value="all">All of them, unless I Alt+click</option>
+        <option value="key">Only what I Alt+click</option>
+      </select>
+    </label>
     <div class="check">
       <input type="checkbox" id="askBeforeDownload">
       <div>
@@ -93,6 +101,22 @@
     <div class="d" style="color:var(--mut);font-size:12.5px">Always left to the browser: form submissions (POST),
       files a page builds itself (<code>blob:</code>, <code>data:</code>), downloads the browser flags as dangerous, and
       downloads started by other extensions.</div>
+  </section>
+
+  <section>
+    <h2>The button over a video</h2>
+    <label class="field">
+      <span>Shown when a video plays, never in full screen. The popup lists a page's media either way.</span>
+      <select id="videoButton">
+        <option value="full">Download with reIDM</option>
+        <option value="icon">Only a small icon</option>
+        <option value="off">No button</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>No button on these sites (one per line; subdomains included)</span>
+      <textarea id="buttonHideHosts" spellcheck="false" placeholder="example.com"></textarea>
+    </label>
   </section>
 
   <details>

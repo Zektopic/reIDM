@@ -8,6 +8,9 @@
 globalThis.REIDM_DEFAULTS = Object.freeze({
   port: 61002,
   capture: true,
+  // 'all': every download, and Alt+click leaves one to the browser. 'key': the other way round, only
+  // what is Alt+clicked.
+  captureMode: 'all',
   // Take download links on click, before the browser requests them. Only for links whose
   // address ends in one of `fileTypes`, or that carry a `download` attribute.
   interceptClicks: true,
@@ -34,5 +37,93 @@ globalThis.REIDM_DEFAULTS = Object.freeze({
   askBeforeDownload: true,
   // Watch for video and audio: the network listeners, the page hook and the video button.
   sniffMedia: true,
+  // The button over a video: 'full', 'icon' (its words only under the pointer), or 'off'. The popup and
+  // the menu still offer what was found.
+  videoButton: 'full',
+  // Sites without it (and their subdomains): its *Not on this site*.
+  buttonHideHosts: [],
   ignore: ['blob:', 'data:', 'chrome:', 'chrome-extension://', 'about:', 'file://', 'filesystem:'],
 });
+
+// What a video's address looks like on the sites people download videos from: the same list as reIDM's
+// own (crates/reidm-core/src/pages.rs, which explains it; a test there compares the two).
+globalThis.REIDM_VIDEO_PAGES = Object.freeze([
+  'youtube.com/watch?v=',
+  'youtube.com/shorts/*',
+  'youtube.com/live/*',
+  'youtube.com/embed/*',
+  'youtube-nocookie.com/embed/*',
+  'youtu.be/*',
+  'vimeo.com/#',
+  'vimeo.com/#/*',
+  'vimeo.com/video/#',
+  'vimeo.com/channels/*/#',
+  'vimeo.com/groups/*/videos/#',
+  'dailymotion.com/video/*',
+  'dai.ly/*',
+  'twitch.tv/videos/#',
+  'twitch.tv/*/clip/*',
+  'clips.twitch.tv/*',
+  'tiktok.com/@*/video/#',
+  'tiktok.com/t/*',
+  'vm.tiktok.com/*',
+  'vt.tiktok.com/*',
+  'x.com/*/status/#',
+  'x.com/*/status/#/video/#',
+  'twitter.com/*/status/#',
+  'twitter.com/*/status/#/video/#',
+  'instagram.com/reel/*',
+  'instagram.com/reels/*',
+  'instagram.com/p/*',
+  'instagram.com/tv/*',
+  'instagram.com/*/reel/*',
+  'instagram.com/*/p/*',
+  'facebook.com/watch?v=',
+  'facebook.com/video.php?v=',
+  'facebook.com/reel/*',
+  'facebook.com/*/videos/*',
+  'facebook.com/*/videos/*/*',
+  'facebook.com/share/v/*',
+  'facebook.com/share/r/*',
+  'fb.watch/*',
+  'reddit.com/r/*/comments/*',
+  'reddit.com/r/*/comments/*/*',
+  'v.redd.it/*',
+  'bsky.app/profile/*/post/*',
+  'bilibili.com/video/*',
+  'streamable.com/*',
+  'ted.com/talks/*',
+  'soundcloud.com/*/*',
+  'on.soundcloud.com/*',
+  '!soundcloud.com/you/*',
+  '!soundcloud.com/search/*',
+  '!soundcloud.com/charts/*',
+  '!soundcloud.com/discover/*',
+  '!soundcloud.com/*/tracks',
+  '!soundcloud.com/*/popular-tracks',
+  '!soundcloud.com/*/albums',
+  '!soundcloud.com/*/sets',
+  '!soundcloud.com/*/reposts',
+  '!soundcloud.com/*/likes',
+]);
+
+/** Whether `link` is the page of one video on one of those sites. */
+globalThis.reidmVideoPage = (link) => {
+  let u;
+  try {
+    u = new URL(link);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const got = u.pathname.split('/').filter(Boolean);
+  const fits = (pattern) => {
+    const [path, param] = pattern.replace(/^!|=$/g, '').split('?');
+    const [site, ...want] = path.split('/');
+    return `.${u.hostname}`.endsWith(`.${site}`) && want.length === got.length
+      && want.every((w, i) => w === '*' || (w === '#' ? /^\d+$/.test(got[i]) : w === '@*' ? /^(@|%40)/.test(got[i]) : w === got[i].toLowerCase()))
+      && (!param || !!u.searchParams.get(param));
+  };
+  const listed = REIDM_VIDEO_PAGES.filter(fits);
+  return listed.length > 0 && !listed.some((p) => p.startsWith('!'));
+};

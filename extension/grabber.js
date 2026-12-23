@@ -15,6 +15,8 @@ const TAB_ID = Number(params.get('tab'));
 /** `select=files`: opened as "Download all links on this page" — the links to files come
  *  ticked, so the user confirms one list instead of reIDM queueing every page link blind. */
 const PRESELECT_FILES = params.get('select') === 'files';
+/** Where the links of a selection wait in session storage: shown instead of the page's, all ticked. */
+const PICKED = params.get('picked');
 /** The source tab's window was incognito. Kept in the URL because that tab may be closed by
  *  the time the selection is handed over, and the cookies must still come from its store. This page
  *  itself is in a normal window, so what it asked for would carry the normal profile's cookies and
@@ -42,7 +44,7 @@ const EXT = {
   image: 'jpg jpeg png gif webp avif svg bmp ico tif tiff heic heif jxl',
   document: 'pdf doc docx xls xlsx ppt pptx pps odt ods odp rtf txt csv epub mobi azw3 djvu chm md',
   archive: 'zip rar 7z tar gz tgz bz2 tbz xz txz zst lz lzma cab iso img dmg',
-  program: 'exe msi msix appx apk aab deb rpm pkg appimage jar bin run snap flatpakref',
+  program: 'exe msi msix msixbundle appx appxbundle appinstaller apk aab deb rpm pkg appimage jar bin run snap flatpak flatpakref',
   stream: 'm3u8 m3u mpd f4m ism',
   subtitle: 'srt vtt ass ssa sub ttml',
   page: 'html htm xhtml php asp aspx jsp cgi shtml',
@@ -146,7 +148,7 @@ function collectInFrame() {
 function extOf(url) {
   try {
     const last = new URL(url).pathname.split('/').pop() || '';
-    const m = /\.([a-z0-9]{1,10})$/i.exec(last);
+    const m = /\.([a-z0-9]{1,16})$/i.exec(last);
     return m ? m[1].toLowerCase() : '';
   } catch {
     return '';
@@ -189,7 +191,11 @@ function categorise(it) {
 async function collect() {
   setMsg('Reading the page…');
   let frames = [];
-  try {
+  if (PICKED) {
+    const links = (await chrome.storage.session.get(PICKED))[PICKED] || [];
+    const tab = (await chrome.tabs.get(TAB_ID).catch(() => null)) || {};
+    frames = [{ result: { url: tab.url || '', title: tab.title || '', top: true, items: links.map((l) => ({ ...l, kind: 'link' })) } }];
+  } else try {
     frames = await chrome.scripting.executeScript({ target: { tabId: TAB_ID, allFrames: true }, func: collectInFrame });
   } catch (e) {
     setMsg(`This page cannot be read (${e.message || e}). Browser pages and the Web Store are off limits to extensions.`, 'err');
@@ -215,7 +221,7 @@ async function collect() {
   // What the worker saw on the network for this tab: streams, media without a recognisable
   // address, and sizes from the response headers.
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'media-for-tab', tabId: TAB_ID });
+    const r = PICKED ? null : await chrome.runtime.sendMessage({ type: 'media-for-tab', tabId: TAB_ID });
     for (const m of (r && r.items) || []) {
       merge({ url: m.url, kind: m.kind === 'stream' ? 'stream' : m.kind === 'audio' ? 'audio' : 'video', mime: m.mime || null, size: m.size || null });
       for (const f of m.formats || []) if (f.url) merge({ url: f.url, kind: 'stream', text: [f.quality, f.videoCodec].filter(Boolean).join(' ') || null });
@@ -229,11 +235,16 @@ async function collect() {
   if (PRESELECT_FILES && !collected) {
     for (const it of items) if (it.kinds.has('link') && FILE_CATS.has(it.cat)) selected.add(it.url);
   }
+  if (PICKED && !collected) {
+    // Links to other pages are hidden otherwise, and these were all selected by hand.
+    $('showPages').checked = true;
+    for (const it of items) selected.add(it.url);
+  }
   collected = true;
   $('page').textContent = pageInfo.title ? `${pageInfo.title} — ${pageInfo.url}` : pageInfo.url || '';
   document.title = `reIDM — ${(!INCOGNITO && pageInfo.title) || 'Resource grabber'}`;
   render();
-  setMsg(`${items.length} addresses found`);
+  setMsg(PICKED ? `${items.length} links in the selection` : `${items.length} addresses found`);
 }
 
 // ── showing ──────────────────────────────────────────────────────────────
@@ -449,7 +460,7 @@ function setMsg(text, cls = '') {
 
 // ── acting ───────────────────────────────────────────────────────────────
 
-async function queue(later) {
+async function queue(later, into) {
   const list = chosen();
   if (!list.length) return;
   setMsg(`Handing ${list.length} to reIDM…`);
@@ -459,6 +470,7 @@ async function queue(later) {
     incognito: INCOGNITO,
     referer: pageInfo.url,
     later,
+    queue: into,
     items: list.map((it) => ({ url: it.url, filename: it.download || undefined })),
   });
   if (!r || !r.ok) return setMsg(`reIDM could not take them: ${(r && r.error) || 'no answer'}`, 'err');
@@ -538,7 +550,7 @@ function download(name, text) {
 // ── wiring ───────────────────────────────────────────────────────────────
 
 $('download').addEventListener('click', () => queue(false));
-$('later').addEventListener('click', () => queue(true));
+const setQueues = laterMenu($('later'), (into) => queue(true, into));
 $('sizes').addEventListener('click', getSizes);
 $('rescan').addEventListener('click', collect);
 $('copy').addEventListener('click', async () => {
@@ -572,6 +584,7 @@ for (const th of document.querySelectorAll('thead th[data-sort]')) {
 
 (async () => {
   chrome.runtime.sendMessage({ type: 'ping' }).then((r) => {
+    setQueues(r && r.ok && r.info.queues);
     $('dot').style.background = r && r.ok ? 'var(--ok)' : 'var(--err)';
     $('statusText').textContent = r && r.ok ? `reIDM ${r.info.version} is running` : 'reIDM is not running — it will be started when you download';
   });

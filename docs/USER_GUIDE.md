@@ -129,6 +129,12 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   that drive has. Where the size is known beforehand (a torrent's ticked files, an AI model, the
   site grabber with *Ask for file sizes*), *Doesn't fit* says how much more has to be free; you can
   start it all the same, and reIDM waits for room.
+- **A video's page** — on YouTube, Vimeo, TikTok, Instagram, Facebook, X, Reddit, Twitch, SoundCloud and a
+  few more — or a stream (`.m3u8`, `.mpd`) is downloaded as the video. Untick *This is a video* to save
+  what the address itself answers with, and pick a quality beside it. The address of a playlist offers
+  *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
+  and `reidm add`; never for a download the browser started. For a video on another site,
+  use the button over it, or `reidm add --video`.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
@@ -310,6 +316,8 @@ Many download links stop working after a while — signed CDN links, session lin
 download whose link has expired can carry on from where it was with a fresh link to the same
 file: **right-click › Refresh download address…**
 
+- **Open the download page.** reIDM opens the page the download came from, when it knows it, and waits up
+  to three minutes: click the link there again, and it becomes this download's new address.
 - **Paste the new address.** reIDM checks it is the same file — the same size — before switching,
   and refuses an address that leads to a different file.
 - **Capture it from the browser.** Choose *Capture it from the browser*, then open the download
@@ -607,7 +615,8 @@ a terminal: [`reidm gallery`](CLI.md#gallery).
 **Tasks › RSS feeds…** watches feeds — a podcast, a project's releases, a torrent site's feed — and
 downloads each new entry whose title matches. **New feed**, then:
 
-- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`).
+- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`), or the
+  page of a **YouTube channel or playlist**, whose new videos then arrive by themselves.
 - **Titles with**: words the title must all contain, separated by commas, any case; `1080p|720p`
   means either. Empty takes every entry.
 - **But not**: words none of which the title may contain (`trailer, cam`).
@@ -624,7 +633,8 @@ then on each entry is taken once, even across restarts. One that can't be added 
 its folder's drive isn't there, is tried again at the next check. The window shows when each feed was last
 checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
 podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
-`.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
+`.torrent` links become torrents, and a link to a video's page the video, in the quality set in Options.
+YouTube's feeds list the newest 15 videos: for the older ones use **Add YouTube playlist…**. From a terminal: [`reidm feed`](CLI.md#feed).
 
 ## Remote control from a phone
 
@@ -757,6 +767,7 @@ or later.
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
+| Videos | the quality, codec and container of a video nobody chose them for: a link you paste, the browser's popup and right-click menu, feeds. *Plays anywhere* is 1080p, H.264, MP4. *Put the title and chapters into videos and music, and the cover into music* is on by default and needs ffmpeg |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
 | Debrid accounts… | file hosts' links through [your own account](#debrid-accounts) |
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |

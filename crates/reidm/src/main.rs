@@ -60,7 +60,7 @@ enum Cmd {
     /// Queue one or more URLs in the running daemon. Re-adding a URL resumes it.
     Add {
         /// One or more addresses: web links, magnet links, or `.torrent` files on disk.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "video")]
         urls: Vec<String>,
         /// Referer header to send with every address.
         #[arg(long)]
@@ -74,11 +74,16 @@ enum Cmd {
         /// Add to this queue (its name or number, as `reidm queue list` shows) without starting.
         #[arg(long, value_name = "QUEUE")]
         queue: Option<String>,
-        /// The addresses are pages with a video (YouTube and the many other sites yt-dlp
-        /// supports): fetch the video through yt-dlp, which reIDM downloads on first use.
-        /// FORMAT is a yt-dlp format selector; without one, the best video with its sound.
-        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "bestvideo*+bestaudio/best")]
+        /// The addresses are pages with a video: fetch the video through yt-dlp, which reIDM
+        /// downloads on first use. Not needed for a video's page on YouTube, Vimeo, TikTok and the
+        /// like, or for a stream (.m3u8, .mpd), which reIDM knows by their addresses; any other of
+        /// the many sites yt-dlp supports needs it.
+        /// FORMAT is a yt-dlp format selector; without one, the quality set in Options.
+        #[arg(long, value_name = "FORMAT", num_args = 0..=1, default_missing_value = "")]
         video: Option<String>,
+        /// Save what the addresses themselves answer with, though they are a video's page or a stream.
+        #[arg(long, conflicts_with = "video")]
+        no_video: bool,
         /// The checksum the finished file should have, like `sha256:9f86d0…` (md5, sha1, sha256
         /// or sha512). Checked once it is downloaded; a file that differs is kept, and the
         /// download fails saying so. A single address only.
@@ -1252,7 +1257,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum) } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum), .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
             let sum = reidm_core::Checksum::parse(&sum)?;
@@ -1275,18 +1280,21 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None, .. } => {
+            let (format, urls) = format_and_pages(format, urls)?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
-            if !reidm_core::valid_format(&format) {
-                bail!("not a yt-dlp format selector: {format:?}");
-            }
+            let media = match format.as_str() {
+                "" => serde_json::json!(true),
+                f if reidm_core::valid_format(f) => serde_json::json!({ "format": f }),
+                f => bail!("not a yt-dlp format selector: {f:?}"),
+            };
             let mut results = Vec::new();
             for url in urls {
                 // Without --output, yt-dlp names the file after the video's title.
-                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": { "format": format } });
+                let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "media": media });
                 results.push(match api_post("/api/downloads", body).await {
                     Ok(v) => serde_json::json!({ "url": url, "outcome": v["outcome"] }),
                     Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
@@ -1294,7 +1302,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, checksum: None } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1323,6 +1331,9 @@ async fn main() -> Result<()> {
             }
             if let Some(o) = output {
                 body["filename"] = serde_json::Value::String(o);
+            }
+            if no_video {
+                body["media"] = false.into();
             }
             let mut v = api_post("/api/downloads/batch", body).await?;
             if let Some(r) = v["results"].as_array_mut() {
@@ -1796,9 +1807,23 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// `--video`'s format, and the pages. `reidm add --video ADDRESS` reads as if the address were the format.
+fn format_and_pages(format: String, mut urls: Vec<String>) -> Result<(String, Vec<String>)> {
+    let format = if format.contains("://") {
+        urls.insert(0, format);
+        String::new()
+    } else {
+        format
+    };
+    if urls.is_empty() {
+        bail!("give the address of a page with a video");
+    }
+    Ok((format, urls))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{get_data_dir, parse_rate, single_instance, Cli, Cmd};
+    use super::{format_and_pages, get_data_dir, parse_rate, single_instance, Cli, Cmd};
     use clap::Parser;
 
     #[test]
@@ -1813,6 +1838,22 @@ mod tests {
         }
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done", "shutdown"]).unwrap().cmd, Cmd::WhenDone { action: Some(a) } if a == "shutdown"));
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done"]).unwrap().cmd, Cmd::WhenDone { action: None }));
+    }
+
+    #[test]
+    fn a_videos_address_right_after_the_option_is_not_its_format() {
+        let page = "https://example.com/lecture";
+        for (args, format, urls) in [
+            (vec!["--video", page], "", vec![page]),
+            (vec!["--video", page, "https://example.com/2"], "", vec![page, "https://example.com/2"]),
+            (vec!["--video", "best/18", page], "best/18", vec![page]),
+            (vec![page, "--video"], "", vec![page]),
+        ] {
+            let Cmd::Add { urls: u, video: Some(v), .. } = Cli::try_parse_from(["reidm", "add"].into_iter().chain(args.iter().copied())).unwrap().cmd else { panic!("{args:?}") };
+            assert_eq!(format_and_pages(v, u).unwrap(), (format.to_string(), urls.iter().map(|u| u.to_string()).collect()), "{args:?}");
+        }
+        assert!(format_and_pages(String::new(), vec![]).is_err());
+        assert!(Cli::try_parse_from(["reidm", "add"]).is_err());
     }
 
     #[test]

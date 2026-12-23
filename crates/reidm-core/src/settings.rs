@@ -389,6 +389,12 @@ pub struct Settings {
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
+    /// The quality of a video nobody chose one for.
+    #[serde(default)]
+    pub video_default: VideoDefault,
+    /// Put the title, artist and chapters into videos and music, and the cover into music (needs ffmpeg).
+    #[serde(default = "yes")]
+    pub video_metadata: bool,
     /// A cookies file (the Netscape `cookies.txt` a browser add-on exports) for video sites that
     /// want you signed in, used when the browser didn't hand over cookies of its own.
     #[serde(default)]
@@ -441,6 +447,19 @@ pub struct QueueDef {
     /// How many of its downloads run at once; 0 for no limit of its own.
     #[serde(default)]
     pub max_concurrent: usize,
+}
+
+/// What a video comes in when nobody chose: a link pasted or picked, a feed's new entry, *Best* from
+/// anywhere but a list of qualities.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoDefault {
+    /// At most this tall; 0 for the best there is.
+    pub height: u32,
+    /// Preferred, where the video has it.
+    pub codec: crate::media::VideoCodec,
+    /// One of [`crate::media::CONTAINERS`]; empty for whatever it comes in.
+    pub container: String,
 }
 
 /// Which sites the browser's sign-in cookies may be used for.
@@ -545,6 +564,8 @@ impl Settings {
             video_subtitles: String::new(),
             video_auto_subtitles: false,
             video_sponsorblock: false,
+            video_default: VideoDefault::default(),
+            video_metadata: true,
             video_cookie_file: None,
             extract_archives: false,
             remote_access: false,
@@ -669,6 +690,14 @@ impl Settings {
         if let Some(d) = &patch.debrid {
             crate::debrid::validate(d)?;
         }
+        if let Some(v) = &patch.video_default {
+            if v.height != 0 && !(100..=8640).contains(&v.height) {
+                bail!("a video's height is 0 (the best there is) or 100 to 8640, not {}", v.height);
+            }
+            if !v.container.is_empty() && !crate::media::CONTAINERS.contains(&v.container.as_str()) {
+                bail!("videos can be saved as {}, not {:?}", crate::media::CONTAINERS.join(", "), v.container);
+            }
+        }
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
@@ -786,6 +815,12 @@ impl Settings {
         }
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
+        }
+        if let Some(v) = patch.video_default {
+            self.video_default = v;
+        }
+        if let Some(v) = patch.video_metadata {
+            self.video_metadata = v;
         }
         if let Some(v) = patch.video_cookie_file {
             self.video_cookie_file = (!v.as_os_str().is_empty()).then_some(v);
@@ -925,6 +960,11 @@ pub struct SettingsPatch {
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
+    /// The whole of it.
+    #[serde(default)]
+    pub video_default: Option<VideoDefault>,
+    #[serde(default)]
+    pub video_metadata: Option<bool>,
     /// The cookies file for video sites; an empty path for none.
     #[serde(default)]
     pub video_cookie_file: Option<PathBuf>,

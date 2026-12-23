@@ -54,7 +54,7 @@ impl LinkItem {
         let path = self.url.split(['?', '#']).next().unwrap_or("");
         let last = path.rsplit('/').next()?;
         let (_, e) = last.rsplit_once('.')?;
-        (!e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())).then(|| e.to_ascii_uppercase())
+        (!e.is_empty() && e.len() <= 16 && e.chars().all(|c| c.is_ascii_alphanumeric())).then(|| e.to_ascii_uppercase())
     }
 
     /// What it is, as the filter groups them.
