@@ -40,7 +40,7 @@ mod widgets;
 
 use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
-use crate::model::{eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
+use crate::model::{date_full, date_short, duration_human, eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
 use crate::prefs::{Prefs, Sound, ThemeChoice};
 use crate::theme::{self, Palette};
@@ -54,7 +54,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, list_height, label, segment_map, window};
+use widgets::{accessible, folder_row, list_height, room_line, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {
@@ -98,6 +98,8 @@ pub struct App {
     focus: Option<u64>,
     /// A row the list should scroll to, once (after moving with the keyboard).
     scroll_to: Option<u64>,
+    /// A row whose menu the keyboard asked for: it opens where the row is drawn.
+    menu_for: Option<u64>,
     anchor: Option<u64>,
     search: String,
     sort: SortKey,
@@ -124,6 +126,8 @@ pub struct App {
     // "Download complete" windows, oldest first, and what each download was last seen doing.
     completed: Vec<u64>,
     watch: crate::notify::Watch,
+    /// Ticked in their Properties to open when they finish.
+    open_when_done: HashSet<u64>,
     /// Notifications on their way, with what to show instead if they can't be.
     notifying: Vec<(crate::notify::Message, Receiver<Result<(), String>>)>,
     /// The snapshot `note_completions` last looked at.
@@ -141,6 +145,8 @@ pub struct App {
     /// The window can't be hidden: Wayland has no way to, and ignores being asked.
     stays_put: bool,
     was_minimized: bool,
+    /// The window's button in the taskbar or dock, which shows the progress as well.
+    taskbar: Option<crate::taskbar::Taskbar>,
     /// The title last given to the window.
     title: String,
     /// Whether the desktop is dark, asked for on Linux, where the window system doesn't say.
@@ -157,8 +163,13 @@ pub struct App {
     countdown_cancelled: Option<u64>,
     countdown_seen: Option<u64>,
 
+    /// How much room there is in the folders the dialogs save to.
+    rooms: crate::room::Rooms,
     /// The file or folder picker open, if any.
     picker: Picker<PickFor>,
+
+    /// Files copied from the list, for as long as they may be pasted.
+    copied_files: Option<arboard::Clipboard>,
 
     // watching the clipboard
     clip_watcher: Option<intake::ClipboardWatcher>,
@@ -167,6 +178,11 @@ pub struct App {
     clip_seen: crate::dropped::ClipboardSeen,
     /// Copied links waiting for *Download this link?*, oldest first.
     clip_offers: std::collections::VecDeque<String>,
+
+    /// Links and files another program asked reIDM to open, waiting for their dialog.
+    outside: std::collections::VecDeque<crate::opened::Opened>,
+    /// The service's `show` counter when that was last looked for.
+    outside_seen: Option<u64>,
 
     // updates
     update: Option<UpdateOffer>,
@@ -217,7 +233,7 @@ fn clipboard_text() -> Option<String> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool, opened: Vec<String>) -> Self {
         let mut prefs = Prefs::load();
         if force_dark {
             prefs.set_theme(ThemeChoice::Dark);
@@ -228,6 +244,8 @@ impl App {
         crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
         let mut app = Self::with(&cc.egui_ctx, prefs, Poller::start(Some(cc.egui_ctx.clone())));
         app.stays_put = on_wayland(cc);
+        app.taskbar = crate::taskbar::Taskbar::of(cc);
+        app.asked_to_open(opened);
         app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
         app
     }
@@ -253,6 +271,7 @@ impl App {
             selected: HashSet::new(),
             focus: None,
             scroll_to: None,
+            menu_for: None,
             anchor: None,
             search: String::new(),
             sort: SortKey::Name,
@@ -273,6 +292,7 @@ impl App {
             ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
+            open_when_done: HashSet::new(),
             notifying: Vec::new(),
             noted_rev: 0,
             tray: None,
@@ -282,6 +302,7 @@ impl App {
             hidden: false,
             stays_put: false,
             was_minimized: false,
+            taskbar: None,
             title: "reIDM".into(),
             desktop_dark: None,
             desktop_dark_rx: None,
@@ -290,12 +311,16 @@ impl App {
             quitting: false,
             countdown_cancelled: None,
             countdown_seen: None,
+            rooms: Default::default(),
             picker: Picker::default(),
+            copied_files: None,
             clip_watcher: None,
             clip_on: false,
             clip_priming: false,
             clip_seen: Default::default(),
             clip_offers: Default::default(),
+            outside: Default::default(),
+            outside_seen: None,
             update: None,
             update_rx: None,
             cats_open: true,
@@ -476,10 +501,18 @@ impl App {
         if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
             return;
         }
-        let (keys, paste) = ctx.input(|i| {
+        // Nor does the list take the arrows and Enter from its own menu.
+        if table::menu_is_open(ctx) {
+            return;
+        }
+        let (keys, copy, paste) = ctx.input(|i| {
             let keys: Vec<(Key, egui::Modifiers)> = i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect();
-            (keys, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+            (keys, i.events.contains(&egui::Event::Copy), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
         });
+        // Text marked in a dialog is what a copy means there; egui does that one itself.
+        if copy && !ctx.with_plugin(|marked: &mut egui::text_selection::LabelSelectionState| marked.has_selection()).unwrap_or(false) {
+            self.copy_selected(ctx);
+        }
         for (key, m) in keys {
             let plain = !m.command && !m.alt;
             let nav = match key {
@@ -525,6 +558,12 @@ impl App {
                 // Backspace is the key marked "delete" on a Mac.
                 (Key::Delete, _) if !self.selected.is_empty() => self.ask_remove(),
                 (Key::Backspace, _) if cfg!(target_os = "macos") && !self.selected.is_empty() => self.ask_remove(),
+                (Key::Menu, _) | (Key::F10, _) if key == Key::Menu || m.shift => {
+                    if let Some(id) = self.focus.filter(|id| self.selected.contains(id)) {
+                        (self.scroll_to, self.menu_for) = (Some(id), Some(id));
+                    }
+                }
+                (Key::F, _) if m.command => ctx.memory_mut(|mem| mem.request_focus(toolbar::search_field())),
                 (Key::A, _) if m.command => self.selected = self.vm.ids(&self.snap).collect(),
                 (Key::N, _) if m.command => self.open_add(),
                 (Key::Insert, _) => self.open_add(),
@@ -607,6 +646,8 @@ impl App {
         let Some(choice) = pick else { return false };
         set(choice.as_deref().or(system_language()).unwrap_or("en"));
         self.prefs.language = choice;
+        // Its menu is made once, in the language of that moment: made again, in this one.
+        self.tray = None;
         self.prefs.save();
         true
     }
@@ -653,7 +694,8 @@ impl eframe::App for App {
         if let Some(msg) = self.playlist.show(&ctx, &self.client, &p) {
             self.toast(msg);
         }
-        if let Some(msg) = self.torrent.show(&ctx, &self.client, &p) {
+        let room = if self.torrent.open { self.room_in(&ctx, None) } else { None };
+        if let Some(msg) = self.torrent.show(&ctx, &self.client, &p, room) {
             self.toast(msg);
         }
         self.about_dialog(&ctx, &p);

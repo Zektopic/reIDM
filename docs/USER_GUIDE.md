@@ -58,13 +58,19 @@ name or address.
 **The list** shows each download's name with a progress bar, size (or *x of y* while it runs),
 status — *Downloading (8)* means eight connections are working — time left, transfer rate, when it
 last ran, and its address (or the error, for a download that failed). Click a column header to
-sort; click again to reverse. A small clock before a name marks a download in the scheduled queue.
+sort; click again to reverse. **Right-click a column header** to choose the columns: besides the
+usual ones there are *Saved to* (the folder), *Added*, *Completed*, *Time taken* and *Average speed*
+(both of finished downloads). View › *Columns…* also sets their order. Where they don't all fit, the
+list scrolls sideways. A small clock before a name marks a download in the scheduled queue.
 
 Select with a click anywhere on a row, Ctrl+click and Shift+click, or the checkboxes; **double-click** opens a
 finished download, or shows the progress of an unfinished one. **Right-click** for: Open file, Open
 containing folder, Pause/Resume, **Restart from the beginning…**, **Refresh download address…**,
 add to or remove from the scheduled queue, move up or down the [queue](#the-queue-and-the-scheduler),
-Copy address, **Properties…**, Remove from list, and Remove and delete the file…. Deleted files go to the
+**Copy file** (or Ctrl+C), Copy address, **Properties…**, Remove from list, and Remove and delete the file…. A copied file can
+be pasted into a folder, a chat or a mail, as if it had been copied in the file manager; with
+several selected, all the finished ones are copied. Ctrl+C on downloads that haven't finished copies their
+addresses. Deleted files go to the
 **Trash** (the Recycle Bin on Windows), where you can get them back; tick *Delete for good, not to
 the Trash* in the dialog to delete them outright. A file that can't go to the Trash (some network
 drives) is left where it is. Windows deletes outright a file too large for its Recycle Bin.
@@ -76,7 +82,8 @@ nothing you can't see is removed along.
 **Drag downloads onto a queue** in the sidebar (*QUEUES*, when shown) to move them into it: the
 selection, or the row you drag.
 
-**The status bar** counts downloads by state and shows whether the browser extension is connected
+**The status bar** counts downloads by state and says how much the unfinished ones still have to
+download; with several selected, how many and how big those are instead. It shows whether the browser extension is connected
 (*Browser: Chrome 153*; click it to set the extension up), the speed limit (click to change it),
 the total transfer rate, and the free space on the download folder's disk (hover for the
 temporary folder's too; it turns orange under 1 GB).
@@ -93,6 +100,10 @@ and closing the window closes it. So it does in a Wayland session, where a progr
 hide its window: the icon goes with it. *Tasks › Exit* always closes the window; the service keeps
 downloading. Opening reIDM while its window is open or in the notification area brings that window
 back rather than opening a second one.
+
+**How far the downloads are** shows in the window's title, and on reIDM's button in the Windows
+taskbar and the docks of Ubuntu, KDE and other Linux desktops that show a program's progress (with
+reIDM installed from the `.deb`).
 
 If the service stops while the window is open (*Background service not running*, top right),
 **Start it again** beside it does; downloads carry on from where they were.
@@ -113,7 +124,17 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
 
 - Paste one address or many, one per line.
 - *Save as* names the file (single address only); leave it blank to use the server's name.
-- *Save to* picks the folder for this download.
+- *Save to* picks the folder for this download. **Recent** lists the last eight folders you
+  saved into. The batch dialog and the site grabber have the same row. Under it is how much room
+  that drive has. Where the size is known beforehand (a torrent's ticked files, an AI model, the
+  site grabber with *Ask for file sizes*), *Doesn't fit* says how much more has to be free; you can
+  start it all the same, and reIDM waits for room.
+- **A video's page** — on YouTube, Vimeo, TikTok, Instagram, Facebook, X, Reddit, Twitch, SoundCloud and a
+  few more — or a stream (`.m3u8`, `.mpd`) is downloaded as the video. Untick *This is a video* to save
+  what the address itself answers with, and pick a quality beside it. The address of a playlist offers
+  *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
+  and `reidm add`; never for a download the browser started. For a video on another site,
+  use the button over it, or `reidm add --video`.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
@@ -134,6 +155,20 @@ link, a small *Download this link?* box offers **Download**, **Later** (into the
 queue) or **Dismiss**. Each link is offered once per session, and never one already in the
 list or one reIDM copied itself (*Copy address*). reIDM looks about once a second while it is on, and not at all when
 it is off.
+
+**From any program.** Options › General › *Open magnet links, .torrent files and reidm:// links with
+reIDM* (off until you tick it; on Windows also a box in the installer) makes a magnet link clicked
+anywhere, or a `.torrent` file opened in the file manager, come to **Add torrent** here. It is set for you only, and
+unticking it brings back the program that opened them before. On Windows the system's own
+settings open next, because only there can you choose the program. Not on macOS yet, and not for a portable copy.
+
+- `reidm-gui <address or .torrent file>…` does the same from a terminal or a launcher.
+- `reidm://add?url=…` is a link that opens Add URL with an address filled in, for a web page or a
+  script: the address percent-encoded, http, https, ftp or magnet, and `url=` again for each further one. Nothing else in
+  the link is used.
+
+Whatever comes this way only fills in the dialog: **nothing is downloaded until you press the button**,
+and the buttons wait a moment, in case the dialog came up under a click meant for something else.
 
 Adding an address reIDM already knows doesn't create a second copy: a paused or failed download
 carries on, and a finished one is reported as already downloaded. Two addresses that differ only
@@ -282,12 +317,21 @@ desktop may have no notification service), the *Download complete* window shows 
 download that fails is reported the same way (Advanced settings can turn that off). *Don't show
 again* in the *Download complete* window turns it off.
 
+**Opening files by themselves.** Options › General › *Open these types of file by themselves* takes
+a list such as `pdf, epub, mp3`; it is empty until you fill it in. One download can be told the same
+in its Properties: *Open when it finishes*. Only documents, pictures, music and videos open this
+way — never a program, a script, an archive or a web page, whatever is in the list, because a web page can
+start a download without asking you. At most three open at once, and only while reIDM's window
+or its icon is there.
+
 ## Expired links: refreshing the address
 
 Many download links stop working after a while — signed CDN links, session links. The download then
 fails with *the link has expired*, and keeps what it has: it can carry on from where it was with a
 fresh link to the same file: **right-click › Refresh download address…**
 
+- **Open the download page.** reIDM opens the page the download came from, when it knows it, and waits up
+  to three minutes: click the link there again, and it becomes this download's new address.
 - **Paste the new address.** reIDM checks it is the same file — the same size — before switching,
   and refuses an address that leads to a different file.
 - **Capture it from the browser.** Choose *Capture it from the browser*, then open the download
@@ -414,7 +458,7 @@ down: Downloads › *When done* (see [The window](#the-window)), or `reidm when-
 reIDM's window follows the system's language when it is one of these, or the one picked in
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
 日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
-columns, statuses, the right-click menu, the status bar and the common buttons are translated;
+columns, statuses, the right-click menu, the notification-area icon's menu, the status bar and the common buttons are translated;
 the longer explanations in dialogs are in English for now. Options › General has the same choice.
 Letters the window's own font lacks, in these languages and in file names of any other, are drawn
 with one of the computer's fonts; on Linux, a script shown as boxes needs a font installed
@@ -491,7 +535,7 @@ to three levels deep, and lists what it finds — nothing is downloaded until yo
 - **Types** — extensions to keep, comma-separated; blank means the common file types.
 - **Same host only**, **Include** / **Exclude** text, and **Ask for file sizes** (one request per
   file, so slower).
-- Download the selection now or later, or export the list.
+- Download the selection now or later, into the folder in *Save to*, or export the list.
 
 The grabber reads the page's HTML as the server sends it. For pages that build their links with
 JavaScript, or that need you signed in, use the browser extension's **Resource grabber** instead —
@@ -507,12 +551,23 @@ doesn't download them straight away — a page's links are mostly other pages. T
 from the browser**, which comes up by itself:
 
 - **Files** and **Video and audio** are ticked; **Pictures** and **Web pages** are listed to tick by
-  hand. The buttons along the top show one group at a time; **Tick all** and **Tick none** act on
-  the group shown.
+  hand. The buttons along the top show one group at a time.
+- **All**, **None** and **Invert** act on what is shown, and the **Filter** beside them narrows that:
+  see [Long lists](#long-lists).
 - **Download** adds the ticked links, each with the cookies it came with; **Download later** puts
   them in the scheduled queue; **Dismiss** drops the list.
 - Several lists wait their turn; the window says how many. A list nobody acts on is dropped after
   an hour.
+
+## Long lists
+
+A torrent's files, a page's links, a playlist, a gallery and a model's files are ticked the same way:
+
+- **Shift+click** gives every row between the last one clicked and this one the same tick.
+- **Filter** shows only the rows that fit: words of the name (`cd1 live`), a type (`*.flac`), a size where it is
+  known (`>100MB`, `<5MB`), or several together. What is hidden keeps its tick.
+- **All**, **None** and **Invert** act on the rows shown: to take only the FLAC files, press *None*, filter by
+  `*.flac`, and press *All*.
 
 ## AI models
 
@@ -574,7 +629,8 @@ a terminal: [`reidm gallery`](CLI.md#gallery).
 **Tasks › RSS feeds…** watches feeds — a podcast, a project's releases, a torrent site's feed — and
 downloads each new entry whose title matches. **New feed**, then:
 
-- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`).
+- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`), or the
+  page of a **YouTube channel or playlist**, whose new videos then arrive by themselves.
 - **Titles with**: words the title must all contain, separated by commas, any case; `1080p|720p`
   means either. Empty takes every entry.
 - **But not**: words none of which the title may contain (`trailer, cam`).
@@ -591,7 +647,8 @@ then on each entry is taken once, even across restarts. One that can't be added 
 its folder's drive isn't there, is tried again at the next check. The window shows when each feed was last
 checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
 podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
-`.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
+`.torrent` links become torrents, and a link to a video's page the video, in the quality set in Options.
+YouTube's feeds list the newest 15 videos: for the older ones use **Add YouTube playlist…**. From a terminal: [`reidm feed`](CLI.md#feed).
 
 ## Remote control from a phone
 
@@ -709,7 +766,9 @@ or later.
 | Size of everything in the window | 70 to 200 %; also Ctrl and `+`, `-` or `0`. Kept, as are the window's size and place and the columns' widths |
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
+| Open magnet links, .torrent files and reidm:// links with reIDM | off by default; see [Adding downloads](#adding-downloads) |
 | When a download finishes | a notification, the *Download complete* window, or nothing |
+| Open these types of file by themselves | empty by default; for example `pdf, epub, mp3`. Never programs or scripts |
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |
@@ -722,6 +781,7 @@ or later.
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
+| Videos | the quality, codec and container of a video nobody chose them for: a link you paste, the browser's popup and right-click menu, feeds. *Plays anywhere* is 1080p, H.264, MP4. *Put the title and chapters into videos and music, and the cover into music* is on by default and needs ffmpeg |
 | Limit the total download speed | the [speed limiter](#the-speed-limiter), here as one switch and a rate |
 | Debrid accounts… | file hosts' links through [your own account](#debrid-accounts) |
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
@@ -785,6 +845,9 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Ctrl+↑ / Ctrl+↓ | move the selected downloads up or down the queue |
 | Delete | delete the selected downloads (asks first) |
 | Ctrl+A | select everything shown |
+| Ctrl+C | copy the selected finished files, or the addresses of unfinished ones |
+| Ctrl+F | go to the search box |
+| Shift+F10, or the Menu key | the selected download's right-click menu; the arrows walk it, Enter takes an entry, Esc closes it |
 | Esc | close the dialog on top |
 | ⌘W (macOS) | close the dialog on top; with none open, the window — into the menu bar when reIDM's icon is there |
 | Tab / Shift+Tab | move between buttons and fields; the one with the keyboard has a blue outline |

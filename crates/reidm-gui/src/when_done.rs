@@ -5,6 +5,7 @@
 //! closes itself when the service exits. Not kept between sessions, as in qBittorrent, so nobody's
 //! computer shuts down unexpectedly next week.
 
+use crate::i18n::tr;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -37,11 +38,11 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::None | Action::Other => "Do nothing",
-            Action::Exit => "Exit reIDM",
-            Action::Sleep => "Sleep",
-            Action::Hibernate => "Hibernate",
-            Action::Shutdown => "Shut down the computer",
+            Action::None | Action::Other => tr("Do nothing"),
+            Action::Exit => tr("Exit reIDM"),
+            Action::Sleep => tr("Sleep"),
+            Action::Hibernate => tr("Hibernate"),
+            Action::Shutdown => tr("Shut down the computer"),
         }
     }
 

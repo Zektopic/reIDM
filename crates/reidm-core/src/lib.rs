@@ -23,6 +23,7 @@ pub mod listfile;
 pub mod lists;
 pub mod media;
 pub mod network;
+pub mod pages;
 pub mod power;
 pub mod queue;
 pub mod schedule;
@@ -44,7 +45,7 @@ pub use queue::Move;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
 pub use signin::SignIn;
-pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, DEFAULT_QUEUE};
+pub use settings::{CookieMode, CookiePolicy, Performance, Profile, Proxy, ProxyKind, ProxyMode, QueueDef, QuotaPer, Settings, SettingsPatch, VideoDefault, DEFAULT_QUEUE};
 pub use torrent::{TorrentFile, TorrentInfo, TorrentRequest, TorrentStatus};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -1639,9 +1640,9 @@ impl Manager {
         tokio::task::spawn_blocking(move || me.add_inner(req, opts, probe, listed)).await.map_err(|e| anyhow!("cannot add the download: {e}"))?
     }
 
-    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, later: bool) -> Result<AddOutcome> {
+    async fn add_torrent_off_runtime(&self, bytes: Vec<u8>, dir: Option<PathBuf>, opts: AddOptions) -> Result<AddOutcome> {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), later)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
+        tokio::task::spawn_blocking(move || me.add_torrent_file(&bytes, None, Vec::new(), dir, opts)).await.map_err(|e| anyhow!("cannot add the torrent: {e}"))?
     }
 
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
@@ -1660,7 +1661,7 @@ impl Manager {
             None => check.await?,
         };
         match checked {
-            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, opts.later).await,
+            Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, req.dir, opts).await,
             Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
         }
     }
@@ -1924,6 +1925,21 @@ impl Manager {
         };
         self.apply(fx);
         Ok(out)
+    }
+
+    /// The folders downloads were last asked to be saved in by name, the latest first.
+    pub fn recent_dirs(&self, most: usize) -> Vec<PathBuf> {
+        let db = self.0.db.lock().unwrap();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for d in db.items.values().rev().filter_map(|i| i.request.dir.as_ref()) {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+                if dirs.len() == most {
+                    break;
+                }
+            }
+        }
+        dirs
     }
 
     /// Every path a download in the list will be saved to.
@@ -3434,6 +3450,10 @@ impl Manager {
             };
             ctx.live.progress.touch();
             let r = self.fetch_segment(idx, &ctx).await;
+            #[cfg(test)]
+            if r.is_err() {
+                self.0.faults.meet().await;
+            }
             let mut p = plan.lock().unwrap();
             p.segs[idx].active = false;
             p.segs[idx].claimed = 0;
@@ -3860,11 +3880,24 @@ mod tests {
         pub(super) syncing: AtomicBool,
         /// The next run of a download panics.
         panic: AtomicBool,
+        /// Connections that gave up wait for each other, so many of them (0: not at all), before
+        /// they are counted out; and how many have come.
+        meet: AtomicU64,
+        met: AtomicU64,
     }
 
     impl Faults {
         pub(super) fn free_space(&self) -> Option<u64> {
             self.free_space.load(Ordering::SeqCst).checked_sub(1)
+        }
+
+        pub(super) async fn meet(&self) {
+            let n = self.meet.load(Ordering::SeqCst);
+            self.met.fetch_add(1, Ordering::SeqCst);
+            let end = Instant::now() + Duration::from_secs(5);
+            while self.met.load(Ordering::SeqCst) < n && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
         }
 
         pub(super) fn run(&self) {
@@ -4165,6 +4198,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         m.remove(id, true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_refused_in_the_same_moment_do_not_all_leave() {
+        use http_server::{http, ranged, reply};
+        let data: Vec<u8> = (0..4u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        // One look, then both connections are told that the server is too busy; then it isn't.
+        let srv = http(move |a, n, s| match n {
+            1 | 2 => reply(s, "503 Service Unavailable", "", b""),
+            _ => ranged(a, s, &sent),
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-together-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
+        // Each gave its range back because the other was working, before either is counted out.
+        m.0.faults.meet.store(2, Ordering::SeqCst);
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        wait_for("the download to end", || matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)));
+        assert!(m.0.faults.met.load(Ordering::SeqCst) >= 2, "they never met, so nothing was tried");
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

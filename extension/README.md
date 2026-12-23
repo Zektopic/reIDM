@@ -63,7 +63,8 @@ lands, and then stays with Firefox. Links, the right-click menu, the video picke
 | `defaults.js` | Every setting's default, loaded by the worker, the content scripts and the options page alike. |
 | `service-worker.js` | Holds each browser download in `chrome.downloads.onDeterminingFilename` (Chromium; Firefox pauses it on creation instead, in the same function), pauses it, writes it down (`storage.local`, `reidm-pending:<id>`, with the holding worker's id), offers it to reIDM with the cookies for that address from the right cookie store, and only then cancels the browser's copy (or resumes it, if reIDM refused). A worker that starts resumes whatever another worker left held. Also: the dialog queue, the media list, context menus, the popup's data, starting reIDM through native messaging, and a once-a-minute check that reIDM is running. |
 | `confirm.html`, `confirm.js` | The *Download file info* dialog: one window, a queue of requests, over a port named `confirm`. |
-| `content.js` | Stops plain left clicks on links to listed file types and asks the service worker to hand them over, replaying the click for the browser when reIDM declines. While media detection is on: reports media it sees in the DOM (only added nodes, debounced into idle time) and shows the video button and picker; a video inside an open shadow root is found too. |
+| `later-menu.js` | *Download later* with the user's own queues, in the dialog and the grabber. |
+| `content.js` | Stops plain left clicks on links to listed file types and asks the service worker to hand them over, replaying the click for the browser when reIDM declines. While media detection is on: reports media it sees in the DOM (only added nodes, debounced into idle time) and shows the video button and picker, over the video that plays; a video inside an open shadow root is found too. |
 | `inject.js` | Registered by the service worker as a `document_start` content script in the page's own world (`chrome.scripting.registerContentScripts`, `world: "MAIN"`), only while media detection is on. Sees the page's `fetch`/XHR responses — YouTube player data (kept per video id), HLS and DASH manifests — which `chrome.webRequest` can't read. Observes only; never changes a request. It is not a web-accessible resource, so pages can't fetch it; one that looks closely can still tell from its wrapped `fetch` that something like reIDM is there. |
 | `grabber.html`, `grabber.js` | The resource grabber: everything a page offers, from every frame, with filters, sizes, and batch hand-off. |
 | `popup.html`, `popup.js` | The toolbar popup: status, the capture switches, recent hand-offs, the media on this page. |
@@ -101,7 +102,7 @@ often the network listeners ran, how many manifests were re-fetched, how often t
 written. On an idle browser all three should stand still.
 
 Messages from content scripts are limited to `media`, `formats-for-tab`, `capture-link`,
-`bypass`, `open-tab` and `download-format`, and what they carry is checked; everything else is
+`bypass`, `open-tab`, `download-format`, `page-navigated`, `hide-button` and `wanted`, and what they carry is checked; everything else is
 accepted only from the extension's own pages.
 
 The end-to-end test, `tools/capture-test.mjs`, loads this folder into a real Chromium and checks
@@ -110,9 +111,15 @@ after any change to the capture path.
 
 ## Limits that come from the platform
 
-- **DASH streams aren't merged.** An HLS quality goes to reIDM's yt-dlp, which joins the pieces;
-  a DASH representation is downloaded as the file it is. DRM-protected streams (Widevine, PlayReady, FairPlay)
-  can't be captured by any tool — the keys never reach the page.
+- **DRM-protected streams** (Widevine, PlayReady, FairPlay) can't be captured by any tool — the keys
+  never reach the page. Any other quality of an HLS or DASH stream goes to reIDM's yt-dlp by the
+  address of its *manifest* (`manifest` on each format, `manifestFormat()` in the worker), never by its
+  own: that one often has the picture alone, or doesn't exist.
+- **A page's own video** (*Best* and *MP3* in the picker, *This page's video* in the popup and the
+  menu) is asked for by the page's address, for yt-dlp to look at. `reidmVideoPage()` in `defaults.js`
+  knows what a video's address looks like on the big sites, by the same list as reIDM; `pageOf()` in
+  `content.js` finds the post a video is in. The worker takes such an address from a page only when it
+  is on that page's own site; otherwise it uses the one the browser has for the tab or frame.
 - **YouTube's formats are resolved by reIDM, not here.** They carry a `signatureCipher` (or no
   address at all) that only the player's own obfuscated code unscrambles; an extension mustn't
   reimplement that. On YouTube the picker sends the page and a yt-dlp format selector instead

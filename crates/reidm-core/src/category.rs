@@ -30,7 +30,7 @@ const COMPRESSED: &[&str] = &["7z", "ace", "arj", "bz2", "cab", "gz", "gzip", "l
 const DOCUMENTS: &[&str] = &["azw3", "chm", "csv", "djvu", "doc", "docx", "epub", "md", "mobi", "odp", "ods", "odt", "pdf", "pps", "ppsx", "ppt", "pptx", "rtf", "txt", "xls", "xlsx", "xps"];
 const IMAGES: &[&str] = &["avif", "bmp", "gif", "heic", "heif", "ico", "jfif", "jpeg", "jpg", "png", "psd", "raw", "svg", "tif", "tiff", "webp"];
 const MUSIC: &[&str] = &["aac", "aif", "aiff", "alac", "ape", "flac", "m4a", "mka", "mp3", "mpa", "oga", "ogg", "opus", "ra", "wav", "wma"];
-const PROGRAMS: &[&str] = &["apk", "appimage", "appx", "bin", "deb", "dmg", "exe", "img", "iso", "jar", "msi", "msix", "msu", "pkg", "rpm", "run", "sh", "xapk"];
+const PROGRAMS: &[&str] = &["apk", "appimage", "appinstaller", "appx", "appxbundle", "bin", "deb", "dmg", "exe", "flatpak", "flatpakref", "img", "iso", "jar", "msi", "msix", "msixbundle", "msu", "pkg", "rpm", "run", "sh", "snap", "xapk"];
 const VIDEO: &[&str] = &["3g2", "3gp", "asf", "avi", "f4v", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpe", "mpeg", "mpg", "mts", "ogv", "qt", "rm", "rmvb", "ts", "vob", "webm", "wmv"];
 
 impl Category {
@@ -138,6 +138,7 @@ mod tests {
     #[test]
     fn files_are_filed_by_extension() {
         assert_eq!(Category::of("setup.EXE"), Category::Programs);
+        assert_eq!(Category::of("App.msixbundle"), Category::Programs);
         assert_eq!(Category::of("talk 1080p.mp4"), Category::Video);
         assert_eq!(Category::of("song.m4a"), Category::Music);
         assert_eq!(Category::of("photos.tar.gz"), Category::Compressed);

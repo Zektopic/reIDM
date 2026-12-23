@@ -123,8 +123,10 @@ function hostSkipped(url) {
   });
 }
 
+/** The type a name ends in. `.safetensors` and `.unitypackage` are long; longer than 16 is no type but
+ *  the likes of a checksum. */
 function extOf(name) {
-  const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || '').split(/[?#]/)[0]);
+  const m = /\.([a-z0-9]{1,16})$/i.exec(String(name || '').split(/[?#]/)[0]);
   return m ? m[1].toUpperCase() : '';
 }
 
@@ -137,7 +139,7 @@ function typeListed(name) {
 
 /** Files that run as programs. A page can start one without the user asking, and reIDM saves
  *  it without the browser's download protection, so these always get the dialog. */
-const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
+const PROGRAM_EXT = new Set('EXE MSI MSIX MSIXBUNDLE MSP APPX APPXBUNDLE APPINSTALLER BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE FLATPAKREF RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
 /** By the name reIDM would save it under, which has no dots or spaces at its end. */
 const isProgram = (name) => {
   const m = /\.([a-z0-9]+)[\s.]*$/i.exec(String(name || ''));
@@ -182,8 +184,7 @@ const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.s
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
 function publishStatus(next) {
-  const same = ['version', 'media', 'dir'].every((k) => (status[k] ?? null) === (next[k] ?? null))
-    && JSON.stringify(status.folders ?? null) === JSON.stringify(next.folders ?? null);
+  const same = JSON.stringify({ ...status, up: 0 }) === JSON.stringify({ ...next, up: 0 });
   status = next;
   if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
   if (status.up === publishedUp) return;
@@ -201,7 +202,7 @@ async function ping(port) {
     const r = await fetch(api(`/ext/ping?v=${encodeURIComponent(VERSION)}`, other ? port : settings.port), { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) return null;
     const info = await r.json();
-    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, dir: info.default_dir || null, folders: info.folders || null });
+    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [] });
     return info;
   } catch {
     if (!other) publishStatus({ up: false, version: null });
@@ -298,11 +299,11 @@ function refreshFields(choice, armed) {
   return choice.refresh === 'yes' ? { refresh_id: armed.id } : { no_refresh: true };
 }
 
-async function sendBatch(items, from, later, storeId) {
+async function sendBatch(items, from, later, storeId, queue) {
   const withCookies = await Promise.all(
     items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), cookie: await cookieHeader(it.url, storeId, from) })),
   );
-  const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later };
+  const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later, queue };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
   if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
   return r;
@@ -341,19 +342,18 @@ async function cookieStoreFor(tabId, incognito) {
  * two-letter country code with a short second level (`example.co.uk`). So people who share a
  * domain such as `github.io` count as one site here, though not to the browser.
  */
-function sameSite(a, b) {
-  const site = (url) => {
+const sameSite = (a, b) => !!siteOf(a) && siteOf(a) === siteOf(b);
+
+/** The site of an address, as the browser writes it (`https://example.com`); null when it has none. */
+function siteOf(url) {
+  try {
     const { protocol, hostname } = new URL(url);
     const labels = hostname.split('.');
-    // An IP address's numbers are not labels.
-    if (/^[\d.]+$|^\[/.test(hostname)) return protocol + hostname;
     const cc = labels.length > 2 && labels[labels.length - 1].length === 2 && labels[labels.length - 2].length <= 3;
-    return protocol + labels.slice(cc ? -3 : -2).join('.');
-  };
-  try {
-    return site(a) === site(b);
+    // An IP address's numbers are not labels.
+    return hostname ? `${protocol}//${/^[\d.]+$|^\[/.test(hostname) ? hostname : labels.slice(cc ? -3 : -2).join('.')}` : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -371,11 +371,24 @@ function credentialsFor(url, from, store) {
 
 /** The `Cookie` header the browser itself would send for `url`, so reIDM can fetch what the
  *  signed-in user can. Read only at the moment of a hand-off, for that one URL. `from` is the page
- *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. */
-async function cookieHeader(url, storeId, from) {
+ *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. `top` is the
+ *  page the user is on, where that is known to be another (`from` may be a frame in it). */
+async function cookieHeader(url, storeId, from, top = from) {
   if (!chrome.cookies || !isHttp(url) || storeId === null) return undefined;
   try {
-    let list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    const where = storeId ? { url, storeId } : { url };
+    let list = await chrome.cookies.getAll(where);
+    // Some cookies are kept apart by the site of the page around (`Partitioned`; in Firefox any of
+    // another site): Cloudflare's, which file hosts sit behind, and embedded players'. The browser
+    // sends those of the page the user is on, or the file's own once the link is followed; none that
+    // this site has under still other sites are asked for.
+    for (const topLevelSite of new Set([siteOf(url), siteOf(top)])) {
+      if (!topLevelSite) continue;
+      // Chrome before 119 doesn't know of them.
+      const apart = await (async () => chrome.cookies.getAll({ ...where, partitionKey: { topLevelSite } }))().catch(() => []);
+      const same = (a, b) => a.name === b.name && a.domain === b.domain && a.path === b.path;
+      list = [...list.filter((c) => !apart.some((a) => same(a, c))), ...apart];
+    }
     if (from && !sameSite(url, from)) list = list.filter((c) => c.sameSite !== 'strict');
     if (!list.length) return undefined;
     // Longer paths first, as browsers send them.
@@ -443,6 +456,11 @@ const postsReady = chrome.storage.session
  *  that the content script then gave back to the browser. */
 const bypass = new Map(); // url -> expiry
 
+/** With *Only what I Alt+click*: downloads are taken until then. A click may lead to its file by way of a
+ *  redirect, a script or a page that starts it, none of which says whose click it was. */
+let wantedUntil = 0;
+const WANTED_MS = 15000;
+
 function prune(map, maxAgeMs) {
   const now = Date.now();
   for (const [k, t] of map) if (now - t > maxAgeMs) map.delete(k);
@@ -507,8 +525,11 @@ function keepReason(item) {
   if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return 'site is on the never-capture list';
   if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return 'paused on this site until the browser closes';
   if (bypassed(item.url, item.finalUrl)) return 'the user asked the browser to keep it';
+  const byKey = settings.captureMode === 'key';
+  if (byKey && Date.now() > wantedUntil) return 'only what is Alt+clicked is taken';
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
   if (posted && Date.now() - posted < POST_MEMORY_MS) return 'a form submission (POST) cannot be repeated by reIDM';
+  if (byKey) return null; // asked for by hand, whatever its size and type
   const kb = Number(settings.minSizeKB) || 0;
   if (kb > 0 && item.totalBytes > 0 && item.totalBytes < kb * 1024) return 'smaller than the minimum size';
   if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return 'file type not on the list';
@@ -612,9 +633,11 @@ async function takeOver(item, suggest) {
     const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
     // Firefox says which container the download is in; its cookies are another account's.
     const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
+    // The browser's name for it, which has the server's say in it; else reIDM asks the server itself.
+    const chosen = baseName(item.filename) || undefined;
+    let name = chosen || nameFromUrl(url);
     const details = {
       url,
-      filename: baseName(item.filename) || nameFromUrl(url),
       // Chrome gives what it sent itself; Firefox the page's whole address, whatever it sent.
       referer: (FIREFOX ? refererFor(item.referrer, url) : item.referrer) || undefined,
       cookie: await cookieHeader(url, store, item.referrer),
@@ -631,12 +654,12 @@ async function takeOver(item, suggest) {
     const choice = await maybeAsk({
       url,
       from: item.referrer,
-      filename: details.filename,
+      filename: name,
       size: item.totalBytes > 0 ? item.totalBytes : null,
       sizeNote: 'known once it starts',
       probe: false, // the browser is already fetching it; a probe would be one request more
       fallback: 'browser',
-      program: isProgram(details.filename),
+      program: isProgram(name),
       refresh: armed,
     });
     if (choice.action === 'cancel') {
@@ -647,14 +670,14 @@ async function takeOver(item, suggest) {
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
-      recordCapture({ url, filename: details.filename, outcome: 'cancelled' });
+      recordCapture({ url, filename: name, outcome: 'cancelled' });
       return;
     }
     // Nobody answered: the browser downloads it, as if reIDM weren't there.
     if (choice.action === 'release') return await leave(choice.reason || 'no answer', { choice, quiet: true });
-    details.filename = choice.filename || details.filename;
-    if (choice.action === 'later') details.later = true;
-    Object.assign(details, refreshFields(choice, armed));
+    details.filename = choice.typed || chosen;
+    name = choice.filename || name;
+    Object.assign(details, whereTo(choice), refreshFields(choice, armed));
     let r = await send(details);
     // A redirect's target can be bound to the request that produced it; the original address
     // is worth one more try before giving up — after a no, not after silence, which may still
@@ -673,9 +696,9 @@ async function takeOver(item, suggest) {
       await cancelAndErase(item.id);
       release();
       await pendingDelete(item.id);
-      recordCapture({ url, filename: listedName(r, details.filename), outcome: r.outcome, id: r.id });
+      recordCapture({ url, filename: listedName(r, name), outcome: r.outcome, id: r.id });
       flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
-      announce(r, details.filename || nameFromUrl(url));
+      announce(r, name);
       return;
     }
     await leave(r.error || 'reIDM refused it', { choice });
@@ -778,7 +801,8 @@ function toast(title, message, id) {
  *  what reIDM takes, so this is how they know it started. */
 function announce(r, name) {
   if (!r || !r.ok) return;
-  const what = name || 'the download';
+  // As reIDM lists it, which is the server's name where nobody chose another.
+  const what = r.name || name || 'the download';
   const offer = r.offered;
   const target = (offer && offer.name) || 'The download waiting for a new address';
   if (r.outcome === 'already_complete') toast('Already downloaded', `${what} is already in reIDM, finished.`, `reidm-${r.id}`);
@@ -791,6 +815,16 @@ function announce(r, name) {
   } else toast('Downloading in reIDM', what, `reidm-${r.id}`);
 }
 
+/** Tell the user what came of something they asked for by hand. */
+function tellResult(r, name) {
+  if (!r || r.cancelled) return r;
+  if (r.ok) {
+    flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
+    announce(r, name);
+  } else notify('reIDM could not take it', r.error || 'unknown error');
+  return r;
+}
+
 /** Note on a hand-off's result what the user was asked about an armed refresh, for `announce`
  *  and *Just now*. */
 function noteOffer(r, armed, choice) {
@@ -799,7 +833,7 @@ function noteOffer(r, armed, choice) {
 }
 
 /** The name a hand-off is listed under in *Just now*: the waiting download's, if it took the link. */
-const listedName = (r, filename) => (r && r.outcome === 'refreshed' && r.offered && r.offered.name) || filename;
+const listedName = (r, filename) => (r && r.outcome === 'refreshed' && r.offered && r.offered.name) || (r && r.name) || filename;
 
 // ── the toolbar badge ───────────────────────────────────────────────────
 //
@@ -855,6 +889,17 @@ function folderFor(name) {
   }
   return status.dir || null;
 }
+
+/** The folders the dialog offers besides that one: each category's, then those used lately. They go to
+ *  reIDM by name or number, never as a path; one before 0.31 knows neither, and offers none. */
+function folderChoices() {
+  if (!Array.isArray(status.recent)) return [];
+  const dirs = Object.entries((status.folders && status.folders.dirs) || {});
+  return [...dirs.map(([name, dir]) => ({ id: name, name, dir })), ...status.recent.map((r) => ({ id: r.id, name: null, dir: r.dir }))];
+}
+
+/** Where and when a download goes, as the dialog was answered: for `/ext/add`. */
+const whereTo = (choice) => ({ later: choice.action === 'later' || undefined, queue: choice.queue, folder: choice.folder });
 
 /** `filename*=UTF-8''a%20b.zip` or `filename="a b.zip"` from a Content-Disposition header. */
 function dispositionName(cd) {
@@ -929,7 +974,10 @@ function advance() {
     filename: r.filename,
     size: r.size,
     sizeNote: r.sizeNote,
-    dir: folderFor(r.filename),
+    dir: folderFor(r.filename || r.like),
+    named: r.named || null,
+    folders: r.torrent ? [] : folderChoices(),
+    queues: status.queues || [],
     waiting: dialog.queue.length,
     fallback: FALLBACK_TEXT[r.fallback] || FALLBACK_TEXT.none,
     program: !!r.program,
@@ -974,6 +1022,9 @@ function openDialog() {
     if (id != null && !(await chrome.windows.get(id).catch(() => null)) && dialog.windowId === id) dialogGone();
   })();
 }
+
+/** The name in an answer from the dialog, if the user gave it. */
+const typedName = (m) => (m.edited && m.filename) || undefined;
 
 /** The window closed, or its page went away. */
 function dialogGone() {
@@ -1034,6 +1085,9 @@ function onDialogConnect(port) {
         action,
         refresh,
         filename: m.filename || cur.req.filename,
+        typed: typedName(m),
+        queue: m.queue,
+        folder: m.folder,
         report: (r) => {
           if (dialog.current !== cur) return;
           if (r && r.ok) advance();
@@ -1045,7 +1099,7 @@ function onDialogConnect(port) {
       });
     } else if (m.type === 'answer-all' && cur && !cur.answered) {
       // "Start all": every waiting download with the name it came with.
-      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, report: () => {} });
+      for (const q of [cur, ...dialog.queue.splice(0)]) settle(q, { action: 'start', filename: q === cur ? m.filename || q.req.filename : q.req.filename, typed: q === cur ? typedName(m) : undefined, folder: q === cur ? m.folder : undefined, report: () => {} });
       advance();
     } else if (m.type === 'ack' && cur && cur.answered) {
       advance();
@@ -1080,7 +1134,8 @@ function armDialogTimer(q) {
   }, DIALOG_TIMEOUT_MS);
 }
 
-/** Queue a request in the dialog. Resolves to `{action, filename, reason?, report(result)}`. */
+/** Queue a request in the dialog. Resolves to `{action, filename, typed?, reason?, report(result)}`:
+ *  `filename` as the dialog had it at the end, `typed` only if the user changed it. */
 function askUser(req) {
   return new Promise((resolve) => {
     const q = { id: ++dialog.seq, req, resolve, answered: false, timer: null };
@@ -1096,8 +1151,10 @@ function askUser(req) {
  * while reIDM waits for a new address (`refresh`): the user armed that a moment ago in reIDM,
  * and whether this link is the one they meant is theirs to say, not a guess.
  * `req`: { url, filename, from?, size?, sizeNote?, probe?: false, incognito?, store?, nameFromServer?,
- *          fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
- * Resolves to `{action, filename, refresh?: 'yes' | 'no', reason?, report(result)}`.
+ *          named?, like?, torrent?, fallback: 'browser' | 'none', program?, refresh?: {id, name} }.
+ * Without a `filename`, `named` says where its name will come from, and `like` is a name of its type,
+ * for the folder.
+ * Resolves to `{action, filename, typed?, queue?, folder?, refresh?: 'yes' | 'no', reason?, report(result)}`.
  */
 async function maybeAsk(req) {
   await settingsReady;
@@ -1136,6 +1193,11 @@ async function captureLink(msg, sender) {
   if ([url, ...pages].some(sitePaused)) return { ok: false, error: 'paused on this site' };
   const incognito = !!(sender.tab && sender.tab.incognito);
   if (incognito && !settings.captureIncognito) return { ok: false, error: 'incognito' };
+  // Asked for by hand, so a video's page is the video; from a plain click it is the browser's to open.
+  if (msg.wanted && (reidmVideoPage(url) || isStream(url))) {
+    return tellResult(await downloadVideoPage(url, null, null, { ...(await tabContext(sender.tab)), url: sender.url }));
+  }
+  if (msg.wanted) wantedUntil = Date.now() + WANTED_MS;
   let filename = msg.filename || nameFromUrl(url) || undefined;
   // The frame the click came from, not the top-level page: a Referer-checking host wants
   // the page hosting the link, and in an iframe that is `sender.url`.
@@ -1153,13 +1215,15 @@ async function captureLink(msg, sender) {
   filename = choice.filename || filename;
   const r = await deliver(choice, async () => send({
     url,
-    filename,
+    // The page's own name for it (its `download` attribute). One guessed from the address isn't sent:
+    // it would keep reIDM from using the server's.
+    filename: choice.typed || msg.filename || undefined,
     referer: msg.noreferrer ? undefined : refererFor(from, url),
-    cookie: await cookieHeader(url, store, from),
+    cookie: await cookieHeader(url, store, from, sender.tab && sender.tab.url),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   if (r.ok) {
@@ -1189,14 +1253,14 @@ async function captureMagnet(msg, sender) {
     /* no name, then */
   }
   const name = dn || 'torrent';
-  const choice = await maybeAsk({ url: msg.url, filename: name, sizeNote: 'known once peers describe the torrent', probe: false, fallback: 'browser' });
+  const choice = await maybeAsk({ url: msg.url, filename: name, sizeNote: 'known once peers describe the torrent', probe: false, torrent: true, fallback: 'browser' });
   if (choice.action === 'cancel') {
     recordCapture({ url: msg.url, filename: name, outcome: 'cancelled' });
     return { ok: true, cancelled: true };
   }
   if (choice.action === 'release') return { ok: false, error: choice.reason };
   // The name is the torrent's own; an edited one is not sent, as reIDM names it from the torrent.
-  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), later: choice.action === 'later' }));
+  const r = await deliver(choice, () => send({ url: msg.url, referer: refererFor(page, page), ...whereTo(choice) }));
   if (r.ok) {
     recordCapture({ url: msg.url, filename: name, outcome: r.outcome, id: r.id });
     flashBadge('✓', '#2ea053', 2500);
@@ -1212,6 +1276,8 @@ async function captureMagnet(msg, sender) {
 async function addLink(url, ctx, { from, filename } = {}) {
   await settingsReady;
   if (!isHttp(url)) return { ok: false, error: 'that is not an http or https link' };
+  // Asked for as it is, a video's page would be saved as a web page, and a stream as its playlist.
+  if (reidmVideoPage(url) || isStream(url)) return downloadVideoPage(url, null, null, { ...ctx, url: from });
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = filename || nameFromUrl(url) || undefined;
   const armed = await refreshArmed(url);
@@ -1225,10 +1291,10 @@ async function addLink(url, ctx, { from, filename } = {}) {
   const r = await deliver(choice, async () => send({
     url,
     referer: refererFor(from, url),
-    filename: name,
-    cookie: await cookieHeader(url, ctx.storeId, from),
+    filename: choice.typed || filename, // see `captureLink`
+    cookie: await cookieHeader(url, ctx.storeId, from, from && ctx.url),
     user_agent: navigator.userAgent,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
@@ -1299,6 +1365,7 @@ function cleanFormat(f) {
     drc: !!f.drc,
     kind: short(f.kind, 40),
     url: okUrl(f.url) ? f.url : null,
+    manifest: okUrl(f.manifest) ? f.manifest : null,
   };
 }
 const cleanFormats = (list) => (Array.isArray(list) ? list.slice(0, MAX_FORMATS).map(cleanFormat).filter(Boolean) : undefined);
@@ -1379,7 +1446,11 @@ function codecNames(codecs) {
 }
 
 // Both read a page's own text, so both go through it once, forwards, whatever is in it: while the
-// worker is busy no held download is answered, in any tab.
+// worker is busy no held download is answered, in any tab. inject.js has the same two, for what only
+// the page can read.
+//
+// Every quality keeps its manifest's address, and is fetched by it: a quality's own playlist often has
+// the picture alone, its sound being in another, and most of DASH's have no address of their own.
 
 function parseHLS(body, baseUrl) {
   const out = [];
@@ -1388,19 +1459,23 @@ function parseHLS(body, baseUrl) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-STREAM-INF')) {
       const res = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
-      const bw = /BANDWIDTH=(\d+)/i.exec(line);
+      // The average first, as yt-dlp does, which is asked for a quality by it.
+      const bw = /AVERAGE-BANDWIDTH=(\d+)/i.exec(line) || /BANDWIDTH=(\d+)/i.exec(line);
       const codecs = /CODECS="([^"]+)"/i.exec(line);
       const name = /NAME="([^"]+)"/i.exec(line);
       const n = codecNames(codecs && codecs[1]);
+      const audioOnly = !res && !n.video && !!n.audio;
       variant = {
-        quality: name ? name[1] : res ? `${res[2]}p` : null,
+        quality: name ? name[1] : res ? `${res[2]}p` : audioOnly && bw ? `${Math.round(bw[1] / 1000)}k` : null,
         width: res ? Number(res[1]) : null,
         height: res ? Number(res[2]) : null,
         bitrate: bw ? Number(bw[1]) : null,
         videoCodec: n.video,
         audioCodec: n.audio,
         codecs: codecs ? codecs[1] : null,
+        audioOnly,
         kind: 'hls-variant',
+        manifest: baseUrl,
       };
     } else if (variant && line && !line.startsWith('#')) {
       out.push({ ...variant, url: new URL(line, baseUrl).href });
@@ -1412,39 +1487,33 @@ function parseHLS(body, baseUrl) {
 }
 
 function parseDASH(body, baseUrl) {
-  const OPEN = '<Representation';
-  const CLOSE = '</Representation>';
   const out = [];
-  for (let at = body.indexOf(OPEN); at >= 0 && out.length < MAX_FORMATS; at = body.indexOf(OPEN, at)) {
-    const end = body.indexOf('>', at);
-    if (end < 0) break;
-    const tag = body.slice(at + OPEN.length, end);
-    at = end + 1;
-    if (!/^\s/.test(tag)) continue; // another element, such as <RepresentationIndex>
-    let inside = '';
-    if (!tag.endsWith('/')) {
-      const close = body.indexOf(CLOSE, at);
-      if (close < 0) break;
-      inside = body.slice(at, close);
-      at = close + CLOSE.length;
+  let set = ''; // the set a quality is in: what stands there counts for each of its qualities
+  const tags = /<(AdaptationSet|Representation)\b([^<>]*)>/g;
+  for (let m; out.length < MAX_FORMATS && (m = tags.exec(body));) {
+    if (m[1] === 'AdaptationSet') {
+      set = m[2];
+      continue;
     }
-    const attr = (n) => {
-      const r = new RegExp(`\\b${n}="([^"]*)"`, 'i').exec(tag);
-      return r ? r[1] : null;
-    };
-    const base = /<BaseURL>([^<]+)<\/BaseURL>/i.exec(inside);
+    const attr = (n) => (new RegExp(`\\b${n}="([^"]*)"`).exec(m[2]) || new RegExp(`\\b${n}="([^"]*)"`).exec(set) || [])[1] || null;
+    const mime = attr('mimeType') || attr('contentType');
+    if (mime && !/^(video|audio)/.test(mime)) continue; // subtitles, pictures for the seek bar
+    const audioOnly = /^audio/.test(mime || '');
+    const height = attr('height');
+    const bitrate = Number(attr('bandwidth')) || null;
     const n = codecNames(attr('codecs'));
     out.push({
-      quality: attr('height') ? `${attr('height')}p` : attr('id'),
+      quality: height ? `${height}p` : bitrate ? `${Math.round(bitrate / 1000)}k` : attr('id'),
       width: attr('width') ? Number(attr('width')) : null,
-      height: attr('height') ? Number(attr('height')) : null,
-      bitrate: attr('bandwidth') ? Number(attr('bandwidth')) : null,
-      mime: attr('mimeType'),
+      height: height ? Number(height) : null,
+      bitrate,
+      mime,
       codecs: attr('codecs'),
       videoCodec: n.video,
       audioCodec: n.audio,
-      url: base ? new URL(base[1], baseUrl).href : baseUrl.split('#')[0],
+      audioOnly,
       kind: 'dash-representation',
+      manifest: baseUrl,
     });
   }
   return out;
@@ -1716,11 +1785,9 @@ function formatFilename(title, format, url) {
  * AAC first, which plays anywhere. A format without sound gets the best audio in its own
  * container joined to it (WebM with Opus, MP4 with AAC), so the file stays the type the dialog
  * named rather than becoming an MKV. "Stable volume" audio is yt-dlp's `<itag>-drc`, else the
- * plain one. With nothing picked (`null` from the popup's "best quality" row too), the best
- * there is. reIDM names the file after yt-dlp's result, whatever the extension sent.
+ * plain one. reIDM names the file after yt-dlp's result, whatever the extension sent.
  */
 function ytdlpFormat(f) {
-  f = f || {};
   const id = Number.isInteger(f.itag) ? String(f.itag) : null;
   if (f.audioOnly) return [id && f.drc ? `${id}-drc` : null, id, 'bestaudio[ext=m4a]', 'bestaudio'].filter(Boolean).join('/');
   const h = Number(f.height) || parseInt(f.quality, 10) || 0;
@@ -1742,55 +1809,76 @@ async function reidmResolves() {
   return { ok: true };
 }
 
-/** A video that only yt-dlp can resolve — a YouTube page, or an HLS stream elsewhere: hand
- *  reIDM the address and a format, and yt-dlp fetches and joins the pieces. */
+/** A video that only yt-dlp can resolve — a page on YouTube, a stream elsewhere: hand reIDM the
+ *  address and a format, and yt-dlp fetches and joins the pieces. Without a format (`f`) it comes as set in
+ *  reIDM's Options; without a `title` it is named after its own, which yt-dlp finds out. */
 async function downloadVideoPage(page, title, f, ctx) {
   await settingsReady;
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const can = await reidmResolves();
   if (!can.ok) return can;
-  const proposed = f && (f.itag != null || f.quality) ? formatFilename(title, f, page) : `${String(title || 'video').replace(/[/\\?%*:|"<>]/g, '_').slice(0, 120)}.mp4`;
+  const quality = !!f && (f.itag != null || !!f.quality);
+  const proposed = title ? (quality ? formatFilename(title, f, page) : `${title.replace(/[/\\?%*:|"<>]/g, '_').slice(0, 120)}.mp4`) : undefined;
   const choice = await maybeAsk({
     url: page,
     from: ctx.url,
     filename: proposed,
+    named: 'the video’s title',
+    like: f && f.audio ? 'sound.mp3' : 'video.mp4',
     size: f && f.size > 0 ? f.size : null,
     sizeNote: 'known once the download starts',
     probe: false,
     fallback: 'none',
   });
+  const name = choice.filename || proposed;
+  const label = name || `the video from ${hostOf(page)}`;
   if (choice.action === 'cancel' || choice.action === 'release') {
     const r = { ok: true, cancelled: true };
-    recordResult(page, proposed, r);
+    recordResult(page, label, r);
     return r;
   }
-  const name = choice.filename || proposed;
   const r = await deliver(choice, async () => send({
     url: page,
     filename: name,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
-    cookie: await cookieHeader(page, ctx.storeId, ctx.url),
+    cookie: await cookieHeader(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url),
     user_agent: navigator.userAgent,
-    media: { format: f && f.ytdlp ? f.ytdlp : ytdlpFormat(f) },
+    // Nothing chosen: the quality set in reIDM's Options, which one before 0.31 doesn't have.
+    media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined } : status.mediaDefault ? true : { format: BEST },
   }));
-  recordResult(page, name, r);
-  if (r.ok) {
-    flashBadge('✓', '#2ea053', 2500);
-    announce(r, name);
-  } else notify('reIDM could not take the video', r.error || 'unknown error');
-  return r;
+  recordResult(page, label, r);
+  return { ...r, name: label };
+}
+
+/** The best picture and sound there is, joined: for a stream nothing more is known of. */
+const BEST = 'bestvideo*+bestaudio/best';
+
+/**
+ * The yt-dlp selector for one quality of a manifest: what the row said, by its height, codec and
+ * bitrate, with the best sound where it has none of its own. Then anything at that height, then the
+ * best there is, should yt-dlp know the stream by other numbers.
+ */
+function manifestFormat(f) {
+  const upTo = (what, n) => (n > 0 ? `[${what}<=${Math.ceil(n)}]` : '');
+  const rate = upTo('tbr', f.bitrate / 1000);
+  if (f.audioOnly) return [...new Set([`ba${rate}`, 'ba', 'b'])].join('/');
+  const height = upTo('height', f.height);
+  const codec = /\b(avc1|avc3|hvc1|hev1|vp09|vp9|av01)\b/.exec(f.codecs || '');
+  const caps = new Set([`${height}${codec ? `[vcodec^=${codec[1]}]` : ''}${rate}`, height, '']);
+  return [...caps].map((c) => `bv*${c}+ba/b${c}`).join('/');
 }
 
 const isYouTube = (u) => /^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(u || '');
-const isHlsFormat = (f, url) => f.kind === 'hls-variant' || /mpegurl/i.test(f.mime || '') || /\.m3u8(\?|#|$)/i.test(url || '');
+/** A manifest, by its address or by what the page or its server calls it (a MIME type, a kind): on its
+ *  own a list of pieces, not a video. */
+const isStream = (url, ...said) => said.includes('stream') || said.some((t) => MANIFEST_MIME.test(t || '')) || MANIFEST_EXT.test(manifestKey(url));
 
 /**
- * The user picked a format in the picker. On YouTube it goes through reIDM's yt-dlp; an HLS
- * variant elsewhere too (on its own it is a playlist file, not a video); anything else with an
- * address is just a download. What the page told the picker is checked here: a script on the
- * page could have posted a "format" pointing at another site.
+ * The user picked a format in the picker. On YouTube it goes through reIDM's yt-dlp; a quality of a
+ * stream elsewhere too; anything else with an address is just a download. What the page told the
+ * picker is checked here: a script on the page could have posted a "format" pointing at another site.
  */
 async function downloadFormat(msg, sender) {
   const f = cleanFormat(msg.format) || {};
@@ -1800,13 +1888,23 @@ async function downloadFormat(msg, sender) {
   if (msg.source === 'youtube') {
     // Only a YouTube frame may ask for a YouTube download, and only of a YouTube page.
     if (!isYouTube(frameUrl) || !isYouTube(msg.page)) return { ok: false, error: 'that page is not a YouTube video' };
-    return downloadVideoPage(msg.page, title, f, ctx);
+    const best = f.itag == null && !f.quality && !f.audioOnly;
+    return downloadVideoPage(msg.page, title, best ? { ytdlp: BEST } : f, ctx);
+  }
+  if (msg.source === 'page') {
+    // The page the button is on. Another address counts only as that of one of its videos: in a feed,
+    // the post's own. Named after the video, since the page is often called after its site.
+    const here = sender.frameId ? frameUrl : (sender.tab && sender.tab.url) || frameUrl;
+    const page = okUrl(msg.page) && reidmVideoPage(msg.page) && sameSite(msg.page, here) ? msg.page : here;
+    if (!okUrl(page)) return { ok: false, error: 'there is no address to look for a video at' };
+    return downloadVideoPage(page, null, f.audioOnly ? { audioOnly: true, ytdlp: 'bestaudio/best', audio: 'mp3' } : { ytdlp: BEST }, ctx);
   }
   const url = okUrl(msg.url) ? msg.url : null;
+  // The frame that plays it is what its site expects to be asked from, not the page around it.
+  const frame = { ...ctx, url: frameUrl };
+  if (f.manifest) return downloadVideoPage(f.manifest, title, { ...f, ytdlp: manifestFormat(f) }, frame);
   if (!url) return { ok: false, error: 'this format has no address to download from' };
-  if (isHlsFormat(f, url)) {
-    return downloadVideoPage(url, title, { ...f, ytdlp: 'best' }, ctx);
-  }
+  if (isStream(url, f.mime, f.kind)) return downloadVideoPage(url, title, { ...f, ytdlp: BEST }, frame);
   await settingsReady;
   if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
   const proposed = formatFilename(title, f, url);
@@ -1822,17 +1920,13 @@ async function downloadFormat(msg, sender) {
     url,
     filename: name,
     referer: refererFor(frameUrl, url),
-    cookie: await cookieHeader(url, ctx.storeId, frameUrl),
+    cookie: await cookieHeader(url, ctx.storeId, frameUrl, ctx.url),
     user_agent: navigator.userAgent,
-    later: choice.action === 'later',
+    ...whereTo(choice),
     ...refreshFields(choice, armed),
   }).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
-  if (r.ok) {
-    flashBadge('✓', '#2ea053', 2500);
-    announce(r, name);
-  } else notify('reIDM could not take the video', r.error || 'unknown error');
-  return r;
+  return { ...r, name };
 }
 
 /** The popup's "Download selected": handled here rather than in the popup, because the popup
@@ -1841,15 +1935,20 @@ async function downloadFormat(msg, sender) {
 async function queueMedia(items, tabId, incognito = false) {
   const ctx = await tabContext(tabId, incognito);
   const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS_PER_MESSAGE).filter((it) => it && okUrl(it.url));
-  const results = await Promise.all(list.map((it) => (it.video
-    ? downloadVideoPage(it.url, short(it.title), null, ctx)
+  await mediaReady;
+  const seen = mediaByTab.get(tabId) || new Map();
+  const results = await Promise.all(list.map((it) => {
+    if (it.video) return downloadVideoPage(it.url, short(it.title), null, ctx);
+    const { kind, mime } = seen.get(it.url) || {};
+    if (!it.typed && isStream(it.url, kind, mime)) return downloadVideoPage(it.url, short(ctx.tab && ctx.tab.title), null, ctx);
     // An address typed into the popup has nothing to do with the page behind it.
-    : addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined }))));
+    return addLink(it.url, ctx, { from: it.typed ? undefined : ctx.url, filename: short(it.filename) || undefined });
+  }));
   const done = results.filter((r) => r.ok && !r.cancelled).length;
   const failed = results.filter((r) => !r.ok && !r.cancelled);
   if (done) flashBadge('✓', '#2ea053', 2500);
   if (done && results.length > 1) toast('Downloading in reIDM', `${done} download${done === 1 ? '' : 's'} added`);
-  else if (done === 1) announce(results.find((r) => r.ok && !r.cancelled), list.length === 1 ? nameFromUrl(list[0].url) : null);
+  else if (done === 1) tellResult(results.find((r) => r.ok && !r.cancelled), list.length === 1 ? nameFromUrl(list[0].url) : null);
   if (failed.length) notify('reIDM could not take it', failed[0].error || 'unknown error');
   return { ok: !failed.length, done, cancelled: results.filter((r) => r.cancelled).length, errors: failed.map((r) => r.error || 'failed'), results };
 }
@@ -1858,7 +1957,7 @@ async function queueMedia(items, tabId, incognito = false) {
 
 /** What a content script — and so, in the worst case, a compromised page — may ask for.
  *  Everything else is for the extension's own pages: the popup, the grabber, the options. */
-const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated']);
+const FROM_PAGES = new Set(['media', 'formats-for-tab', 'capture-link', 'bypass', 'open-tab', 'download-format', 'page-navigated', 'hide-button', 'wanted']);
 
 /** Answer with the handler's result, or with its error: the sender always hears back. */
 const answer = (reply, p) => {
@@ -1884,6 +1983,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'media': {
       if (sender.tab && sender.tab.incognito) incognitoTabs.add(sender.tab.id);
       for (const m of (Array.isArray(msg.items) ? msg.items : []).slice(0, MAX_ITEMS_PER_MESSAGE)) {
+        // A framed player on a site reIDM knows, by the address the browser has for it.
+        if (m && m.kind === 'page' && sender.frameId && reidmVideoPage(sender.url)) record(tabId, sender.url, 'video', { title: short(m.title), ytdlp: true });
         if (!m || !REPORTED_KINDS.has(m.kind)) continue;
         record(tabId, m.url, m.kind, { formats: cleanFormats(m.formats) });
       }
@@ -1911,6 +2012,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       reply({ ok: true });
       return false;
+    case 'wanted':
+      wantedUntil = Date.now() + WANTED_MS;
+      reply({ ok: true });
+      return false;
+    case 'hide-button': {
+      // *Not on this site*: the site of the page, though the button may be in a frame of another.
+      const host = sender.tab && hostOf(sender.tab.url);
+      if (!host) return false;
+      return answer(reply, settingsReady.then(async () => {
+        await chrome.storage.sync.set({ buttonHideHosts: [...new Set([...(settings.buttonHideHosts || []), host])] });
+        return { ok: true };
+      }));
+    }
     case 'capture-link':
       return answer(reply, captureLink(msg, sender));
     case 'bypass':
@@ -1941,16 +2055,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const ctx = await tabContext(tabId, msg.incognito === true);
         if (ctx.incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
         const items = (Array.isArray(msg.items) ? msg.items : []).filter((it) => it && okUrl(it.url)).map((it) => ({ url: it.url, filename: short(it.filename) || undefined }));
-        const r = await sendBatch(items, ctx.url || msg.referer, msg.later, ctx.storeId);
+        const r = await sendBatch(items, ctx.url || msg.referer, msg.later, ctx.storeId, Number.isInteger(msg.queue) ? msg.queue : undefined);
         const n = ((r && r.results) || []).filter((x) => x.outcome === 'new').length;
         if (r && r.ok && n) toast(msg.later ? 'Added to reIDM for later' : 'Downloading in reIDM', `${n} download${n === 1 ? '' : 's'} added`);
         return r;
       })());
     case 'download-format':
-      return answer(reply, downloadFormat(msg, sender));
+      return answer(reply, downloadFormat(msg, sender).then((r) => tellResult(r)));
     case 'download-video':
       // The video on a YouTube page, in the best quality.
-      return answer(reply, tabContext(tabId).then((ctx) => downloadVideoPage(msg.page, short(msg.title), null, ctx)));
+      return answer(reply, tabContext(tabId).then((ctx) => downloadVideoPage(msg.page, short(msg.title), null, ctx)).then((r) => tellResult(r)));
     case 'ping':
       return answer(reply, ping(msg.port).then((info) => ({ ok: !!info, info })));
     case 'launch':
@@ -1973,6 +2087,7 @@ const MENU = {
   link: 'reidm-link',
   page: 'reidm-page',
   media: 'reidm-media',
+  video: 'reidm-video',
   selection: 'reidm-selection',
   grab: 'reidm-grab',
 };
@@ -1981,16 +2096,42 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU.link, title: 'Download with reIDM', contexts: ['link'] });
     chrome.contextMenus.create({ id: MENU.media, title: 'Download this media with reIDM', contexts: ['video', 'audio', 'image'] });
+    chrome.contextMenus.create({ id: MENU.video, title: "Download this page's video with reIDM", contexts: ['page', 'frame', 'video'] });
     chrome.contextMenus.create({ id: MENU.page, title: 'Download all links on this page with reIDM…', contexts: ['page'] });
     chrome.contextMenus.create({ id: MENU.grab, title: 'Grab resources from this page with reIDM…', contexts: ['page', 'frame'] });
-    chrome.contextMenus.create({ id: MENU.selection, title: 'Download the selected link with reIDM', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU.selection, title: 'Download the selected links with reIDM', contexts: ['selection'] });
   });
   ping();
 });
 
+/** Runs in the frame the selection is in: its links, and the addresses written out in its text. Keep it
+ *  self-contained. */
+function linksInSelection(max) {
+  const found = new Map();
+  const add = (link, text, download) => {
+    if (/^https?:/i.test(link) && !found.has(link) && found.size < max) found.set(link, { url: link, text, download });
+  };
+  const sel = getSelection();
+  for (let i = 0; sel && i < sel.rangeCount; i++) {
+    const range = sel.getRangeAt(i);
+    const at = range.commonAncestorContainer;
+    const el = at.nodeType === 1 ? at : at.parentElement;
+    if (!el) continue;
+    // Part of one link's words is a selection inside that link.
+    for (const a of [el.closest('a[href]'), ...el.querySelectorAll('a[href]')]) {
+      if (a && range.intersectsNode(a)) add(a.href, a.textContent.trim().slice(0, 200), a.getAttribute('download') || null);
+    }
+  }
+  for (const [m] of String(sel).matchAll(/https?:\/\/[^\s<>"'“”«»]+/gi)) add(m.replace(/[).,;:!?\]]+$/, ''), null, null);
+  return [...found.values()];
+}
+/** The most links taken from one selection. */
+const MAX_PICKED = 1000;
+
 /** The grabber, for a tab. `select: 'files'` ticks the links to files, so "all links" is one
- *  look and one press rather than hundreds of pages queued blind. */
-async function openGrabber(tabId, select, incognito = false) {
+ *  look and one press rather than hundreds of pages queued blind. `picked` are links to show instead
+ *  of the page's, all of them ticked. */
+async function openGrabber(tabId, select, incognito = false, picked = null) {
   if (!Number.isInteger(tabId)) return { ok: false, error: 'there is no page to look at' };
   await settingsReady;
   if (incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
@@ -1999,21 +2140,41 @@ async function openGrabber(tabId, select, incognito = false) {
   // The source tab may be closed before the grabber hands anything over; carry its window's
   // incognito state along so the cookies still come from the right store.
   if (incognito) q.set('inc', '1');
+  if (picked) {
+    const key = `picked:${crypto.randomUUID()}`;
+    await chrome.storage.session.set({ [key]: picked });
+    q.set('picked', key);
+  }
   await chrome.tabs.create({ url: chrome.runtime.getURL(`grabber.html?${q}`) });
   return { ok: true };
 }
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+async function onMenu(info, tab) {
   const ctx = await tabContext(tab);
+  // A player that is fed by a script has no address of its own (`blob:`), but its page has.
+  if (info.menuItemId === MENU.video || (info.menuItemId === MENU.media && /^blob:/i.test(info.srcUrl || ''))) {
+    const page = reidmVideoPage(info.linkUrl) ? info.linkUrl : info.frameUrl || ctx.url;
+    tellResult(okUrl(page) ? await downloadVideoPage(page, null, null, ctx) : { ok: false, error: 'there is no video on this page to look for' });
+    return;
+  }
+  if (info.menuItemId === MENU.selection && !isHttp((info.selectionText || '').trim())) {
+    const at = { tabId: tab.id, frameIds: [info.frameId || 0] };
+    const [seen] = await chrome.scripting.executeScript({ target: at, func: linksInSelection, args: [MAX_PICKED] }).catch((e) => (console.warn('reIDM: could not read the selection', e), []));
+    const links = (seen && seen.result) || [];
+    if (!links.length) return notify('no link in the selection', 'Select a part of the page that has links in it.');
+    if (links.length === 1) {
+      const [{ url, download }] = links;
+      tellResult(await addLink(url, ctx, { from: info.frameUrl || ctx.url, filename: download || undefined }), nameFromUrl(url));
+      return;
+    }
+    const r = await openGrabber(tab.id, undefined, ctx.incognito, links);
+    if (!r.ok) notify('the grabber did not open', r.error);
+    return;
+  }
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
-    const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
+    const url = info.menuItemId === MENU.selection ? info.selectionText.trim() : info.linkUrl || info.srcUrl;
     if (!url) return;
-    const r = await addLink(url, ctx, { from: ctx.url });
-    if (r.cancelled) return;
-    if (r.ok) {
-      flashBadge(r.outcome === 'already_complete' ? '=' : '✓', '#2ea053', 2500);
-      announce(r, nameFromUrl(url));
-    } else notify('reIDM could not take it', r.error || 'unknown error');
+    tellResult(await addLink(url, ctx, { from: ctx.url }), nameFromUrl(url));
     return;
   }
 
@@ -2022,7 +2183,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const r = await openGrabber(tab.id, info.menuItemId === MENU.page ? 'files' : undefined, ctx.incognito);
     if (!r.ok) notify('the grabber did not open', r.error);
   }
-});
+}
+chrome.contextMenus.onClicked.addListener(onMenu);
 
 // ── keeping in touch ────────────────────────────────────────────────────
 
@@ -2046,4 +2208,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };

@@ -73,8 +73,8 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            if ui.button("Reset").on_hover_text("Every column, in the usual order").clicked() {
-                cols = Col::ALL.to_vec();
+            if ui.button("Reset").on_hover_text("The usual columns, in their order").clicked() {
+                cols = Col::USUAL.to_vec();
                 changed = true;
             }
         });
@@ -192,7 +192,7 @@ impl App {
                             ui.label(RichText::new(format!("up {}", rate_human(up))).size(13.0).color(p.text_dim));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Open").on_hover_text("Show reIDM's window").clicked() {
+                            if ui.small_button(tr("Open")).on_hover_text("Show reIDM's window").clicked() {
                                 show_main = true;
                             }
                         });

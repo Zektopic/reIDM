@@ -106,22 +106,23 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ### `add`
 
 ```text
-reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE] [--video [FORMAT]]
-                 [--checksum ALGO:HEX]
+reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
+                 [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them, and `--queue NAME` puts them in one of [your queues](#queue) (a `.torrent` file always goes to
-*Download Later*; `reidm queue move` moves it on).
+them, and `--queue NAME` puts them in one of [your queues](#queue).
 
-`--video` says the addresses are pages with a video — YouTube, and the
+The page of a video on YouTube, Vimeo, TikTok, Instagram, Facebook, X and a few more, and a stream
+(`.m3u8`, `.mpd`), are downloaded as the video; `--no-video` saves what the address itself answers
+with. For any other site, `--video` says the addresses are pages with a video — the
 [many other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
 — and reIDM fetches each through yt-dlp (see
 [YouTube](BROWSER_INTEGRATION.md#youtube) for what it fetches the first time). `FORMAT` is a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection); without one, the
-best video with its sound. Without `--output`, the file is named after the video's title and
+video comes in the quality set in Options. Without `--output`, the file is named after the video's title and
 height:
 
 ```text
@@ -404,7 +405,8 @@ reidm feed check [FEED]                         # every feed when none is named
 reidm feed preview URL [--include WORDS] [--exclude WORDS]
 ```
 
-Watches RSS and Atom feeds and downloads each new entry whose title matches: every word of
+Watches RSS and Atom feeds, and YouTube channels and playlists by the address of their page, and
+downloads each new entry whose title matches: every word of
 `--include` (commas between words; `a|b` for either) and none of `--exclude`, any case. New
 entries go into *Download Later* by default, into another queue with `--queue NAME`, or start at
 once with `--queue now`. `FEED` is a feed's name or number. `add` names the feed after its own

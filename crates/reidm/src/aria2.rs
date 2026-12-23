@@ -295,7 +295,7 @@ impl Aria2 {
                 .collect::<Vec<_>>()
         });
         let later = opts["pause"].as_str() == Some("true");
-        let o = self.mgr.add_torrent_file(&bytes, files, Vec::new(), later).map_err(|e| err(format!("{e:#}")))?;
+        let o = self.mgr.add_torrent_file(&bytes, files, Vec::new(), None, AddOptions { later, ..Default::default() }).map_err(|e| err(format!("{e:#}")))?;
         Ok(json!(gid(o.id)))
     }
 

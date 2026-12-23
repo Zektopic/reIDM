@@ -392,7 +392,7 @@ async fn one_torrent_is_one_download_whatever_form_its_link_takes() {
     let b32 = base32(&hex(&hash));
     let b = m.add_with(Request { url: format!("magnet:?xt=urn:btih:{b32}&dn=song.mp3"), ..Default::default() }, later()).unwrap();
     assert_eq!(b.id, a.id, "hex and base32 name the same torrent");
-    assert_eq!(m.add_torrent_file(&bytes, None, Vec::new(), true).unwrap().id, a.id);
+    assert_eq!(m.add_torrent_file(&bytes, None, Vec::new(), None, reidm_core::AddOptions { later: true, ..Default::default() }).unwrap().id, a.id);
 
     // Under an address the list can't tell is the same: refused when it starts, not run twice.
     m.resume(a.id).unwrap();

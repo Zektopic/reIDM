@@ -72,6 +72,9 @@ link says `rel="noreferrer"`.
 Only plain left clicks are taken. Ctrl/Shift/Cmd-clicks (new tab or window), clicks the page
 handles itself (single-page apps, script-built links), and **Alt+click** go to the browser.
 
+**The other way round:** with the extension's Options › *Which ones* › *Only what I Alt+click*, reIDM leaves
+the browser's downloads alone, and Alt+click gives it any link, whatever its type, or what a button starts.
+
 ### 2. Every other download is taken before the browser saves it
 
 Plenty of downloads can't be recognised from the link: `/download?id=123`, a button that runs a
@@ -81,8 +84,10 @@ them from there — before anything is saved:
 1. Chrome decides a download's file name before it shows the download, opens a *Save as* dialog,
    or writes the file. The extension holds that decision.
 2. It pauses the transfer and shows reIDM's **Download file info** dialog: the
-   address, the file name (which you can change), the folder it will be saved in and its size.
-   **Start download** carries on; **Download later** puts it in reIDM's scheduled queue;
+   address, the file name (yours if you change it, else the one the server gives the file), the folder
+   it will be saved in and its size. *Folder* offers the ones used lately and each type's, for this
+   download only. **Start download** carries on; **Download later** puts it in reIDM's scheduled queue,
+   or in one of [your own queues](USER_GUIDE.md#queues-of-your-own) if you have any;
    **Cancel** (or Escape, or closing the dialog) means nobody downloads it — neither reIDM nor
    the browser. Enter starts the download from the name field; on a focused button it does what
    that button says. (*Don't ask again*, or Options › *Ask before each download*, turns the
@@ -95,6 +100,8 @@ them from there — before anything is saved:
 3. It asks reIDM to take the download, sending the final address, the referring page, your
    cookies for that site, and the browser's user agent. When a page of another site led to the
    file, the cookies its site marked `SameSite=Strict` stay behind, as they do in the browser.
+   Cookies the browser keeps apart per site (Cloudflare's check, embedded players') go along for the
+   page you are on, from Chrome 119; never those the same host has under other sites.
 4. reIDM fetches the first byte to prove it can download it. A web page, when the browser was
    getting a file, is refused: a link that works only once, or a site that wants you to sign in,
    answers the second request with one.
@@ -161,7 +168,7 @@ hook needs Firefox 128 or later (older versions fall back to the manifests `webR
 | Files a page builds itself (`blob:`, `data:`) | they exist only inside the page |
 | Downloads started by other extensions | they asked for the browser's downloader specifically |
 | Downloads the browser flags as dangerous | the browser's own warning applies |
-| Alt+click | "let the browser have this one" |
+| Alt+click | "let the browser have this one" (with *Only what I Alt+click*: everything else) |
 | Sites on your never-capture list | your choice |
 | Sites paused from the popup, until the browser closes | your choice, for a while |
 | Incognito windows, unless enabled | reIDM keeps a history of what it downloaded |
@@ -178,9 +185,11 @@ Click the reIDM icon in the toolbar to see:
   the reason), or *not downloaded*;
 - **Media on this page** — video and audio the extension has seen, with type and size.
   **Download selected** hands over what you tick, each through the *Download file info* dialog;
-  it carries on after the popup closes;
+  it carries on after the popup closes. A stream arrives as a video, named after the page. *This page's video* is the page's address for yt-dlp to look at: ticked on the sites reIDM
+  knows, there to try on any other page with media. A player of such a site framed by another page,
+  such as an embedded YouTube video, has a row of its own;
 - **Grab resources…** — the resource grabber for the current page;
-- a box to paste any link.
+- a box to paste any link. A [video's page or a stream](USER_GUIDE.md#adding-downloads) gives the video.
 
 The badge counts the media found on the tab you are looking at — each tab its own. It briefly
 shows ✓ when a download was handed over, = when reIDM already had the file, and ! when the browser
@@ -190,9 +199,10 @@ kept one.
 
 | On | Entry |
 |---|---|
-| a link | **Download with reIDM** |
+| a link | **Download with reIDM** — a link to a video's page (YouTube, Vimeo, TikTok, X, …) gives the video |
 | an image, video or audio | **Download this media with reIDM** |
-| selected text that is a URL | **Download the selected link with reIDM** |
+| selected text | **Download the selected links with reIDM** — the links in it, and addresses written as text. One goes to reIDM at once; several open in the grabber, ticked, to look over first |
+| the page, a frame or a video | **Download this page's video with reIDM** — through yt-dlp, in the quality set in reIDM's Options |
 | the page | **Download all links on this page with reIDM…** — opens the grabber with the links to files (video, audio, documents, archives, programs) ticked; press *Download* to hand them over |
 | the page or a frame | **Grab resources from this page with reIDM…** |
 
@@ -209,6 +219,20 @@ player actually offers — resolution, codec, frame rate, bitrate and size, best
 tracks last. It understands YouTube's player data, HLS master playlists and DASH manifests. A
 player inside a web component is found too when its shadow root is open; a closed one is invisible
 to every extension.
+
+**The button in the way?** Its cross hides it on that video, and offers *Not on this site* for a moment
+after; the popup brings it back. It is only an icon on a small video, and never there in full screen. The
+extension's Options › *The button over a video* make it always an icon, or turn it off; the popup and the
+right-click menu still offer what was found.
+
+**Best** and **MP3** in that list are the video of the page itself, and its sound alone, whether or not
+the player gave anything away: reIDM hands the page's address to yt-dlp, which knows
+[many sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md). They come first on
+Vimeo, TikTok, Instagram, Facebook, X, Reddit, Twitch, SoundCloud and a few more, whose players often load
+picture and sound apart, and last anywhere else, where they are worth a try. In a feed the video is the
+one in the post, as long as the post links to its own page. If yt-dlp finds nothing, the download says so;
+pick one of the streams listed instead. Your cookies for the site go with it, so yt-dlp sees what you see
+when signed in, and the site may count it as you. Not every site is known: Threads, for one, isn't.
 
 ### YouTube
 
@@ -237,7 +261,9 @@ choice to [yt-dlp](https://github.com/yt-dlp/yt-dlp), which keeps up with YouTub
 - The list starts with **Best**: yt-dlp's own choice of the best picture and sound, which works
   even before the page has shown its list for that video. After moving to another video, the list
   is always that video's, never the previous one's.
-- The toolbar popup offers the video on a YouTube page as one row, in the best quality.
+- The toolbar popup offers the video on a YouTube page as one row, in the quality set in reIDM's Options ›
+  Downloads › *Videos*: the best there is, unless you changed it. Pasted links and the right-click menu
+  follow it too.
 
 **The first YouTube download takes a minute longer:** reIDM fetches what it needs, once, into
 the `tools` folder of its data folder, from each project's GitHub releases, and checks each file
@@ -263,9 +289,8 @@ taken like any download, and reIDM adds the torrent in it rather than saving the
 
 ### Limits
 
-- On sites other than YouTube, a quality of an HLS stream goes to reIDM's yt-dlp, which fetches the
-  pieces and joins them into one video. A DASH quality is downloaded as the file it is: often picture
-  without sound.
+- A quality of an HLS or DASH stream is downloaded through reIDM's yt-dlp, which fetches the pieces and
+  joins picture and sound into one video. On macOS and Linux that needs ffmpeg installed.
 - DRM-protected streams (Widevine, PlayReady, FairPlay) can't be captured by any tool.
 
 ## The resource grabber
@@ -286,7 +311,7 @@ or `/regular expression/`, by site, and by minimum image size (icons and spacers
 default; so are links to other web pages). **Get sizes** asks each server for its file size —
 only for addresses that name a file, never for plain page links.
 Then **Download with reIDM** sends the selection in one batch, with the page as the referrer and
-your cookies for each site — or **Download later** to put it in the scheduled queue, **Copy
+your cookies for each site — or **Download later** to put it in the scheduled queue or one of yours, **Copy
 addresses**, or **Export** as a URL list.
 
 ## Capture rules
@@ -297,6 +322,7 @@ most people need are at the top; the rest are under **Advanced**.
 | Setting | Default | |
 |---|---|---|
 | Take over browser downloads | on | The master switch. |
+| Which ones | all of them, unless I Alt+click | Or *Only what I Alt+click*. |
 | Take file links before the browser opens them | on | Click interception, for links whose address names a type on the list. |
 | Every download, whatever its type | on | Off: only downloads whose name has one of the listed types. |
 | File types | The built-in list | Space-separated extensions; `R0*` style wildcards work. |
@@ -308,6 +334,8 @@ most people need are at the top; the rest are under **Advanced**.
 | Show a notification when reIDM takes a download | on | A desktop notification, *Downloading in reIDM*, with the file's name — the browser's own download bubble doesn't appear for what reIDM takes. Also when reIDM can't take one, and why. |
 | Start reIDM when it is not running | on | Uses the `com.zektopic.reidm` helper. |
 | reIDM port | 61002 | Only change it if you run reIDM on another port. |
+| The button over a video | *Download with reIDM* | Or *Only a small icon*, whose words come under the pointer, or *No button*. |
+| No button on these sites | — | One host per line; subdomains are included. The button's *Not on this site* adds to it. |
 | Look for video and audio | on | Media detection, the popup's list and the quality picker. Off: no page is watched — the extension's page hook isn't loaded and the video button doesn't appear. |
 | Never capture or list addresses starting with | `blob:`, `data:`, … | Address prefixes the extension ignores entirely. |
 

@@ -158,16 +158,17 @@ Yes. Before: *Add URL › More options › Expected checksum*. After: right-clic
 
 ## Videos
 
-### I pasted a YouTube address and got a small web page
+### I pasted a video's address and got a small web page
 
-*Add URL* saves whatever is at the address, and that is a page. Use **Tasks › Add YouTube playlist…**,
-which takes the address of a single video too, or the **Download with reIDM** button over the video in the
-browser. In a terminal: `reidm add --video ADDRESS`.
+reIDM knows a video's page on the big sites by its address (YouTube, Vimeo, TikTok, Instagram, Facebook, X
+and a few more) and downloads the video. Any other address is saved as it is, which may be a page. Use the
+**Download with reIDM** button over the video in the browser, or in a terminal `reidm add --video ADDRESS`.
 
 ### Which sites work?
 
 YouTube, and the [sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
-On other sites, reIDM lists the videos and streams a page loads. Netflix, Spotify and others that
+On other sites, the button over a video lists the video and audio its page loads, and *Best* asks yt-dlp to
+look at the page. Netflix, Spotify and others that
 protect their video against copying don't work, in reIDM or any other tool.
 
 ### Why does the first video take so long?

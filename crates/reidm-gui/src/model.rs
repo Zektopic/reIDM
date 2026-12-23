@@ -136,6 +136,7 @@ pub struct Item {
     name: String,
     name_lower: String,
     url_lower: String,
+    folder: String,
     category: Category,
 }
 
@@ -205,6 +206,10 @@ impl From<RowWire> for Item {
             id: w.id,
             name_lower: name.to_lowercase(),
             url_lower: w.url.to_lowercase(),
+            folder: match w.torrent.as_ref().and_then(|t| t.folder.as_deref()).or(w.path.parent()) {
+                Some(f) => f.display().to_string(),
+                None => String::new(),
+            },
             category: Category::of(&ext),
             name,
             request: Request { url: w.url, referer: w.referer, media: w.media },
@@ -238,11 +243,25 @@ impl Item {
     /// How long a finished download took and how fast it went on average, while it was
     /// downloading (paused and queued time left out): "2 min 10 s · 4.1 MB/s".
     pub fn time_taken(&self) -> Option<String> {
-        if self.status != Status::Done || self.active_secs == 0 {
-            return None;
+        Some(format!("{} · {} on average", duration_human(self.taken_secs()?), rate_human(self.average_rate()?)))
+    }
+
+    /// Seconds a finished download took, when the service counted them.
+    pub fn taken_secs(&self) -> Option<u64> {
+        Some(self.active_secs).filter(|s| self.status == Status::Done && *s > 0)
+    }
+
+    /// A finished download's bytes per second over the time it took.
+    pub fn average_rate(&self) -> Option<f64> {
+        Some(self.size.unwrap_or(self.downloaded) as f64 / self.taken_secs()? as f64)
+    }
+
+    /// Bytes still to download: none once finished, and `None` while the size isn't known.
+    pub fn left(&self) -> Option<u64> {
+        if self.status == Status::Done {
+            return Some(0);
         }
-        let bytes = self.size.unwrap_or(self.downloaded);
-        Some(format!("{} · {} on average", duration_human(self.active_secs), rate_human(bytes as f64 / self.active_secs as f64)))
+        self.size.map(|s| s.saturating_sub(self.downloaded))
     }
 
     /// Uploaded divided by size: how much of its own size a torrent has shared.
@@ -270,15 +289,28 @@ impl Item {
         &self.url_lower
     }
 
+    /// The folder its file is in; for a torrent, the one its files are in.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// What there is of it on the disk: the file, or the folder of a torrent with several.
+    pub fn on_disk(&self) -> &std::path::Path {
+        match &self.torrent {
+            Some(TorrentRow { folder: Some(f), files, .. }) if *files > 1 => f,
+            _ => &self.path,
+        }
+    }
+
     /// The status column's words and its tooltip: what a download is doing, said plainly where
     /// the status alone would mislead (paused for space isn't paused by the user; a checksum
     /// mismatch isn't a network error).
     pub fn state_text(&self) -> (String, String) {
         let note = self.note.clone().unwrap_or_default();
         match &self.status {
-            Status::Paused if self.waiting_for_space => ("Waiting for disk space".into(), note),
+            Status::Paused if self.waiting_for_space => (tr("Waiting for disk space").into(), note),
             Status::Paused if self.retry_at.is_some() => (tr("Trying again later").into(), note),
-            Status::Failed(e) if e.starts_with("checksum mismatch") => ("Checksum mismatch".into(), e.clone()),
+            Status::Failed(e) if e.starts_with("checksum mismatch") => (tr("Checksum mismatch").into(), e.clone()),
             Status::Running if !note.is_empty() => {
                 let mut c = note.chars();
                 (c.next().map(|f| format!("{}{}…", f.to_uppercase(), c.as_str())).unwrap_or_default(), String::new())
@@ -739,13 +771,37 @@ pub fn since_human(ts: u64, now: u64) -> String {
     if ts == 0 || ts > now {
         return String::new();
     }
+    let ago = |template: &'static str, n: u64| crate::i18n::filled(template, &[("n", &n.to_string())]);
     match now - ts {
-        s if s < 60 => "just now".into(),
-        s if s < 3600 => format!("{} min ago", s / 60),
-        s if s < 86_400 => format!("{} h ago", s / 3600),
-        s if s < 86_400 * 7 => format!("{} d ago", s / 86_400),
-        s => format!("{} w ago", s / (86_400 * 7)),
+        s if s < 60 => tr("just now").into(),
+        s if s < 3600 => ago(tr("{n} min ago"), s / 60),
+        s if s < 86_400 => ago(tr("{n} h ago"), s / 3600),
+        s if s < 86_400 * 7 => ago(tr("{n} d ago"), s / 86_400),
+        s => ago(tr("{n} w ago"), s / (86_400 * 7)),
     }
+}
+
+/// A date for a column of the list: the time for today and yesterday, else the date alone.
+pub fn date_short(ts: u64, now: u64) -> String {
+    let (Some(at), Some(now)) = (local(ts), local(now)) else { return String::new() };
+    let time = at.format("%H:%M").to_string();
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => crate::i18n::trf("Today {time}", &[("time", &time)]),
+        1 => crate::i18n::trf("Yesterday {time}", &[("time", &time)]),
+        // The one way to write a date that means the same in every country.
+        _ => at.format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// The date and the time, for a tooltip.
+pub fn date_full(ts: u64) -> String {
+    local(ts).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+}
+
+/// A unix timestamp on this computer's clock; 0 is how the service says it doesn't know.
+fn local(ts: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(i64::try_from(ts).ok().filter(|t| *t > 0)?, 0).single()
 }
 
 /// Seconds since the unix epoch.
@@ -795,6 +851,26 @@ mod tests {
         assert_eq!(row(serde_json::json!({})).time_taken(), None, "an older service doesn't count the time");
         assert_eq!(row(serde_json::json!({ "active_secs": 5, "status": { "state": "Running" } })).time_taken(), None, "only once finished");
         assert_eq!((duration_human(45), duration_human(3_900), duration_human(183_600)), ("45 s".into(), "1 h 05 min".into(), "2 d 3 h".into()));
+    }
+
+    #[test]
+    fn a_torrent_of_several_files_is_its_folder() {
+        let row = |files: usize| -> Item { serde_json::from_value(serde_json::json!({ "id": 1, "url": "magnet:?x", "path": "/dl/show/1.mkv", "status": { "state": "Done" }, "torrent": { "folder": "/dl/show", "files": files } })).unwrap() };
+        assert_eq!(row(2).on_disk(), std::path::Path::new("/dl/show"));
+        assert_eq!(row(1).on_disk(), std::path::Path::new("/dl/show/1.mkv"), "one file: its folder may hold others");
+    }
+
+    #[test]
+    fn dates_are_short_for_today_and_the_same_everywhere_before() {
+        use chrono::TimeZone;
+        let at = |d, h, m| chrono::Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap().timestamp() as u64;
+        let now = at(22, 0, 30);
+        assert_eq!(date_short(at(22, 0, 5), now), "Today 00:05");
+        assert_eq!(date_short(at(21, 23, 59), now), "Yesterday 23:59", "by the calendar, not by 24 hours");
+        assert_eq!(date_short(at(20, 23, 59), now), "2026-12-20");
+        assert_eq!(date_short(at(23, 9, 0), now), "2026-12-23", "a clock that was set back");
+        assert_eq!((date_short(0, now), date_full(0)), (String::new(), String::new()), "never finished");
+        assert_eq!(date_full(at(20, 23, 59)), "2026-12-20 23:59:00");
     }
 
     #[test]

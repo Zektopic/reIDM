@@ -8,7 +8,11 @@
 //!
 //! An entry's link is, in order: its enclosure (RSS `<enclosure>`, Atom `rel="enclosure"`), a
 //! torrent feed's magnet link (`<magnetURI>`, `<torrent:magnetURI>`), `<media:content>`, and its
-//! plain link. Magnet and `.torrent` links become torrents, as everywhere else.
+//! plain link. Magnet and `.torrent` links become torrents, as everywhere else, and a link to a video's
+//! page the video ([`crate::pages`]).
+//!
+//! A YouTube channel or playlist can be watched by the address of its page: YouTube publishes a feed of
+//! the newest fifteen videos for each, and reIDM knows where.
 
 use crate::{yes, AddOptions, Manager, QueueDef, Request, DEFAULT_QUEUE};
 use anyhow::{anyhow, bail, Context, Result};
@@ -214,7 +218,8 @@ fn start_link(cur: &mut Option<Partial>, name: &[u8], e: &BytesStart) {
     // The first of each kind counts.
     match name {
         b"enclosure" if p.enclosure.is_none() => p.enclosure = attr(e, b"url"),
-        b"content" if p.media.is_none() => p.media = attr(e, b"url"),
+        // YouTube's own feeds still name a Flash player here, and the video's page as the plain link.
+        b"content" if p.media.is_none() && attr(e, b"type").is_none_or(|t| t != "application/x-shockwave-flash") => p.media = attr(e, b"url"),
         b"link" => {
             if let Some(href) = attr(e, b"href") {
                 match attr(e, b"rel").as_deref() {
@@ -225,6 +230,33 @@ fn start_link(cur: &mut Option<Partial>, name: &[u8], e: &BytesStart) {
             }
         }
         _ => {}
+    }
+}
+
+/// The feed behind the address of a YouTube channel or playlist.
+#[derive(Debug, PartialEq, Eq)]
+enum YouTube {
+    Feed(String),
+    /// A channel by its name: the feed goes by its id, which this page has.
+    Named(String),
+}
+
+/// `None` for any other address, a feed's own included.
+fn youtube(address: &str) -> Option<YouTube> {
+    const SITE: &str = "https://www.youtube.com";
+    if let Some(id) = crate::pages::playlist_id(address) {
+        return Some(YouTube::Feed(format!("{SITE}/feeds/videos.xml?playlist_id={id}")));
+    }
+    let u = url::Url::parse(address.trim()).ok()?;
+    if !u.host_str().is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com")) {
+        return None;
+    }
+    let parts: Vec<&str> = u.path_segments()?.filter(|p| !p.is_empty()).collect();
+    match parts[..] {
+        ["channel", id, ..] if id.starts_with("UC") => Some(YouTube::Feed(format!("{SITE}/feeds/videos.xml?channel_id={id}"))),
+        [name, ..] if name.starts_with('@') => Some(YouTube::Named(format!("{SITE}/{name}"))),
+        [kind @ ("c" | "user"), name, ..] => Some(YouTube::Named(format!("{SITE}/{kind}/{name}"))),
+        _ => None,
     }
 }
 
@@ -255,6 +287,9 @@ pub struct FeedState {
     /// The address these entries were seen at: a feed given a new address starts again.
     #[serde(default)]
     pub url: String,
+    /// Where the feed itself is, when `url` is the page of a YouTube channel or playlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The feed has been read once, so an entry not seen before is a new one. What it listed then
     /// doesn't say so: a search that finds nothing yet lists nothing.
     #[serde(default)]
@@ -348,8 +383,24 @@ pub struct Preview {
 }
 
 impl Manager {
+    /// Where the feed at `address` is, when that is the page of a YouTube channel or playlist. A channel
+    /// given by its name is looked up with yt-dlp.
+    async fn feed_source(&self, address: &str) -> Result<Option<String>> {
+        let page = match youtube(address) {
+            None => return Ok(None),
+            Some(YouTube::Feed(f)) => return Ok(Some(f)),
+            Some(YouTube::Named(p)) => p,
+        };
+        let v = crate::media::ytdlp_json(self, &["--flat-playlist", "--playlist-items", "1"], &page).await.context("cannot look up that YouTube channel")?;
+        let id = v["channel_id"].as_str().filter(|i| i.starts_with("UC")).context("yt-dlp finds no channel at that address")?;
+        Ok(match youtube(&format!("https://www.youtube.com/channel/{id}")) {
+            Some(YouTube::Feed(f)) => Some(f),
+            _ => None,
+        })
+    }
+
     /// Fetch and read a feed.
-    pub async fn fetch_feed(&self, url: &str) -> Result<(String, Vec<Entry>)> {
+    async fn fetch_feed(&self, url: &str) -> Result<(String, Vec<Entry>)> {
         let r = self.http().get(url.trim()).header(reqwest::header::ACCEPT, "application/rss+xml, application/atom+xml, application/xml;q=0.9, */*;q=0.8").send().await.context("cannot reach the feed")?;
         let status = r.status();
         if !status.is_success() {
@@ -374,7 +425,8 @@ impl Manager {
     /// A feed's entries, each marked with whether `include` and `exclude` would take it: for
     /// trying a filter before saving it.
     pub async fn preview_feed(&self, url: &str, include: &str, exclude: &str) -> Result<(String, Vec<Preview>)> {
-        let (title, entries) = self.fetch_feed(url).await?;
+        let source = self.feed_source(url).await?;
+        let (title, entries) = self.fetch_feed(source.as_deref().unwrap_or(url)).await?;
         let list = entries.into_iter().map(|e| Preview { matches: e.link.is_some() && matches(&e.title, include, exclude), entry: e }).collect();
         Ok((title, list))
     }
@@ -406,7 +458,12 @@ impl Manager {
     }
 
     async fn check_feed_inner(&self, def: &FeedDef) -> Result<Checked> {
-        let (title, entries) = self.fetch_feed(&def.url).await?;
+        let found = self.0.feeds.states.lock().unwrap().get(&def.id).filter(|s| s.url == def.url.trim()).and_then(|s| s.source.clone());
+        let source = match found {
+            Some(s) => Some(s),
+            None => self.feed_source(&def.url).await?,
+        };
+        let (title, entries) = self.fetch_feed(source.as_deref().unwrap_or(&def.url)).await?;
         // Which entries are new is decided under the lock; the adding after.
         let (first, new, wanted) = {
             let mut states = self.0.feeds.states.lock().unwrap();
@@ -418,6 +475,7 @@ impl Manager {
             }
             let first = !std::mem::replace(&mut st.primed, true);
             st.title = title;
+            st.source = source;
             let known: HashSet<String> = st.seen.iter().cloned().collect();
             // What the feed still lists goes to the back, so that what is forgotten is always
             // something it no longer lists.
@@ -455,7 +513,7 @@ impl Manager {
             let req = Request { url: link.clone(), dir: def.dir.clone().filter(|d| !d.as_os_str().is_empty()), ..Default::default() };
             let opts = AddOptions { queue: def.queue, ..Default::default() };
             let me = self.clone();
-            let added = tokio::task::spawn_blocking(move || me.add_with(req, opts)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);
+            let added = tokio::task::spawn_blocking(move || me.add_with(me.pasted(req), opts)).await.map_err(|e| anyhow!("{e}")).and_then(|r| r);
             // The folder can't be written (a drive that isn't there now): tried again next time.
             let for_now = added.as_ref().is_err_and(|e| e.downcast_ref::<std::io::Error>().is_some());
             let taken = match &added {
@@ -554,6 +612,48 @@ mod tests {
         assert!(parse("<html><body>Not found</body></html>").is_err());
         assert!(parse("").is_err());
         assert!(parse("{\"json\": true}").is_err());
+    }
+
+    #[test]
+    fn a_youtube_channel_or_playlist_leads_to_its_feed() {
+        let feed = |q: &str| Some(YouTube::Feed(format!("https://www.youtube.com/feeds/videos.xml?{q}")));
+        let named = |p: &str| Some(YouTube::Named(format!("https://www.youtube.com/{p}")));
+        for (address, want) in [
+            ("https://www.youtube.com/channel/UCabc-_123/videos", feed("channel_id=UCabc-_123")),
+            ("https://www.youtube.com/playlist?list=PLabc", feed("playlist_id=PLabc")),
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc&index=2", feed("playlist_id=PLabc")),
+            ("https://m.youtube.com/@some.body/videos", named("@some.body")),
+            ("https://www.youtube.com/user/somebody", named("user/somebody")),
+            ("https://www.youtube.com/feeds/videos.xml?channel_id=UCabc", None),
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", None),
+            ("https://example.com/@some.body", None),
+            ("https://example.com/feed.xml", None),
+        ] {
+            assert_eq!(youtube(address), want, "{address}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_channel_by_its_name_is_looked_up_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("reidm-feed-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for (name, body) in [("yt-dlp", "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/runs.txt\"\necho '{\"channel_id\": \"UCabc\", \"title\": \"x\"}'\n"), ("deno", "#!/bin/sh\n")] {
+            std::fs::write(tools.join(name), body).unwrap();
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(tools.join("yt-dlp.version"), "test").unwrap();
+        let m = Manager::open(&dir, dir.join("dl"), 2).unwrap();
+        assert_eq!(m.feed_source("https://www.youtube.com/@some.body/videos").await.unwrap().as_deref(), Some("https://www.youtube.com/feeds/videos.xml?channel_id=UCabc"));
+        assert_eq!(m.feed_source("https://www.youtube.com/channel/UCxyz").await.unwrap().as_deref(), Some("https://www.youtube.com/feeds/videos.xml?channel_id=UCxyz"));
+        assert_eq!(m.feed_source("https://example.com/rss").await.unwrap(), None);
+        let runs = std::fs::read_to_string(tools.join("runs.txt")).unwrap();
+        assert_eq!(runs.lines().count(), 1, "only the name needs yt-dlp: {runs}");
+        assert!(runs.trim_end().ends_with("-- https://www.youtube.com/@some.body"), "{runs}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

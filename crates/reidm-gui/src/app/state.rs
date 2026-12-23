@@ -18,6 +18,8 @@ pub(super) struct UpdateOffer {
 /// What a file or folder picker was opened for.
 pub(super) enum PickFor {
     AddDir,
+    BatchDir,
+    GrabDir,
     DownloadDir,
     CategoryDir(&'static str),
     TempDir,
@@ -34,15 +36,38 @@ pub(super) enum PickFor {
     Sound { failed: bool },
 }
 
+/// The folder a dialog saves into.
+#[derive(Default, Clone)]
+pub(super) struct SaveTo {
+    pub(super) dir: String,
+    /// The download folder `dir` was filled in with.
+    default: String,
+}
+
+impl SaveTo {
+    /// On opening the dialog: a folder nobody changed follows Options.
+    pub(super) fn follow(&mut self, default_dir: Option<&str>) {
+        if let Some(d) = default_dir.filter(|_| self.dir.trim().is_empty() || self.dir == self.default) {
+            (self.dir, self.default) = (d.to_string(), d.to_string());
+        }
+    }
+
+    /// The folder to ask the service for: none for the download folder, where each type of file
+    /// has its own.
+    pub(super) fn chosen(&self) -> Option<String> {
+        Some(self.dir.trim()).filter(|d| !d.is_empty() && *d != self.default).map(str::to_string)
+    }
+}
+
 /// The Add URL dialog.
 #[derive(Default, Clone)]
 pub(super) struct AddState {
     pub(super) open: bool,
     pub(super) urls: String,
+    /// Another program or a web page filled in the addresses; from when its buttons work.
+    pub(super) outside: Option<Instant>,
     pub(super) name: String,
-    pub(super) dir: String,
-    /// The download folder `dir` was filled in with: a folder nobody changed follows Options.
-    pub(super) dir_default: String,
+    pub(super) folder: SaveTo,
     /// The text `count` was worked out for: parsing ten thousand pasted lines on every frame
     /// would make typing crawl.
     pub(super) parsed: String,
@@ -75,13 +100,14 @@ pub(super) struct BatchState {
     pub(super) from: String,
     pub(super) to: String,
     pub(super) width: usize,
+    pub(super) folder: SaveTo,
     /// The addresses for `(pattern, from, to, width)`, worked out when one of them changes.
     pub(super) preview: Option<(BatchKey, Result<Vec<String>, String>)>,
 }
 
 impl Default for BatchState {
     fn default() -> Self {
-        Self { open: false, pattern: String::new(), from: "1".into(), to: "10".into(), width: 0, preview: None }
+        Self { open: false, pattern: String::new(), from: "1".into(), to: "10".into(), width: 0, folder: SaveTo::default(), preview: None }
     }
 }
 
@@ -235,6 +261,7 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    pub(super) pick: crate::ticks::Ticks,
     /// The number of connections being chosen for it; `None` until the window first shows it.
     pub(super) conn: Option<usize>,
 }
@@ -250,11 +277,13 @@ pub(super) struct GrabState {
     pub(super) include: String,
     pub(super) exclude: String,
     pub(super) sizes: bool,
+    pub(super) folder: SaveTo,
     pub(super) scanning: bool,
     pub(super) error: Option<String>,
     pub(super) found: Vec<Found>,
     /// Parallel to `found`.
     pub(super) selected: Vec<bool>,
+    pub(super) pick: crate::ticks::Ticks,
     /// A scan runs on its own thread because it is network-bound and can take a while.
     pub(super) rx: Option<Receiver<Result<Vec<Found>, String>>>,
 }

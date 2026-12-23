@@ -82,7 +82,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.label(format!("{what}:"));
                                 ui.add(egui::Label::new(RichText::new(&value).monospace().color(p.text)).truncate());
-                                if ui.small_button("Copy").clicked() {
+                                if ui.small_button(tr("Copy")).clicked() {
                                     copy = Some(value.clone());
                                 }
                             });
@@ -101,7 +101,7 @@ impl App {
                         for a in addrs.iter().filter_map(|a| a.as_str()) {
                             ui.horizontal(|ui| {
                                 ui.add(egui::Label::new(RichText::new(a).monospace().color(p.text)));
-                                if ui.small_button("Copy").clicked() {
+                                if ui.small_button(tr("Copy")).clicked() {
                                     copy = Some(a.to_string());
                                 }
                             });

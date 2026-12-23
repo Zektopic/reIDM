@@ -286,7 +286,7 @@ fn video(svc: &dyn Service, m: &Value) -> Value {
             "cookie": cookie,
             "user_agent": ua,
             // HLS and DASH: yt-dlp fetches the pieces and joins them into one file.
-            "media": stream.then(|| media(BEST, None)),
+            "media": stream.then_some(true),
             "request_id": request_id(m),
         })
     };
@@ -462,7 +462,7 @@ mod tests {
             { "url": "https://cdn/clip.mp4", "kind": "direct", "mime": "video/mp4" }
         ]}));
         let adds = svc.calls("add");
-        assert_eq!(adds[0]["media"]["format"], BEST);
+        assert_eq!(adds[0]["media"], true, "in the quality set in Options");
         assert_eq!(adds[0]["referer"], "https://site/player");
         assert!(adds[1]["media"].is_null());
         assert_eq!(adds[1]["referer"], "https://site/page");

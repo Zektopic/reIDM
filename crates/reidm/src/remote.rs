@@ -297,7 +297,7 @@ async fn add(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr>
         return (StatusCode::BAD_REQUEST, "reIDM downloads http(s), ftp(s) and magnet links").into_response();
     }
     let mgr = r.mgr.clone();
-    match tokio::task::spawn_blocking(move || mgr.add_with(Request { url, ..Default::default() }, AddOptions { later: b.later, ..Default::default() })).await {
+    match tokio::task::spawn_blocking(move || mgr.add_with(mgr.pasted(Request { url, ..Default::default() }), AddOptions { later: b.later, ..Default::default() })).await {
         Ok(Ok(o)) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

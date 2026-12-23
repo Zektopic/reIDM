@@ -82,6 +82,9 @@ pub struct App {
     ext_answers: Arc<Mutex<HashMap<String, (Instant, Answer1)>>>,
     /// Links another download manager's extension sent, waiting for the user to pick from.
     offers: Arc<Mutex<crate::offers::Offers>>,
+    /// Folders the extension was offered, by number (from 1). Kept in order while reIDM runs, so that a
+    /// number means the same folder until it is used.
+    offered_folders: Arc<Mutex<Vec<std::path::PathBuf>>>,
     /// When the desktop window last asked for the list: whether one is open.
     window_seen: Arc<Mutex<Option<Instant>>>,
     /// Counts the requests to bring the window up; a window that sees it go up comes forward.
@@ -116,6 +119,7 @@ impl App {
             exit_grace: EXIT_GRACE,
             ext_answers: Arc::default(),
             offers,
+            offered_folders: Arc::default(),
             lookups: Default::default(),
             ticket: Arc::default(),
             window_seen: Arc::default(),
@@ -416,9 +420,8 @@ struct AddBody {
     /// Into this queue, waiting for it (1 is *Download Later*).
     #[serde(default)]
     queue: Option<u32>,
-    /// Fetch the video on the page `url` through yt-dlp, in this format.
     #[serde(default)]
-    media: Option<Media>,
+    media: Option<AskMedia>,
     /// A torrent: `url` is a magnet link or a `.torrent` address — or empty, with the
     /// `.torrent` file itself in `data`.
     #[serde(default)]
@@ -426,6 +429,40 @@ struct AddBody {
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
+}
+
+/// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
+/// it is one at all.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum AskMedia {
+    /// `false`: save what the address itself answers with, a video's page or not. `true`: it is a
+    /// video, whatever it looks like, in the quality set in Options.
+    Is(bool),
+    /// A quality by its name: see [`reidm_core::pages::media_for`].
+    Quality(String),
+    So(Media),
+}
+
+impl AskMedia {
+    /// What yt-dlp is asked for; `None` when the address is not to be taken for a video.
+    fn media(self, mgr: &Manager) -> anyhow::Result<Option<Media>> {
+        Ok(match self {
+            AskMedia::Is(false) => None,
+            AskMedia::Is(true) => Some(reidm_core::pages::default_media(&mgr.settings())),
+            AskMedia::Quality(q) => Some(reidm_core::pages::media_for(&q, &mgr.settings())?),
+            AskMedia::So(m) => Some(m),
+        })
+    }
+}
+
+/// `req`, as somebody pasted or picked it, with what they said of its video. Without a word on it, a
+/// video's page or a stream is fetched as the video.
+fn with_video(mgr: &Manager, req: Request, asked: Option<AskMedia>) -> anyhow::Result<Request> {
+    Ok(match asked {
+        None => mgr.pasted(req),
+        Some(a) => Request { media: a.media(mgr)?, ..req },
+    })
 }
 
 #[derive(Deserialize)]
@@ -450,15 +487,22 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
+    let (mgr, opts) = (app.mgr.clone(), AddOptions { later: b.later, queue: b.queue, ..Default::default() });
+    if let Some(q) = opts.queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
+        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
+            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
+        }
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     // A .torrent file sent whole.
     if let Some(data) = b.torrent.as_ref().and_then(|t| t.data.as_deref()) {
         let bytes = match decode_torrent(data) {
             Ok(b) => b,
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
-        let (mgr, files, later) = (app.mgr.clone(), b.torrent.as_ref().and_then(|t| t.files.clone()), b.later);
+        let files = b.torrent.as_ref().and_then(|t| t.files.clone());
         let peers = b.torrent.as_ref().map(|t| t.peers.clone()).unwrap_or_default();
-        return match blocking(move || mgr.add_torrent_file(&bytes, files, peers, later)).await {
+        return match blocking(move || mgr.add_torrent_file(&bytes, files, peers, dir, opts)).await {
             Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
             Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
         };
@@ -469,19 +513,17 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         filename: b.filename.filter(|f| !f.trim().is_empty()),
         cookie: b.cookie,
         user_agent: b.user_agent,
-        dir: b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from),
-        media: b.media,
+        dir,
+        media: None,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
     };
-    let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
-    if let Some(q) = queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
-        if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
-            return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
-        }
-    }
-    match blocking(move || mgr.add_with(req, AddOptions { later, queue, ..Default::default() })).await {
+    let req = match with_video(&app.mgr, req, b.media) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
+    match blocking(move || mgr.add_with(req, opts)).await {
         Ok(o) => Json(serde_json::json!({ "id": o.id, "outcome": o.outcome })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -962,6 +1004,7 @@ pub(crate) fn feed_list(mgr: &Manager) -> serde_json::Value {
             let mut v = serde_json::to_value(f).unwrap_or_default();
             v["title"] = st.title.into();
             v["checked"] = st.checked.into();
+            v["source"] = st.source.clone().into();
             v["error"] = st.error.into();
             v["taken"] = serde_json::to_value(&st.taken).unwrap_or_default();
             v
@@ -1204,6 +1247,62 @@ struct PingQuery {
     v: Option<String>,
 }
 
+/// How many of the folders used lately the extension's dialog offers.
+const RECENT_FOLDERS: usize = 6;
+
+/// The folders used lately that are no category's, each with the number that chooses it.
+fn recent_folders(app: &App) -> Vec<serde_json::Value> {
+    let s = app.mgr.settings();
+    let own: Vec<std::path::PathBuf> = reidm_core::category::ALL.iter().map(|c| s.folder(*c)).collect();
+    let dirs = app.mgr.recent_dirs(RECENT_FOLDERS + own.len());
+    let mut offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
+    dirs.into_iter()
+        .filter(|d| !own.contains(d))
+        .take(RECENT_FOLDERS)
+        .map(|d| {
+            let shown = d.to_string_lossy().into_owned();
+            let at = offered.iter().position(|o| *o == d).unwrap_or_else(|| {
+                offered.push(d);
+                offered.len() - 1
+            });
+            serde_json::json!({ "id": at + 1, "dir": shown })
+        })
+        .collect()
+}
+
+/// Which folder an extension wants a download in. Never a path: any program on this computer can call
+/// `/ext/add`, without the token, and must not choose where on the disk something is written.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FolderChoice {
+    /// One of [`recent_folders`].
+    Recent(usize),
+    /// A category's, by its name.
+    Category(String),
+}
+
+fn chosen_folder(app: &App, choice: &FolderChoice) -> anyhow::Result<std::path::PathBuf> {
+    match choice {
+        FolderChoice::Category(name) => {
+            let c = reidm_core::category::ALL.into_iter().find(|c| c.name() == name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
+            Ok(app.mgr.settings().folder(c))
+        }
+        FolderChoice::Recent(id) => {
+            let offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = id.checked_sub(1).and_then(|i| offered.get(i)).ok_or_else(|| anyhow::anyhow!("reIDM has offered no folder number {id}"))?;
+            // Not made anew: it may be on a drive that isn't there now.
+            anyhow::ensure!(dir.is_dir(), "the folder {} is not there any more", dir.display());
+            Ok(dir.clone())
+        }
+    }
+}
+
+/// The queue an extension wants, if there is one of that number; else *Download Later*, so that a queue
+/// deleted meanwhile doesn't start the download at once.
+fn chosen_queue(app: &App, queue: Option<u32>) -> Option<u32> {
+    queue.map(|q| if app.mgr.settings().queues.iter().any(|d| d.id == q) { q } else { reidm_core::DEFAULT_QUEUE })
+}
+
 /// What the extension answers on start-up to decide whether reIDM is running.
 async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuery>) -> Response {
     if let Err(c) = extension_caller(&app, &h) {
@@ -1243,8 +1342,13 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "max_concurrent": s.max_concurrent,
         // Video pages can be handed over for yt-dlp to resolve (`media` in /ext/add).
         "media": true,
-        // Where each type of file goes, for the extension's "Download file info" dialog.
+        // A quality can be left to the settings, or named (from 0.31).
+        "media_default": true,
+        // Where each type of file goes, for the extension's "Download file info" dialog; the folders
+        // used lately, and the queues besides *Download Later*, to choose from there.
         "folders": folders_json(&app),
+        "recent_folders": recent_folders(&app),
+        "queues": s.queues.iter().map(|q| serde_json::json!({ "id": q.id, "name": q.name })).collect::<Vec<_>>(),
     }))
     .into_response()
 }
@@ -1284,9 +1388,13 @@ struct ExtAdd {
     expect_size: Option<u64>,
     #[serde(default)]
     later: bool,
-    /// A video the extension found on the page `url`, for yt-dlp to fetch in this format.
+    /// Into this queue, waiting for it.
     #[serde(default)]
-    media: Option<Media>,
+    queue: Option<u32>,
+    #[serde(default)]
+    folder: Option<FolderChoice>,
+    #[serde(default)]
+    media: Option<AskMedia>,
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
@@ -1352,17 +1460,28 @@ async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) ->
 
 /// What `/ext/add` answers to `b`.
 async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value) {
+    let dir = match b.folder.as_ref().map(|f| chosen_folder(app, f)).transpose() {
+        Ok(d) => d,
+        Err(e) => return ext_refusal(e),
+    };
     let req = Request {
         url: b.url.trim().to_string(),
         filename: b.filename.filter(|f| !f.trim().is_empty()),
         referer: b.referer.filter(|r| !r.is_empty()),
         cookie: b.cookie.filter(|c| !c.is_empty()),
         user_agent: b.user_agent.filter(|u| !u.is_empty()),
-        dir: None,
-        media: b.media,
+        dir,
+        media: None,
         torrent: None,
         checksum: b.checksum,
         authorization: None,
+    };
+    // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
+    // so is the new address of one that is waiting for it.
+    let file = b.media.is_none() && (b.verify || b.refresh_id.is_some());
+    let req = match with_video(&app.mgr, req, if file { Some(AskMedia::Is(false)) } else { b.media }) {
+        Ok(r) => r,
+        Err(e) => return ext_refusal(e),
     };
     let refreshed = |id: u64| (StatusCode::OK, serde_json::json!({ "ok": true, "id": id, "outcome": "refreshed" }));
 
@@ -1398,7 +1517,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), ..Default::default() };
+    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)) };
     let r = if b.verify {
         app.mgr.add_checked(req, opts).await
     } else {
@@ -1406,7 +1525,12 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         blocking(move || mgr.add_with(req, opts)).await
     };
     match r {
-        Ok(o) => (StatusCode::OK, serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome })),
+        Ok(o) => {
+            // What it is called in the list, for the notification. A video has its title only once
+            // yt-dlp has looked at it.
+            let name = app.mgr.get(o.id).filter(|i| i.request.media.is_none() || i.request.filename.is_some()).and_then(|i| Some(i.path.file_name()?.to_string_lossy().into_owned()));
+            (StatusCode::OK, serde_json::json!({ "ok": true, "id": o.id, "outcome": o.outcome, "name": name }))
+        }
         Err(e) => ext_refusal(e),
     }
 }
@@ -1429,6 +1553,9 @@ struct ExtBatch {
     user_agent: Option<String>,
     #[serde(default)]
     later: bool,
+    /// Into this queue, waiting for it.
+    #[serde(default)]
+    queue: Option<u32>,
 }
 
 /// Many links at once, from the extension's resource grabber. Answers per URL.
@@ -1448,15 +1575,12 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             referer: i.referer.filter(|r| !r.is_empty()),
             cookie: i.cookie.filter(|c| !c.is_empty()),
             user_agent: b.user_agent.clone().filter(|u| !u.is_empty()),
-            dir: None,
-            media: None,
-            torrent: None,
-            checksum: None,
-            authorization: None,
+            ..Default::default()
         })
+        .map(|r| app.mgr.pasted(r))
         .collect();
-    let (mgr, later) = (app.mgr.clone(), b.later);
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
+    let (mgr, later, queue) = (app.mgr.clone(), b.later, chosen_queue(&app, b.queue));
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
         .await
         .into_iter()
         .map(|(url, r)| match r {
@@ -1487,6 +1611,10 @@ struct BatchBody {
     /// Into this queue, waiting for it (1 is *Download Later*).
     #[serde(default)]
     queue: Option<u32>,
+    /// How to fetch the videos among them, or `false` to save their pages. The other addresses are
+    /// files either way.
+    #[serde(default)]
+    media: Option<AskMedia>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1499,6 +1627,10 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
     }
     let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     let single = b.urls.len() == 1;
+    let asked = match b.media.map(|m| m.media(&app.mgr)).transpose() {
+        Ok(m) => m,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
     let reqs: Vec<Request> = b
         .urls
         .into_iter()
@@ -1510,6 +1642,14 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             referer: b.referer.clone(),
             filename: if single { b.filename.clone() } else { None },
             ..Default::default()
+        })
+        .map(|r| match &asked {
+            Some(None) => r,
+            None => app.mgr.pasted(r),
+            Some(Some(m)) => {
+                let r = app.mgr.pasted(r);
+                Request { media: r.media.is_some().then(|| m.clone()), ..r }
+            }
         })
         .collect();
     let (mgr, later, queue) = (app.mgr.clone(), b.later, b.queue);
@@ -1691,6 +1831,10 @@ struct SettingsBody {
     video_auto_subtitles: Option<bool>,
     #[serde(default)]
     video_sponsorblock: Option<bool>,
+    #[serde(default)]
+    video_default: Option<reidm_core::VideoDefault>,
+    #[serde(default)]
+    video_metadata: Option<bool>,
     #[serde(default)]
     video_cookie_file: Option<String>,
     #[serde(default)]
@@ -1904,6 +2048,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "video_subtitles": s.video_subtitles,
         "video_auto_subtitles": s.video_auto_subtitles,
         "video_sponsorblock": s.video_sponsorblock,
+        "video_metadata": s.video_metadata,
         "extract_archives": s.extract_archives,
         "remote_access": s.remote_access,
         "remote_port": s.remote_port,
@@ -1927,6 +2072,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["retry_failed"] = s.retry_failed.into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
+    out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
     out["data_quota_mib"] = s.data_quota_mib.into();
@@ -2014,6 +2160,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
         video_sponsorblock: b.video_sponsorblock,
+        video_default: b.video_default,
+        video_metadata: b.video_metadata,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         remote_access: b.remote_access,
@@ -2328,6 +2476,7 @@ async fn take_offer(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, J
             dir: dir.clone(),
             ..Default::default()
         })
+        .map(|r| app.mgr.pasted(r))
         .collect();
     let (mgr, later) = (app.mgr.clone(), b.later);
     let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, ..Default::default() }))
@@ -2574,6 +2723,87 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_pasted_video_page_is_the_video_but_a_browsers_download_is_the_file() {
+        const PAGE: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let s = server("video-pages", 0).await;
+        // What the list says of the download the call added: its format, and the name asked for.
+        let added = |v: serde_json::Value| {
+            let id = v["id"].as_u64().or(v["results"][0]["id"].as_u64()).unwrap_or_else(|| panic!("not added: {v}"));
+            let it = s.mgr.get(id).unwrap();
+            s.mgr.remove(id, true);
+            (it.request.media.map(|m| m.format), it.request.filename)
+        };
+        let post = |path: &'static str, body: serde_json::Value| {
+            let r = s.post(path, body);
+            async move { r.send().await.unwrap().json::<serde_json::Value>().await.unwrap() }
+        };
+        let best = Some(reidm_core::media::BEST.to_string());
+        for (path, body, format, name) in [
+            // Add URL, the clipboard, `reidm add`, a list, the popup and the right-click menu, the grabber.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true }), best.clone(), None),
+            ("/api/downloads", serde_json::json!({ "url": "https://cdn.example/film/master.m3u8?t=1", "later": true }), best.clone(), None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true }), best.clone(), None),
+            ("/ext/add", serde_json::json!({ "url": PAGE, "filename": "watch", "later": true }), best.clone(), None),
+            ("/ext/add-batch", serde_json::json!({ "items": [{ "url": PAGE }], "later": true }), best.clone(), None),
+            // Said otherwise.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": false }), None, None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "filename": "the page.html" }), None, Some("the page.html")),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true, "media": false }), None, None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": [PAGE], "later": true, "media": { "format": "bestaudio" } }), Some("bestaudio".into()), None),
+            ("/api/downloads/batch", serde_json::json!({ "urls": ["https://example.com/a.zip"], "later": true, "media": "720" }), None, None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": "mp3" }), Some("bestaudio/best".into()), None),
+            ("/api/downloads", serde_json::json!({ "url": "https://example.com/a-lecture", "later": true, "media": true }), best.clone(), None),
+        ] {
+            let got = added(post(path, body.clone()).await);
+            assert_eq!((got.0, got.1.as_deref()), (format, name), "{path} {body}");
+        }
+        // The browser is getting a file from there (an answer reIDM can check against): that file.
+        let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
+        assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_extension_chooses_among_the_folders_and_queues_it_was_offered() {
+        let s = server("ext-choices", 0).await;
+        let night = serde_json::json!({ "id": 2, "name": "Night" });
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "queues": [night] })).send().await.unwrap().status(), 204);
+        let (lately, gone) = (s.dir.join("lately"), s.dir.join("gone"));
+        for (i, d) in [&gone, &lately].iter().enumerate() {
+            s.post("/api/downloads", serde_json::json!({ "url": format!("http://127.0.0.1:9/{i}.bin"), "later": true, "dir": d })).send().await.unwrap();
+        }
+        std::fs::remove_dir_all(&gone).unwrap();
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        assert_eq!(ping["queues"], serde_json::json!([night]));
+        assert_eq!(ping["recent_folders"], serde_json::json!([{ "id": 1, "dir": lately }, { "id": 2, "dir": gone }]), "the latest first");
+
+        let add = |n: u32, more: serde_json::Value| {
+            let mut body = serde_json::json!({ "url": format!("http://127.0.0.1:9/ext-{n}.bin"), "later": true });
+            body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let r = reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&body);
+            async move { r.send().await.unwrap().json::<serde_json::Value>().await.unwrap() }
+        };
+        let item = |v: &serde_json::Value| s.mgr.get(v["id"].as_u64().unwrap_or_else(|| panic!("{v}"))).unwrap();
+        let it = item(&add(1, serde_json::json!({ "folder": 1, "queue": 2 })).await);
+        assert_eq!((it.path.parent(), it.queue, it.scheduled), (Some(lately.as_path()), Some(2), true));
+        let it = item(&add(2, serde_json::json!({ "folder": "Video", "queue": 7 })).await);
+        assert!(it.path.parent().unwrap().ends_with("Video"));
+        assert_eq!((it.queue, it.scheduled), (None, true), "a queue that is gone: Download Later, not at once");
+        // Nothing it wasn't offered, and nothing made anew.
+        for (n, folder) in [(3, serde_json::json!(9)), (4, serde_json::json!(0)), (5, serde_json::json!("/etc")), (6, serde_json::json!("../Video")), (7, serde_json::json!(2))] {
+            let r = add(n, serde_json::json!({ "folder": folder })).await;
+            assert_eq!(r["ok"], false, "{folder}: {r}");
+        }
+        assert!(!gone.exists());
+        // The numbers hold when the list moves on.
+        s.post("/api/downloads", serde_json::json!({ "url": "http://127.0.0.1:9/new.bin", "later": true, "dir": s.dir.join("newer") })).send().await.unwrap();
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        assert_eq!((ping["recent_folders"][0]["id"].as_u64(), ping["recent_folders"][1]["id"].as_u64()), (Some(3), Some(1)));
+        // Many links at once, into a queue.
+        let r: serde_json::Value = reqwest::Client::new().post(format!("{}/ext/add-batch", s.base)).json(&serde_json::json!({ "items": [{ "url": "http://127.0.0.1:9/b.bin" }], "queue": 2 })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(item(&r["results"][0]).queue, Some(2));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn guesses_sent_all_at_once_get_no_more_tries_than_one_by_one() {
         let s = server("remote-burst", 0).await;
         let port = free_port();
@@ -2633,6 +2863,24 @@ mod tests {
         assert_eq!(s.post("/api/settings", serde_json::json!({ "torrent_watch_dir": "" })).send().await.unwrap().status(), 204);
         let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
         assert_eq!(v["torrent_watch_dir"], "", "none watched");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_file_goes_into_the_queue_and_folder_asked_for() {
+        use base64::Engine;
+        let s = server("torrent-queue", 0).await;
+        let mut file = b"d4:infod6:lengthi5e4:name5:a.bin12:piece lengthi16384e6:pieces20:".to_vec();
+        file.extend([7u8; 20]);
+        file.extend(b"ee");
+        let data = base64::engine::general_purpose::STANDARD.encode(file);
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "queues": [{ "id": 2, "name": "Night" }] })).send().await.unwrap().status(), 204);
+        let dir = s.dir.join("films");
+        let body = |queue: u32| serde_json::json!({ "url": "", "later": true, "queue": queue, "dir": dir, "torrent": { "data": data } });
+        assert_eq!(s.post("/api/downloads", body(7)).send().await.unwrap().status(), 400, "no such queue");
+        let r = s.post("/api/downloads", body(2)).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+        let it = &s.mgr.list()[0];
+        assert_eq!((it.queue, it.scheduled, it.request.dir.as_deref()), (Some(2), true, Some(dir.as_path())));
     }
 
     #[tokio::test(flavor = "multi_thread")]

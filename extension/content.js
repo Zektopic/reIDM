@@ -62,7 +62,7 @@
   // a link the page handles itself (an SPA route, a script that builds the real URL) arrives
   // here with `defaultPrevented` set and is left alone.
 
-  const KEYS = ['capture', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets'];
+  const KEYS = ['capture', 'captureMode', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets', 'videoButton', 'buttonHideHosts'];
   const cap = Object.fromEntries(KEYS.map((k) => [k, D[k]]));
   let reidmUp = false;
   chrome.storage.sync
@@ -80,6 +80,10 @@
     if (area === 'sync') {
       for (const [k, v] of Object.entries(changes)) if (KEYS.includes(k)) cap[k] = v.newValue ?? D[k];
       if ('sniffMedia' in changes) (cap.sniffMedia ? startMedia : stopMedia)();
+      if ('videoButton' in changes || 'buttonHideHosts' in changes) {
+        if (videoEl) ensureUi();
+        position();
+      }
     } else if (area === 'local' && changes['reidm-status']) {
       const s = changes['reidm-status'].newValue;
       reidmUp = !!(s && s.up);
@@ -87,7 +91,7 @@
   });
 
   const extOf = (s) => {
-    const m = /\.([a-z0-9]{1,8})$/i.exec(String(s || '').split(/[?#]/)[0]);
+    const m = /\.([a-z0-9]{1,16})$/i.exec(String(s || '').split(/[?#]/)[0]);
     return m ? m[1].toUpperCase() : '';
   };
   const listed = (s) => {
@@ -95,17 +99,21 @@
     if (!ext) return false;
     return String(cap.fileTypes || D.fileTypes).toUpperCase().split(/[\s,;|]+/).some((t) => t && (t.endsWith('*') ? ext.startsWith(t.slice(0, -1)) : t === ext));
   };
-  const skippedHost = (href) => {
-    let h = '';
+  const hostOf = (href) => {
     try {
-      h = new URL(href).hostname.toLowerCase();
+      return new URL(href).hostname.toLowerCase();
     } catch {
-      return true;
+      return '';
     }
-    return (cap.skipHosts || []).some((s) => {
-      const e = String(s).trim().toLowerCase().replace(/^\*\./, '');
-      return e && (h === e || h.endsWith(`.${e}`));
-    });
+  };
+  /** An entry `example.com` covers `a.example.com`. */
+  const covered = (h, list) => (list || []).some((s) => {
+    const e = String(s).trim().toLowerCase().replace(/^\*\./, '');
+    return e && (h === e || h.endsWith(`.${e}`));
+  });
+  const skippedHost = (href) => {
+    const h = hostOf(href);
+    return !h || covered(h, cap.skipHosts);
   };
   const linkOf = (ev) => {
     for (const el of ev.composedPath ? ev.composedPath() : [ev.target]) {
@@ -123,6 +131,7 @@
       return '';
     }
   };
+  const noReferrer = (a) => a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
   /** Whether reIDM may act in this window at all. */
   const allowedHere = () => cap.capture && (!chrome.extension.inIncognitoContext || cap.captureIncognito);
 
@@ -174,12 +183,23 @@
       // replaced this one meets the download there.
       if (!ev.isTrusted || ev.button !== 0 || !alive()) return;
       const a = linkOf(ev);
+      const plain = !ev.defaultPrevented && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+      if (cap.captureMode === 'key') {
+        // Only what is Alt+clicked, and then any link, whatever its type. A button that starts a
+        // download by script can't be told from any other: what follows the click is taken.
+        if (!ev.altKey || !allowedHere()) return;
+        const link = a && plain && (isHttp(a.href) || (cap.captureMagnets && /^magnet:/i.test(a.href)));
+        if (!link) return void tell({ type: 'wanted' }).catch(() => {});
+        ev.preventDefault();
+        offer({ type: 'capture-link', url: a.href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a), wanted: true }, a);
+        return;
+      }
       if (!a) return;
       const href = a.href;
       // A magnet link is a torrent for reIDM — the browser has nothing to do with one but hand
       // it to some other program. Alt+click, or the switch in Options, leaves it to that program.
       if (/^magnet:/i.test(href)) {
-        if (!cap.captureMagnets || ev.altKey || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey || !allowedHere()) return;
+        if (!cap.captureMagnets || ev.altKey || !plain || !allowedHere()) return;
         ev.preventDefault();
         offer({ type: 'capture-link', url: href }, a);
         return;
@@ -190,14 +210,13 @@
         tell({ type: 'bypass', url: href }).catch(() => {});
         return;
       }
-      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (!plain) return;
       if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href) || skippedHost(location.href)) return;
       const name = promisedName(a);
       if (!listed(href) && !listed(name)) return;
 
       ev.preventDefault();
-      const noreferrer = a.relList.contains('noreferrer') || a.referrerPolicy === 'no-referrer';
-      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer }, a);
+      offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a) }, a);
     },
     false,
   );
@@ -272,13 +291,16 @@
     }
   };
 
+  /** What tells two formats apart: the qualities of a DASH video have no address of their own. */
+  const formatKey = (f) => f.url || [f.manifest, f.itag, f.quality, f.bitrate, f.codecs].map((x) => x ?? '').join('|');
+
   /** The worker's view: every manifest it could re-fetch and parse for this tab. */
   function applyWorker(entries) {
     const seen = new Set();
     const list = [];
     for (const e of entries || []) {
       for (const f of e.formats || []) {
-        const k = f.url || `${e.url}#${f.quality}`;
+        const k = formatKey(f);
         if (seen.has(k)) continue;
         seen.add(k);
         list.push(f);
@@ -302,7 +324,7 @@
     const out = [];
     const seen = new Set();
     for (const f of pageMeta.source === 'youtube' ? hookFormats : [...hookFormats, ...workerFormats]) {
-      const k = f.url || `${f.itag}|${f.quality}|${f.bitrate}|${f.codecs}`;
+      const k = formatKey(f);
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(f);
@@ -412,8 +434,11 @@
     mediaOn = true;
     window.addEventListener('message', onHookMessage);
     document.addEventListener('playing', onPlaying, true);
+    document.addEventListener('fullscreenchange', position);
     const begin = () => {
       if (!mediaOn) return;
+      // A player framed by another page: the popup there can offer its video.
+      if (window !== window.top && reidmVideoPage(location.href)) tell({ type: 'media', items: [{ kind: 'page', title: document.title }] }).catch(() => {});
       schedule(document);
       observer = new MutationObserver(onMutations);
       observer.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
@@ -429,6 +454,7 @@
     mediaOn = false;
     window.removeEventListener('message', onHookMessage);
     document.removeEventListener('playing', onPlaying, true);
+    document.removeEventListener('fullscreenchange', position);
     if (observer) observer.disconnect();
     observer = null;
     if (window.navigation && typeof window.navigation.removeEventListener === 'function') window.navigation.removeEventListener('navigatesuccess', onNavigate);
@@ -447,6 +473,8 @@
     pageMeta = { source: null, title: null, page: null };
     lastSig = '';
     sent.clear();
+    closedOn = new WeakSet();
+    position();
     if (panel) { panel.textContent = ''; panel.hidden = true; }
     // The worker's per-tab media and manifest cache belong to the old page too.
     tell({ type: 'page-navigated' }).catch(() => {});
@@ -460,24 +488,60 @@
   // resize, the video starting, the pointer arriving on it — never on a timer: reading a box
   // forces layout, and a timer would do that every second in every frame with a video.
 
-  let host = null, root = null, btn = null, panel = null, videoEl = null, sizeWatch = null;
+  let host = null, root = null, btn = null, panel = null, parting = null, videoEl = null, sizeWatch = null;
+  /** The videos whose button was closed, until the page moves to another address. */
+  let closedOn = new WeakSet();
+  let partingTimer = 0;
+
+  /** The site the user is on: the page's, in a frame of another site too. */
+  const siteHost = (() => {
+    if (window === window.top) return location.hostname.toLowerCase();
+    const around = location.ancestorOrigins; // not in every Firefox
+    return hostOf(around && around.length ? around[around.length - 1] : document.referrer);
+  })();
+  const buttonWanted = () => cap.videoButton !== 'off' && !covered(siteHost, cap.buttonHideHosts);
 
   const MIN_BOX = { w: 120, h: 80 };
+  /** Over a video narrower than this the button is only its icon, whatever the setting. */
+  const SMALL_BELOW = 400;
   /** Small frames are adverts and previews; they get no button. */
   const frameTooSmall = () => window !== window.top && (window.innerWidth < 200 || window.innerHeight < 150);
 
-  function noteVideo(v) {
-    if (frameTooSmall()) return;
-    if (v === videoEl) return;
+  const bigEnough = (v) => {
     const r = v.getBoundingClientRect();
-    if (r.width < MIN_BOX.w || r.height < MIN_BOX.h) return;
+    return r.width >= MIN_BOX.w && r.height >= MIN_BOX.h;
+  };
+
+  /** A video on the page. The button goes to the one that plays; until one does, to the first. */
+  function noteVideo(v, plays) {
+    if (frameTooSmall() || v === videoEl || !bigEnough(v)) return;
+    if (!plays && videoEl && videoEl.isConnected && bigEnough(videoEl)) return;
     watchVideo(v);
     ensureUi();
   }
 
+  /**
+   * The page of the video `v` itself, on a site reIDM knows, or null. In a feed the address bar has the
+   * feed's, but the post around the player links to its own; and under an opened post there are more.
+   * The way up stops where another video joins in: a link out there is as likely that one's.
+   */
+  function pageOf(v) {
+    const linkIn = (el) => ([...el.querySelectorAll('a[href]')].find((a) => reidmVideoPage(a.href)) || {}).href;
+    const post = v && v.closest('article, [role="article"]');
+    const own = post && linkIn(post);
+    if (own) return own;
+    if (reidmVideoPage(location.href)) return location.href;
+    for (let el = v; el && el !== document.body; el = el.parentElement || (el.getRootNode() || {}).host) {
+      if (el.querySelectorAll('video').length > 1) break;
+      const link = linkIn(el);
+      if (link) return link;
+    }
+    return null;
+  }
+
   function onPlaying(e) {
     if (e.target && e.target.tagName === 'VIDEO') {
-      noteVideo(e.target);
+      noteVideo(e.target, true);
       position();
     }
   }
@@ -495,26 +559,35 @@
   const CSS = `
     :host { all: initial; }
     .wrap { position: fixed; z-index: 2147483600; font: 12px/1.35 system-ui, "Segoe UI", Roboto, sans-serif; }
-    .btn {
-      display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+    [hidden] { display: none !important; }
+    .btn, .parting {
+      display: flex; align-items: center; gap: 6px; user-select: none; width: max-content; margin-left: auto;
       background: rgba(18,18,20,.86); color: #fff; border: 1px solid rgba(255,255,255,.18);
-      border-radius: 6px; padding: 5px 9px; box-shadow: 0 2px 10px rgba(0,0,0,.35);
+      border-radius: 14px; padding: 5px 9px; box-shadow: 0 2px 10px rgba(0,0,0,.35);
       backdrop-filter: blur(4px);
     }
+    .btn { cursor: pointer; }
     .btn:hover { background: rgba(28,28,32,.95); }
     .btn b { font-weight: 600; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: #3ea6ff; flex: none; }
+    .btn svg { width: 14px; height: 14px; flex: none; color: #3ea6ff; }
+    .btn.sent svg { color: #4cc38a; }
+    .btn.small { padding: 5px; }
+    .btn.small:not(:hover):not(:focus-visible) b, .btn:not(:hover):not(:focus-within) .x { display: none; }
+    .x { width: 16px; height: 16px; border-radius: 50%; text-align: center; line-height: 15px; color: #c8c8cf; }
+    .x::before { content: '×'; font-size: 15px; }
+    .x:hover, .x:focus-visible { background: rgba(255,255,255,.2); color: #fff; }
+    .parting span { cursor: pointer; font-weight: 600; color: #7cc4ff; }
     .panel {
       margin-top: 6px; min-width: 320px; max-width: 400px; max-height: 340px; overflow: auto;
       background: #1b1b1f; color: #eaeaea; border: 1px solid rgba(255,255,255,.16);
       border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.5); padding: 6px;
     }
-    .panel[hidden] { display: none; }
     .hd { padding: 6px 8px 2px; color: #9a9aa5; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
     .row {
       display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer;
     }
-    .row:hover { background: rgba(62,166,255,.16); }
+    .row:hover, .row:focus-visible { background: rgba(62,166,255,.16); }
+    :focus-visible { outline: 2px solid #3ea6ff; outline-offset: -1px; }
     .row .q { font-weight: 600; min-width: 56px; }
     .row .meta { color: #9a9aa5; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row .sz { color: #c8c8cf; white-space: nowrap; }
@@ -526,9 +599,77 @@
   `;
 
   const BUTTON_TEXT = 'Download with reIDM';
+  const ARROW = 'M8 1v8M4.5 6 8 9.5 11.5 6M2 11v2.5h12V11';
+  const TICK = 'M2.5 8.5 6.5 12.5 13.5 4';
+
+  /** A drawing of one line. Built up, as some sites (YouTube) allow no markup from a string. */
+  function drawing(d) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const path = document.createElementNS(NS, 'path');
+    for (const [k, v] of Object.entries({ d, fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) path.setAttribute(k, v);
+    svg.append(path);
+    return svg;
+  }
+
+  /** Make `el` a control by the pointer and by the keyboard. The page's own scripts can't use it. */
+  function control(el, role, label, act) {
+    el.setAttribute('role', role);
+    el.setAttribute('tabindex', '0');
+    if (label) el.setAttribute('aria-label', label);
+    const on = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      act(ev);
+    };
+    el.addEventListener('click', on);
+    el.addEventListener('keydown', (ev) => {
+      if (ev.target === el && (ev.key === 'Enter' || ev.key === ' ')) on(ev);
+    });
+  }
+
+  function togglePanel() {
+    panel.hidden = !panel.hidden;
+    btn.setAttribute('aria-expanded', String(!panel.hidden));
+    if (panel.hidden) return;
+    // The lists can change while the page plays; ask afresh when the user looks. The page's own
+    // video is there in any case.
+    render(combined());
+    queryFormats();
+    refreshFromWorker();
+  }
+
+  /** The cross: no button on this video any more, and for a moment the offer of none on this site. */
+  function closeButton(ev) {
+    if (!ev.isTrusted || !videoEl) return;
+    closedOn.add(videoEl);
+    panel.hidden = true;
+    clearTimeout(partingTimer);
+    partingTimer = setTimeout(() => {
+      partingTimer = 0;
+      position();
+    }, 6000);
+    position();
+  }
+
+  /** In the list: the arrows move, Escape folds it. */
+  function panelKeys(ev) {
+    if (ev.key === 'Escape') {
+      if (!panel.hidden) togglePanel();
+      btn.focus();
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      const rows = [...panel.querySelectorAll('.row:not(.no)')];
+      const at = rows.indexOf(root.activeElement);
+      if (panel.hidden || !rows.length) return;
+      rows[(at + (ev.key === 'ArrowDown' ? 1 : at < 0 ? 0 : -1) + rows.length) % rows.length].focus();
+    } else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
 
   function ensureUi() {
-    if (host || !document.documentElement || frameTooSmall()) return;
+    if (host || !document.documentElement || frameTooSmall() || !buttonWanted()) return;
     try {
       host = document.createElement('div');
       host.style.cssText = 'all:initial;position:static';
@@ -541,28 +682,34 @@
 
       btn = document.createElement('div');
       btn.className = 'btn';
-      const dot = document.createElement('span');
-      dot.className = 'dot';
+      btn.title = BUTTON_TEXT;
       const caption = document.createElement('b');
       caption.textContent = BUTTON_TEXT;
-      btn.append(dot, caption);
-      btn.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        panel.hidden = !panel.hidden;
-        if (!panel.hidden) {
-          // The lists can change while the page plays; ask afresh when the user looks.
-          queryFormats();
-          refreshFromWorker();
-        }
-      });
+      const cross = document.createElement('span');
+      cross.className = 'x';
+      cross.title = 'Hide this button';
+      btn.append(drawing(ARROW), caption, cross);
+      control(btn, 'button', BUTTON_TEXT, togglePanel);
+      btn.setAttribute('aria-haspopup', 'menu');
+      control(cross, 'button', 'Hide this button', closeButton);
 
       panel = document.createElement('div');
       panel.className = 'panel';
+      panel.setAttribute('role', 'menu');
       panel.hidden = true;
 
-      wrap.appendChild(btn);
-      wrap.appendChild(panel);
+      parting = document.createElement('div');
+      parting.className = 'parting';
+      parting.hidden = true;
+      const never = document.createElement('span');
+      never.textContent = 'Not on this site';
+      control(never, 'button', null, (ev) => {
+        if (ev.isTrusted) tell({ type: 'hide-button' }).catch(() => {});
+      });
+      parting.append('Hidden on this video.', never);
+
+      wrap.append(btn, parting, panel);
+      wrap.addEventListener('keydown', panelKeys);
       root.append(style, wrap);
       document.documentElement.appendChild(host);
 
@@ -585,7 +732,7 @@
     if (sizeWatch) sizeWatch.disconnect();
     if (videoEl) videoEl.removeEventListener('mouseenter', position);
     if (host.parentNode) host.parentNode.removeChild(host);
-    host = root = btn = panel = sizeWatch = videoEl = null;
+    host = root = btn = panel = parting = sizeWatch = videoEl = null;
     lastSig = '';
   }
 
@@ -606,11 +753,16 @@
         return;
       }
       const r = videoEl.getBoundingClientRect();
-      if (r.width < MIN_BOX.w || r.height < MIN_BOX.h || r.bottom < 0 || r.top > window.innerHeight) {
+      const closed = closedOn.has(videoEl);
+      if (r.width < MIN_BOX.w || r.height < MIN_BOX.h || r.bottom < 0 || r.top > window.innerHeight
+        || document.fullscreenElement || !buttonWanted() || (closed && !partingTimer)) {
         host.__wrap.style.display = 'none';
         return;
       }
       host.__wrap.style.display = '';
+      btn.hidden = closed;
+      parting.hidden = !closed;
+      btn.classList.toggle('small', cap.videoButton === 'icon' || r.width < SMALL_BELOW);
       // Right-aligned inside the video box; clamped so it cannot leave the viewport.
       const right = Math.max(8, window.innerWidth - r.right + 8);
       const top = Math.min(Math.max(8, r.top + 8), window.innerHeight - 40);
@@ -625,11 +777,14 @@
   function confirmSent(text) {
     if (!panel || !btn) return;
     panel.hidden = true;
-    const b = btn.querySelector('b');
-    b.textContent = text;
-    setTimeout(() => {
-      if (b.isConnected) b.textContent = BUTTON_TEXT;
-    }, 2500);
+    const say = (words, line, done) => {
+      if (!btn) return;
+      btn.querySelector('b').textContent = words;
+      btn.querySelector('svg').replaceWith(drawing(line));
+      btn.classList.toggle('sent', done);
+    };
+    say(text, TICK, true);
+    setTimeout(() => say(BUTTON_TEXT, ARROW, false), 2500);
   }
 
   /** Put the formats in a sensible order: best picture first, audio-only last. */
@@ -643,19 +798,21 @@
     });
   }
 
-  function choose(row, f) {
+  /** `page`: not a format, but the video of this page, or of that one, found by yt-dlp. */
+  function choose(row, f, page) {
     row.style.opacity = '.5';
     tell({
       type: 'download-format',
       // The page URL is what a manager needs to resolve a ciphered/protected format;
       // the direct URL is a hint for the ones that are already usable.
-      page: pageMeta.page || location.href,
+      page: page || pageMeta.page || location.href,
       title: pageMeta.title || document.title || null,
-      source: pageMeta.source || null,
+      source: page ? 'page' : pageMeta.source || null,
       url: (f && f.url) || null,
       format: f
         ? {
           itag: f.itag ?? null, quality: f.quality ?? null, kind: f.kind ?? null,
+          manifest: f.manifest ?? null, codecs: f.codecs ?? null,
           videoCodec: f.videoCodec ?? null, audioCodec: f.audioCodec ?? null,
           mime: f.mime ?? null, bitrate: f.bitrate ?? null,
           height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc,
@@ -673,7 +830,7 @@
           n.textContent = `reIDM could not take it: ${(r && r.error) || 'unknown error'}`;
           panel.appendChild(n);
         } else {
-          confirmSent('Sent to reIDM ✓');
+          confirmSent('Sent to reIDM');
         }
       })
       .catch(() => { row.style.opacity = ''; });
@@ -693,11 +850,12 @@
     // On YouTube every format goes through reIDM's yt-dlp, which finds its own address: the
     // page's are scrambled (`signatureCipher`) or missing. Elsewhere a format needs an address.
     const viaReidm = pageMeta.source === 'youtube';
-    const anyUnusable = !viaReidm && fs.some((f) => !f.url);
+    const unusable = (f) => !viaReidm && !f.url && !f.manifest;
+    const anyUnusable = fs.some(unusable);
 
-    const rowFor = (label, metaText, sizeText, f, unusable) => {
+    const rowFor = (label, metaText, sizeText, f, off, page) => {
       const row = document.createElement('div');
-      row.className = unusable ? 'row no' : 'row';
+      row.className = off ? 'row no' : 'row';
       const q = document.createElement('span');
       q.className = 'q';
       q.textContent = label;
@@ -714,19 +872,23 @@
         t.textContent = 'audio';
         row.appendChild(t);
       }
-      if (!unusable) {
-        row.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          choose(row, f);
-        });
-      }
+      if (!off) control(row, 'menuitem', null, () => choose(row, f, page));
       panel.appendChild(row);
     };
 
     // yt-dlp's own choice of the best, which needs no format list at all — and is all there is
     // when the page has not yet shown the player response for this video.
     if (viaReidm) rowFor('Best', 'best picture and sound, joined by reIDM', '', null, false);
+
+    // Elsewhere too yt-dlp may find the video by its page. On a site known for it that comes first: what
+    // such a site's player loads is often picture and sound apart. On any other it is worth a try.
+    const known = viaReidm ? null : pageOf(videoEl);
+    const thisPage = () => {
+      const from = known || location.href;
+      rowFor('Best', known ? 'this video, picture and sound' : 'the video on this page, if yt-dlp knows the site', '', null, false, from);
+      rowFor('MP3', 'its sound alone', '', { audioOnly: true }, false, from);
+    };
+    if (known) thisPage();
 
     for (const f of sortFormats(fs)) {
       const bits = [];
@@ -738,8 +900,10 @@
       if (f.bitrate) bits.push(`${Math.round(f.bitrate / 1000)} kbps`);
       if (f.mime) bits.push(f.mime.replace(/^video\/|^audio\//, ''));
       else if (f.kind) bits.push(String(f.kind).replace(/-/g, ' '));
-      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, !f.url && !viaReidm);
+      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, unusable(f));
     }
+
+    if (!viaReidm && !known) thisPage();
 
     if (anyUnusable) {
       const n = document.createElement('div');

@@ -211,8 +211,7 @@ files. `404` if there is no such download.
 
 Only `url` is required. `filename` overrides the server's name; `dir` the download folder;
 `later: true` puts it in the scheduled queue without starting it, and `"queue": 2` in
-[queue 2](#get-apiqueues) (`400` when there is no such queue). A `.torrent` file sent whole takes
-`later` only: `queue` and `dir` are ignored for it.
+[queue 2](#get-apiqueues) (`400` when there is no such queue).
 
 `"checksum": { "algo": "sha256", "value": "9f86d0…" }` (`md5`, `sha1`, `sha256` or `sha512`; hex,
 any case) is checked once the file is in place. A file that differs is **kept** and the download
@@ -225,6 +224,15 @@ and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
 `+/[]<>=!*_.,-:^$~?`, at most 200 characters). Without `filename`, yt-dlp names the file after
 the video's title. The same page in two formats is two downloads.
+
+`media` may also be (from 0.31):
+
+| `media` | |
+|---|---|
+| left out | the page of one video on a site reIDM knows by its addresses (`VIDEO_PAGES` in `reidm-core/src/pages.rs`), or a manifest (`.m3u8`, `.mpd`), is fetched as the video, in the quality set in Options. Not with a `checksum`, nor when `filename` ends in `.html`, `.htm`, `.m3u8` or `.mpd` |
+| `false` | save what `url` itself answers with |
+| `true` | `url` is a page with a video, whatever its address looks like: in the quality set in Options |
+| `"720"` | that, at most 720p. Also `"best"`, and for the sound alone `"mp3"` (or `"audio"`), `"m4a"`, `"opus"`, `"flac"` |
 
 ```json
 { "id": 7, "outcome": "new" }
@@ -253,7 +261,7 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 ```
 
 `filename` is honoured only when the batch holds a single address; `queue` works as for one
-address.
+address. `media` is for the videos among them: how to fetch those, or `false` to save their pages.
 
 ```json
 {
@@ -527,6 +535,8 @@ a new speed limit included, to transfers already running.
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
+| `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |
+| `video_metadata` | put the title, artist and chapters into videos and music, and the cover into music (on); needs ffmpeg, and is left out without it (from 0.31) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
@@ -776,13 +786,18 @@ window report the extension connected.
 
 ```json
 { "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
-  "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" } }
+  "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
+  "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
+
+`recent_folders` are the folders used lately that are no category's, each with the number that chooses it
+in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (both from 0.31).
 
 `refresh_armed` is the download waiting for a new address (see
 [`refresh-capture`](#post-apidownloadsidrefresh-capture)), with its file name, or `null`.
 
-`media: true` means `/ext/add` accepts `media` (from 0.5.0). An older reIDM would save a video's
+`media: true` means `/ext/add` accepts `media` (from 0.5.0), and `media_default: true` that it may be `true`
+or a quality's name (from 0.31). An older reIDM would save a video's
 web page instead, so the extension checks this first.
 
 #### `POST /ext/add`
@@ -801,7 +816,8 @@ web page instead, so the extension checks this first.
 ```
 
 `media` works as in [`POST /api/downloads`](#post-apidownloads); `verify` is then ignored, since
-yt-dlp finds the video's address when the download runs.
+yt-dlp finds the video's address when the download runs. With `verify` or `refresh_id` and no `media`,
+`url` is a file, whatever it looks like: the browser is getting it.
 
 With `verify`, reIDM fetches the first byte before accepting, so that the extension can hand a
 download back to the browser when reIDM can't fetch it; `refuse_html` also refuses an address
@@ -814,8 +830,11 @@ now serves another file than the one downloaded (its size, `ETag` or date differ
 they are the same), it is a `new` download beside the old one, not `already_complete`.
 
 ```json
-{ "ok": true, "id": 9, "outcome": "new" }
+{ "ok": true, "id": 9, "outcome": "new", "name": "report.pdf" }
 ```
+
+`name` is what the list calls it (from 0.31), or `null` for a video that has no name yet. Leave `filename`
+out unless somebody chose it: with one, the server's own name for the file is not used.
 
 `outcome` is `refreshed` when the address became the new address of a download waiting in
 [`refresh-capture`](#post-apidownloadsidrefresh-capture). A refusal is `400` with
@@ -826,6 +845,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | Field | |
 |---|---|
 | `checksum` | as in [`POST /api/downloads`](#post-apidownloads) |
+| `queue` | into this queue, waiting for it; into *Download Later* if there is none of that number (from 0.31) |
+| `folder` | where to save it: a number from `recent_folders`, or a category's name (`"Video"`). Never a path: anything else is refused, as is a folder that is not there any more (from 0.31) |
 | `request_id` | a string of 1–64 characters that makes the request safe to send again. A repeat with the same id within ten minutes gets the first request's answer — refusals included — and one that arrives while the first is still being checked waits for its answer instead of checking again. At most 4,096 answers are kept |
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
@@ -842,8 +863,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 }
 ```
 
-Up to 5,000 items. The answer is per item, as for [`/api/downloads/batch`](#post-apidownloadsbatch),
-with `"ok": true`.
+Up to 5,000 items; `queue` as for `/ext/add`. The answer is per item, as for
+[`/api/downloads/batch`](#post-apidownloadsbatch), with `"ok": true`.
 
 ## Statistics
 
@@ -888,12 +909,14 @@ gallery-dl can't read the page, with its reason. Listing a big profile can take 
 
 ## RSS feeds
 
-From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once.
+From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once. A
+feed's `url` may also be the page of a YouTube channel or playlist (from 0.31): reIDM finds its feed.
 
 #### `GET /api/feeds`
 
 Each feed as set, with what it last did: `title` (the feed's own), `checked` (Unix seconds, or
-`null`), `error` (why the last check failed, or `null`) and `taken` (the last 20 entries it added,
+`null`), `error` (why the last check failed, or `null`), `source` (the feed's own address, when `url` is
+a YouTube page) and `taken` (the last 20 entries it added,
 newest first: `title`, `url`, `id`, `error`, `at`).
 
 #### `POST /api/feeds/{id}/check` · `POST /api/feeds/all/check`
