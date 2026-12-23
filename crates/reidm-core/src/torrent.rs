@@ -14,6 +14,12 @@ use super::*;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ListenerMode, ListenerOptions, Session, SessionOptions, SessionPersistenceConfig};
 use std::num::NonZeroU32;
 
+/// How peers reach reIDM, and it them. On Windows not over uTP: there a datagram sent to a peer
+/// whose port is closed makes the next one *received* fail, and librqbit-utp 0.7.0 (the newest) then
+/// stops for good, saying so every ten seconds. Both again once a version ignores that error, as
+/// librqbit-dht does since 9.1.
+const LISTENER: ListenerMode = if cfg!(windows) { ListenerMode::TcpOnly } else { ListenerMode::TcpAndUtp };
+
 /// How long a torrent starting again waits for the old copy's removal. Long enough for a large
 /// torrent's files on a slow disk; if it is not done by then, starting would race the removal,
 /// so the start fails with an explanation rather than waiting for ever.
@@ -304,7 +310,7 @@ impl Manager {
                     fastresume: true,
                     persistence: Some(SessionPersistenceConfig::Json { folder: Some(dir.clone()) }),
                     listen: Some(ListenerOptions {
-                        mode: ListenerMode::TcpAndUtp,
+                        mode: LISTENER,
                         listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
                         // Ask the router to forward the port, so peers can reach us too.
                         enable_upnp_port_forwarding: port != 0,
