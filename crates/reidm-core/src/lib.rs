@@ -96,6 +96,8 @@ const SPACE_CHECK_EVERY: Duration = Duration::from_secs(10);
 /// download began with answers one in so many times.
 const ASK_AGAIN: u32 = 8;
 const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
+/// How long the browser reIDM names itself after may be quiet before another one takes its place.
+const AGENT_KEPT: Duration = Duration::from_secs(3600);
 /// Queue positions start here, so that *Move to top* has room below them for a very long time
 /// before the list has to be numbered again.
 const ORDER_BASE: u64 = 1 << 32;
@@ -225,16 +227,6 @@ pub enum Delete {
     Trash,
     /// Deleted for good.
     ForGood,
-}
-
-/// A connection refused by a busy server left its range to the others at once, its retries unused.
-#[derive(Debug)]
-struct GaveWay;
-
-impl std::fmt::Display for GaveWay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("left to the other connections")
-    }
 }
 
 /// A connection that stopped because its download's number of connections was lowered. Not a
@@ -452,6 +444,19 @@ fn trash_or_keep(path: &Path) {
         tracing::warn!("{} could not be moved to the Trash ({e}); it is left where it is", path.display());
     }
 }
+
+/// A connection that was turned away and leaves its range to the others, with the reason. Two may
+/// leave at the same moment, each for the other: the last one then stays.
+#[derive(Debug)]
+struct Yielded(anyhow::Error);
+
+impl std::fmt::Display for Yielded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "left to the other connections: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for Yielded {}
 
 /// The shared state of one running download: which ranges exist, and how many connections are
 /// still working on them.
@@ -729,6 +734,8 @@ struct Inner {
     saving_settings: Mutex<()>,
     /// What was running or waiting its turn when reIDM last stopped; see [`Manager::carry_on`].
     interrupted: Mutex<Vec<u64>>,
+    /// When the browser in `Settings::browser_agent` last checked in.
+    agent_heard: Mutex<Option<Instant>>,
     /// The service looks for downloads to try again (see `again.rs`): nobody else does.
     watching: AtomicBool,
     /// Archives being extracted now.
@@ -1313,6 +1320,7 @@ impl Manager {
             settings: Mutex::new(settings),
             saving_settings: Mutex::default(),
             interrupted: Mutex::new(interrupted),
+            agent_heard: Mutex::default(),
             watching: AtomicBool::default(),
             extracting: Default::default(),
             http: RwLock::new(http),
@@ -1475,14 +1483,21 @@ impl Manager {
     }
 
     /// The browser with reIDM's extension calls itself `agent`: so does reIDM from now on, for
-    /// links that come without a name of their own.
+    /// links that come without a name of their own. With two browsers, the first one heard stays:
+    /// taking turns would write the settings and make a new client at every check-in.
     pub fn browser_agent(&self, agent: &str) -> Result<()> {
         if !agent.starts_with("Mozilla/") || !settings::is_header(agent) {
             return Ok(());
         }
         {
+            let mut heard = self.0.agent_heard.lock().unwrap();
             let mut s = self.0.settings.lock().unwrap();
-            if s.browser_agent == agent {
+            let same = s.browser_agent == agent;
+            if !same && heard.is_some_and(|t| t.elapsed() < AGENT_KEPT) {
+                return Ok(());
+            }
+            *heard = Some(Instant::now());
+            if same {
                 return Ok(());
             }
             s.browser_agent = agent.to_string();
@@ -2843,6 +2858,11 @@ impl Manager {
             let st = match res {
                 Ok(true) => Status::Done,
                 Ok(false) => Status::Paused,
+                // Told to stop at that very moment: it has stopped, and starts when it is told to.
+                Err(e) if live.cancel.asked.load(Ordering::SeqCst) && trouble::may_pass(&e) => {
+                    tracing::info!("download {id}: {e:#}, as it was being stopped");
+                    Status::Paused
+                }
                 Err(e) => {
                     tracing::warn!("download {id} failed: {e:#}");
                     again = me.next_try(id, &e);
@@ -3549,12 +3569,10 @@ impl Manager {
                     }
                     continue;
                 }
-                // It gave its range back at once because others were working. They may all have
-                // done so in the same moment: whoever is left stays, and tries again as it would
-                // have alone.
-                if p.workers == 1 && e.is::<GaveWay>() && !ctx.live.cancel.load(Ordering::SeqCst) {
-                    continue;
-                }
+                let (e, yielded) = match e.downcast::<Yielded>() {
+                    Ok(Yielded(e)) => (e, true),
+                    Err(e) => (e, false),
+                };
                 p.workers -= 1;
                 // While other connections are still working, a refused or broken one hands its
                 // range back and bows out: many servers cap connections per client, and carrying
@@ -3569,6 +3587,12 @@ impl Manager {
                     drop(p);
                     tracing::info!("download {}: dropping a connection ({e:#}); {working} still working", ctx.id);
                     return Ok(());
+                }
+                if yielded && !ctx.live.cancel.load(Ordering::SeqCst) {
+                    p.workers += 1;
+                    // All were refused, so it isn't their number (see `Plan::refused`).
+                    p.refused = None;
+                    continue;
                 }
                 return Err(e);
             }
@@ -3633,7 +3657,7 @@ impl Manager {
                             (p.both, p.workers <= 1)
                         };
                         if both && !alone {
-                            return Err(e);
+                            return Err(Yielded(e).into());
                         }
                         attempt += 1;
                         if !both || ctx.opts.out_of_retries(attempt) {
@@ -3649,7 +3673,7 @@ impl Manager {
                     if is_busy(&e) {
                         let mut p = ctx.live.plan.lock().unwrap();
                         if p.workers > 1 {
-                            return Err(e.context(GaveWay));
+                            return Err(Yielded(e).into());
                         }
                         // Alone and refused all the same: it isn't their number.
                         p.refused = None;
@@ -3659,7 +3683,7 @@ impl Manager {
                         }
                     }
                     if is_forbidden(&e) && ctx.live.plan.lock().unwrap().served > 0 {
-                        return Err(e);
+                        return Err(Yielded(e).into());
                     }
                     attempt += 1;
                     if ctx.opts.out_of_retries(attempt) {
