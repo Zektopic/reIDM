@@ -39,6 +39,7 @@ reidm <command> [options]
 | [`remote`](#remote) | yes | remote control from a phone |
 | [`aria2`](#aria2), [`click-n-load`](#click-n-load) | yes | answer aria2 programs, and Click'n'Load |
 | [`mcp`](#mcp) | starts it | serve reIDM to an AI agent |
+| [`tools`](#tools) | yes | the programs videos are fetched with, their versions, and `--update` |
 | [`update-check`](#update-check) | no | look for a newer release |
 | [`install-host`, `uninstall-host`](#install-host-uninstall-host) | no | register the browser helper |
 

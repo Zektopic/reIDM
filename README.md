@@ -56,7 +56,14 @@ and earlier you can also right-click the app and choose **Open**). For videos ab
 
 **Debian, Ubuntu and systems made from them (x64).** `sudo apt install ./reidm_<version>-1_amd64.deb`
 
-**Other Linux systems, and ARM.** There is no package yet: [build it](docs/BUILDING.md), or run it without
+**Fedora, openSUSE and their relatives (x64).** `sudo dnf install ./reidm-<version>-1.x86_64.rpm`, or
+`sudo zypper install --allow-unsigned-rpm ./reidm-<version>-1.x86_64.rpm`
+
+**Arch and other Linux systems (x64, glibc 2.35 or newer).** Unpack `reidm-<version>-linux-x64.tar.gz` and run
+`./install.sh` in it. It installs reIDM for you alone, in `~/.local`, without administrator rights;
+`./install.sh --uninstall` removes it.
+
+**Linux on ARM.** There is no package yet: [build it](docs/BUILDING.md), or run it without
 a window [in Docker](docs/SERVER.md#in-docker).
 
 ### Connect your browser
