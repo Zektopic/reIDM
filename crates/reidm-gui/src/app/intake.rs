@@ -65,7 +65,7 @@ impl ClipboardWatcher {
 
 /// How long the buttons of a dialog that something outside opened do nothing: it comes up by
 /// itself, perhaps right under a click that was meant for something else.
-const LOOK_FIRST: Duration = Duration::from_millis(800);
+const LOOK_FIRST: Duration = Duration::from_millis(if cfg!(test) { 600_000 } else { 800 });
 
 impl App {
     /// Put text on the clipboard, and remember it was the window's own, so watching the

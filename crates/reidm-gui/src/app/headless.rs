@@ -388,7 +388,7 @@ fn what_comes_from_outside_waits_in_a_dialog_of_its_own() {
     assert!(!w.app.add.open && w.app.torrent.open);
     w.click(w.at("Download all"));
     assert!(!w.shows("service is not running"), "nothing was sent");
-    std::thread::sleep(Duration::from_millis(900));
+    w.app.torrent.works_from = Some(Instant::now()); // set, not waited for: a slow machine's frames take longer
     w.settle();
     w.click(w.at("Download all"));
     w.wait_for("service is not running"); // a moment later they do
