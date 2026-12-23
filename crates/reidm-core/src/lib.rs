@@ -9,6 +9,7 @@ mod again;
 pub mod backup;
 mod carry_on;
 pub mod category;
+mod certs;
 pub mod checksum;
 pub mod debrid;
 mod disk;
@@ -16,6 +17,7 @@ mod encoding;
 pub mod extract;
 pub mod feeds;
 mod follow;
+mod forget;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -25,11 +27,14 @@ mod limiter;
 pub mod listfile;
 pub mod lists;
 pub mod media;
+pub mod metalink;
+mod mirrors;
 pub mod network;
 pub mod pages;
 pub mod play;
 pub mod power;
 pub mod queue;
+mod relocate;
 pub mod rules;
 pub mod schedule;
 pub mod shared;
@@ -38,18 +43,23 @@ mod settings;
 pub mod signin;
 mod space;
 mod store;
+mod sysproxy;
 pub mod text;
+pub mod tools;
 pub mod torrent;
 mod trouble;
 pub mod update;
+mod webseed;
 
 pub use again::Retry;
 pub use category::Category;
+pub use certs::{AllowedCertificate, RefusedCertificate};
 pub use checksum::Checksum;
 pub use disk::raise_open_files;
 pub use follow::SiteCookie;
 pub use power::WhenDone;
 pub use queue::Move;
+pub use relocate::Relocation;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
 pub use signin::SignIn;
@@ -145,6 +155,9 @@ pub struct Request {
     /// Where the browser started from, when redirects led it to `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// Other addresses of the same file, for when this one gives up: see [`mirrors`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
 }
 
 /// The address a link on a page had, before the server sent the browser on to one that may be
@@ -413,6 +426,9 @@ pub struct Item {
     /// A finished archive's extraction, when there has been one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extracted: Option<extract::Extraction>,
+    /// The finished file is on its way to another folder, or didn't get there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Relocation>,
     /// Where the unfinished data is, once there is some. Recorded rather than worked out again
     /// each time, so that changing the temporary folder (or losing the settings) does not start
     /// every unfinished download again from nothing and leave its old data behind. Lists from
@@ -801,6 +817,8 @@ struct Inner {
     watching: AtomicBool,
     /// Archives being extracted now.
     extracting: std::sync::atomic::AtomicUsize,
+    /// Finished files being copied to another drive.
+    moves: Mutex<relocate::Moves>,
     /// Built from the settings (proxy, time limits), and built again when they change. A
     /// running download takes the new one for its next connection.
     http: RwLock<reqwest::Client>,
@@ -810,8 +828,10 @@ struct Inner {
     limiter: Arc<Limiter>,
     /// A download waiting for the browser to supply a fresh address, and until when.
     refresh: Mutex<Option<(u64, Instant)>>,
-    /// The BitTorrent session, started by the first torrent.
-    torrents: tokio::sync::OnceCell<Arc<librqbit::Session>>,
+    torrents: torrent::Engine,
+    /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
+    /// added in the same moment get one number, and the second takes the first one's place.
+    adding_torrent: tokio::sync::Mutex<()>,
     /// The torrent limits last given to the engine. Setting the same value again rebuilds the
     /// engine's token buckets with a fresh burst, so the 500 ms share update must not repeat one
     /// (the sentinel is a value no limit can take).
@@ -1223,6 +1243,10 @@ fn scheduler_mark(prev: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> ch
 
 /// The client every request reIDM makes goes through, built from the settings.
 fn http_client(s: &Settings) -> Result<reqwest::Client> {
+    Ok(http_builder(s)?.build()?)
+}
+
+pub(crate) fn http_builder(s: &Settings) -> Result<reqwest::ClientBuilder> {
     let b = reqwest::Client::builder()
         // A request that says who sent the link, or a service's own, keeps its own.
         .user_agent(s.agent())
@@ -1240,7 +1264,9 @@ fn http_client(s: &Settings) -> Result<reqwest::Client> {
         // compressed response to a range request cannot be decoded at all.
         .no_gzip()
         .no_brotli();
-    Ok(s.proxy.configure(b)?.build()?)
+    // Without any, TLS stays entirely the HTTP library's business.
+    let b = if s.allowed_certificates.is_empty() { b } else { b.use_preconfigured_tls(certs::tls(&s.allowed_certificates, None)?) };
+    s.proxy.configure(b)
 }
 
 /// A size as people read it: `1.5 GiB`.
@@ -1371,6 +1397,9 @@ impl Manager {
             if matches!(it.extracted, Some(extract::Extraction::Running)) {
                 it.extracted = Some(extract::Extraction::Failed { error: "reIDM was closed while extracting it; extract it again".into() });
             }
+            if it.is_moving() {
+                it.moving = Some(Relocation::cut_off());
+            }
             // Anything that was running when we last exited is now paused, and what it was busy
             // with is over. The service starts it again; whoever else opens a list (`reidm get`)
             // starts only what it was asked for.
@@ -1424,11 +1453,13 @@ impl Manager {
             agent_heard: Mutex::default(),
             watching: AtomicBool::default(),
             extracting: Default::default(),
+            moves: Mutex::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
             limiter,
             refresh: Mutex::new(None),
-            torrents: tokio::sync::OnceCell::new(),
+            torrents: Default::default(),
+            adding_torrent: Default::default(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
@@ -1470,6 +1501,21 @@ impl Manager {
     /// Extract a finished archive into a folder beside it, in the background; its progress and
     /// outcome are the item's [`Item::extracted`]. Refused for what isn't a finished archive.
     pub fn extract(&self, id: u64) -> Result<()> {
+        self.extract_with(id, None, false)
+    }
+
+    /// [`Manager::extract`] with this archive's own password, tried before the saved ones;
+    /// `remember` saves it with them if it fits.
+    pub fn extract_with(&self, id: u64, password: Option<String>, remember: bool) -> Result<()> {
+        self.begin_extracting(id, password, remember, false)
+    }
+
+    /// `auto`: because it has finished, not because somebody asked.
+    fn begin_extracting(&self, id: u64, password: Option<String>, remember: bool, auto: bool) -> Result<()> {
+        let given = password.filter(|p| !p.is_empty());
+        if let Some(p) = &given {
+            settings::check_archive_password(p)?;
+        }
         let (path, url, referer) = {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
@@ -1484,6 +1530,9 @@ impl Manager {
             }
             if matches!(it.extracted, Some(extract::Extraction::Running)) {
                 bail!("it is being extracted already");
+            }
+            if it.is_moving() {
+                bail!("it is being moved to another folder: extract it when it is there");
             }
             if !it.path.is_file() {
                 bail!("{} is no longer there", it.path.display());
@@ -1500,15 +1549,20 @@ impl Manager {
             let _under_way = under_way;
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
-            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
-                Ok((folder, files)) => {
+            let passwords: Vec<String> = given.iter().cloned().chain(me.settings().archive_passwords).collect();
+            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref(), &passwords) {
+                Ok(extract::Extracted { folder, files, password, whole }) => {
+                    if let Some(p) = given.filter(|_| remember && password == Some(0)) {
+                        me.remember_archive_password(p);
+                    }
                     // What came out of a download came from the internet as much as the
                     // archive did. Without its mark, a program inside would run unwarned.
                     if me.settings().mark_downloads {
                         disk::mark_tree(&folder, &url, referer.as_deref());
                     }
                     tracing::info!("download {id}: extracted {files} file(s) into {}", folder.display());
-                    extract::Extraction::Done { folder, files }
+                    let trashed = auto && whole && files > 0 && me.settings().extract_then_trash && me.trash_archive(id, &path, &folder, files);
+                    extract::Extraction::Done { folder, files, trashed }
                 }
                 Err(e) => {
                     tracing::warn!("download {id}: extraction failed: {e:#}");
@@ -1521,6 +1575,49 @@ impl Manager {
             me.save();
         });
         Ok(())
+    }
+
+    /// Everything in the archive at `path` came out into `folder`: move it to the Trash, all its
+    /// volumes. Other downloads of the list may be volumes, and get to know where their files went.
+    /// False when the archive itself is still there.
+    fn trash_archive(&self, id: u64, path: &Path, folder: &Path, files: usize) -> bool {
+        let volumes = extract::volumes(path);
+        // The first last: while it is there, nothing says that the archive is gone.
+        for v in volumes.iter().rev() {
+            // On Windows an antivirus may be looking at a file just written.
+            let waits = [0, 2, 5, 15];
+            let r = waits.iter().find_map(|s| {
+                std::thread::sleep(Duration::from_secs(*s));
+                match disk::to_trash(v) {
+                    Err(_) if cfg!(windows) && *s != 15 => None,
+                    r => Some(r),
+                }
+            });
+            if let Some(Err(e)) = r {
+                tracing::warn!("download {id}: {} could not be moved to the Trash ({e}); it is left where it is", v.display());
+                return false;
+            }
+        }
+        let mut db = self.0.db.lock().unwrap();
+        let others: Vec<u64> = db.items.values().filter(|i| i.id != id && i.status == Status::Done && volumes.contains(&i.path)).map(|i| i.id).collect();
+        for o in others {
+            if let Some(it) = db.items.get_mut(&o) {
+                it.extracted = Some(extract::Extraction::Done { folder: folder.to_path_buf(), files, trashed: true });
+            }
+        }
+        true
+    }
+
+    fn remember_archive_password(&self, p: String) {
+        {
+            let mut s = self.0.settings.lock().unwrap();
+            // The one used last is the likeliest next time.
+            s.archive_passwords.retain(|q| *q != p);
+            s.archive_passwords.insert(0, p);
+        }
+        if let Err(e) = self.save_settings() {
+            tracing::warn!("the archive password could not be saved: {e:#}");
+        }
     }
 
     /// What has been learnt about servers' connection limits, host by host.
@@ -1560,6 +1657,12 @@ impl Manager {
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the temporary folder", d.display()))?;
         }
+        if let Some(d) = patch.torrent_dir.as_ref().filter(|d| !d.as_os_str().is_empty()) {
+            if !d.is_absolute() {
+                bail!("the torrents' folder must be a full path, not {}", d.display());
+            }
+            std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the torrents' folder", d.display()))?;
+        }
         if patch.debrid.is_some() {
             self.0.debrid_hosts.clear();
         }
@@ -1575,6 +1678,7 @@ impl Manager {
             s.effective_limit()
         };
         self.0.limiter.set_rate(limit);
+        self.torrents_switched();
         self.torrent_limits();
         self.0.stats.set_keep(self.0.settings.lock().unwrap().keep_statistics);
         self.queues_changed();
@@ -1947,6 +2051,9 @@ impl Manager {
         if req.torrent.is_none() && req.media.is_none() && torrent::is_torrent_url(&req.url) {
             req.torrent = Some(TorrentRequest::default());
         }
+        if req.torrent.is_some() {
+            self.torrents_allowed()?;
+        }
         let torrent_ok = req.torrent.is_some() && u.scheme() == "magnet";
         let ftp_ok = matches!(u.scheme(), "ftp" | "ftps") && req.media.is_none() && req.torrent.is_none();
         if ftp_ok {
@@ -1955,6 +2062,7 @@ impl Manager {
         if !matches!(u.scheme(), "http" | "https") && !torrent_ok && !ftp_ok {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
+        req.tidy_mirrors();
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
                 bail!("a checksum can only be checked for a single file downloaded from a web address, not a video or a torrent");
@@ -1967,6 +2075,9 @@ impl Manager {
             }
             if m.audio.as_deref().is_some_and(|a| !media::AUDIO_FORMATS.contains(&a)) {
                 bail!("not an audio format reIDM converts to: {:?}", m.audio);
+            }
+            if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
+                bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
             }
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
@@ -1989,6 +2100,7 @@ impl Manager {
             let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
+                _ if req.torrent.is_some() => s.torrent_folder_for(&hint),
                 _ => s.folder_for(&hint),
             });
             (dir, rule.and_then(|r| r.queue))
@@ -2021,6 +2133,9 @@ impl Manager {
             // As may a checksum, given the second time round.
             if it.request.checksum.is_none() && req.checksum.is_some() && it.status != Status::Done {
                 it.request.checksum = req.checksum.take();
+            }
+            if it.request.mirrors.is_empty() {
+                it.request.mirrors = std::mem::take(&mut req.mirrors);
             }
             if running.is_none() {
                 // The usual reason a download stopped is an expired session, and clicking the
@@ -2105,6 +2220,7 @@ impl Manager {
             note: None,
             torrent: None,
             extracted: None,
+            moving: None,
             part: None,
             encoding: None,
             replace: false,
@@ -2315,6 +2431,9 @@ impl Manager {
         {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get_mut(&id).ok_or_else(|| anyhow!("no such download {id}"))?;
+            if it.is_moving() {
+                bail!("its file is being moved to another folder: stop that first, or wait for it");
+            }
             self.reset_item(it, &mut fx);
         }
         self.apply(fx);
@@ -2331,6 +2450,8 @@ impl Manager {
         it.checksum_ok = None;
         it.waiting_for_space = false;
         it.retry = None;
+        it.moving = None;
+        it.extracted = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;
@@ -2791,6 +2912,7 @@ impl Manager {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let now = chrono::Local::now().naive_local();
                 let s = me.settings();
+                me.forget_finished();
                 // *Download Later*'s schedule, then each named queue's.
                 let schedules = std::iter::once((DEFAULT_QUEUE, "Download Later".to_string(), s.schedule.clone())).chain(s.queues.iter().map(|q| (q.id, q.name.clone(), q.schedule.clone())));
                 // Feeds whose time has come, each checked on its own.
@@ -2969,16 +3091,9 @@ impl Manager {
         // Checked while the download carries on: a link that turns out to be some other file
         // leaves it exactly as it was.
         let item = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
-        let mut req = item.request.clone();
-        // What signs in at the old site is nobody else's business. (The page the link was on is
-        // still where it was, and many servers want to hear of it.)
-        let old = url::Url::parse(&req.url).ok();
-        if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
-            req.hide_secrets();
-        }
+        let mut req = item.request.moved_to(&u);
         // The new address comes from elsewhere than the old one's.
         req.origin = new.origin;
-        req.url = u.to_string();
         if new.referer.is_some() {
             req.referer = new.referer;
         }
@@ -3056,7 +3171,13 @@ impl Manager {
             me.save();
             let began = Instant::now();
             // A panic would leave the download running for ever, and its place taken.
-            let res = std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again")));
+            let mut tried = mirrors::Tried::default();
+            let res = loop {
+                match std::panic::AssertUnwindSafe(me.run(id, live.clone())).catch_unwind().await.unwrap_or_else(|_| Err(anyhow!("reIDM made a mistake with this download (its log says where); resume it to try again"))) {
+                    Err(e) if me.on_to_mirror(id, &live, &e, &mut tried).await => {}
+                    r => break r,
+                }
+            };
             let took = began.elapsed().as_secs();
             let mut again = None;
             let st = match res {
@@ -3136,7 +3257,7 @@ impl Manager {
             if done && me.settings().extract_archives {
                 let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
                 if auto {
-                    if let Err(e) = me.extract(id) {
+                    if let Err(e) = me.begin_extracting(id, None, false, true) {
                         tracing::warn!("download {id}: not extracted: {e:#}");
                     }
                 }

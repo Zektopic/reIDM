@@ -36,6 +36,40 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: deb, path: "dist/*" }
 
+  # The plain archive and the RPM. On GitHub's oldest Ubuntu, for the glibc: programs built with one run on
+  # systems with the same or a newer one (2.35: Debian 12, Fedora 36, Ubuntu 22.04 and later).
+  linux-packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libxcb1-dev libx11-dev \
+            libgl1-mesa-dev libfontconfig1-dev pkg-config
+      - run: cargo build --release --locked
+      - name: Archive and RPM
+        run: |
+          V="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || V="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)-dev"
+          packaging/linux/make-archive.sh "$V" target/release dist
+          cargo install cargo-generate-rpm --locked --version 0.21.1
+          cargo generate-rpm -p crates/reidm --auto-req builtin -o dist/
+      # As somebody else's computer would: installed, asked its version, and the service up for a moment.
+      - name: Install the RPM on Fedora and the archive on Arch
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -ec '
+            dnf install -y /dist/*.rpm; reidm --version; timeout 5 reidm daemon || [ $? = 124 ]'
+          docker run --rm -v "$PWD/dist:/dist:ro" archlinux:latest sh -ec '
+            tar -xzf /dist/*-linux-x64.tar.gz -C /tmp; /tmp/reidm-*/install.sh
+            ~/.local/bin/reidm --version; timeout 5 ~/.local/bin/reidm daemon || [ $? = 124 ]
+            list=~/.local/share/reidm/downloads.json; touch "$list"
+            /tmp/reidm-*/install.sh --uninstall; [ -e "$list" ] && [ ! -e ~/.local/bin/reidm ]'
+      - uses: actions/upload-artifact@v7
+        with: { name: linux-packages, path: "dist/*" }
+
   windows-exe:
     runs-on: windows-2022
     steps:
@@ -165,7 +199,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-deb, windows-exe, macos-dmg]
+    needs: [linux-deb, linux-packages, windows-exe, macos-dmg]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -180,6 +214,8 @@ jobs:
         run: |
           PRE=""
           case "$REF_NAME" in *-*) PRE="--prerelease" ;; esac
+          # Every file's SHA-256, for `sha256sum -c SHA256SUMS`.
+          (cd dist && find . -maxdepth 1 -type f -printf '%P\0' | sort -z | xargs -0 sha256sum -- > ../SHA256SUMS && mv ../SHA256SUMS .)
           ls -la dist
           # Files only: artifact folders come along with the downloads, and a release asset
           # cannot be a directory.
@@ -191,9 +227,12 @@ jobs:
           * `reIDM-setup-*.exe` – Windows installer (the app, the browser extension, native hosts, start at login)
           * `reIDM-*-windows-x64-portable.zip` – Windows, portable: unzip anywhere (a USB stick); it keeps everything in its folder and registers nothing
           * `reidm_*_amd64.deb` – Debian/Ubuntu (desktop entry, the browser extension, native hosts, systemd user unit)
+          * `reidm-*.x86_64.rpm` – Fedora, openSUSE and their relatives: the same as the `.deb`
+          * `reidm-*-linux-x64.tar.gz` – any other Linux (glibc 2.35 or newer): unpack it and run `./install.sh`, which needs no administrator rights
           * `reIDM-*-universal.dmg` – macOS app bundle (Intel + Apple silicon; drag it to Applications; ad-hoc signed unless a Developer ID is configured)
           * `reidm-extension-*.zip` – the browser extension on its own, for Chrome, Edge, Brave, Vivaldi and Opera
           * `reidm-extension-firefox-*.zip` – the same extension for Firefox 115 and later (load it from about:debugging, or sign it for a permanent install)
+          * `SHA256SUMS` – the checksums of all of them: `sha256sum -c --ignore-missing SHA256SUMS`
 
           Install the app, then load the extension once: open the reIDM window and choose Help › Browser integration.
           The window is a front-end for the background service, so downloads keep running when it is closed.

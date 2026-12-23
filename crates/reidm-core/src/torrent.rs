@@ -41,6 +41,11 @@ const METADATA_WAIT: Duration = Duration::from_secs(30 * 60);
 /// download waiting for as long as they are in the list.
 const STEPS_ASIDE_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 * 60 });
 
+/// A torrent that has brought nothing for this long is fetched from its web seeds, if it has any.
+const WEB_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+/// When web seeds that had nothing are asked again.
+const WEB_AGAIN: Duration = Duration::from_secs(10 * 60);
+
 /// What to download of a torrent; on [`Request::torrent`]. The request's URL is the magnet link,
 /// or the address of the `.torrent` file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -74,6 +79,9 @@ pub struct TorrentStatus {
     pub(crate) counted: u64,
     /// Peers connected now.
     pub peers: u32,
+    /// How long it has been shared, in seconds, since it was finished or *Seed again*.
+    #[serde(default, skip_serializing_if = "crate::is_zero")]
+    pub seeded_secs: u64,
     /// Sharing it with others now that it is complete.
     pub seeding: bool,
     pub files: Vec<TorrentFile>,
@@ -97,7 +105,26 @@ pub struct TorrentInfo {
     pub size: u64,
 }
 
-fn is_magnet(url: &str) -> bool {
+/// The BitTorrent session: started by the first torrent, ended when torrents are switched off.
+#[derive(Default)]
+pub(crate) struct Engine(std::sync::Mutex<Arc<tokio::sync::OnceCell<Arc<Session>>>>);
+
+impl Engine {
+    fn cell(&self) -> Arc<tokio::sync::OnceCell<Arc<Session>>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn get(&self) -> Option<Arc<Session>> {
+        self.cell().get().cloned()
+    }
+
+    /// The session, if there is one, which is no longer the one in use.
+    fn take(&self) -> Option<Arc<Session>> {
+        std::mem::take(&mut *self.0.lock().unwrap()).get().cloned()
+    }
+}
+
+pub(crate) fn is_magnet(url: &str) -> bool {
     url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
 
@@ -284,11 +311,47 @@ impl Manager {
         read_capped(accepted(r)?, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
     }
 
+    /// Fails when torrents are switched off.
+    pub(crate) fn torrents_allowed(&self) -> Result<()> {
+        if !self.0.settings.lock().unwrap().torrents {
+            bail!("torrents are switched off in reIDM (Options › Torrents)");
+        }
+        Ok(())
+    }
+
+    /// After a change of the settings: with torrents switched off, end the engine and all that it
+    /// does. The torrents being downloaded stop as if paused; what was shared no longer is.
+    pub(crate) fn torrents_switched(&self) {
+        if self.torrents_allowed().is_ok() {
+            return;
+        }
+        let Some(s) = self.0.torrents.take() else { return };
+        // The next session is told its limits anew.
+        self.0.torrent_up_bps.store(u64::MAX, Ordering::Relaxed);
+        self.0.torrent_down_bps.store(u64::MAX, Ordering::Relaxed);
+        {
+            let mut db = self.0.db.lock().unwrap();
+            let live = self.0.live.lock().unwrap();
+            let theirs: Vec<u64> = db.items.values().filter(|i| i.request.torrent.is_some()).map(|i| i.id).collect();
+            for id in theirs {
+                if let Some(l) = live.get(&id) {
+                    l.cancel.set();
+                }
+                if let Some(t) = db.items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
+                    t.seeding = false;
+                    t.peers = 0;
+                }
+            }
+        }
+        tracing::info!("torrents are switched off; the torrent engine ends");
+        tokio::spawn(async move { s.stop().await });
+    }
+
     /// At start-up: if the list has torrents still seeding, start the session so they carry on.
     /// (Unfinished ones start with their turn in the queue.)
     pub async fn resume_seeding(&self) {
         let seeding = self.0.db.lock().unwrap().items.values().any(|i| i.status == Status::Done && i.torrent.as_ref().is_some_and(|t| t.seeding));
-        if seeding {
+        if seeding && self.torrents_allowed().is_ok() {
             if let Err(e) = self.session().await {
                 tracing::warn!("torrents can't seed: {e:#}");
             }
@@ -297,9 +360,9 @@ impl Manager {
 
     /// The torrent session, started the first time a torrent needs it.
     pub(crate) async fn session(&self) -> Result<Arc<Session>> {
-        let init = self
-            .0
-            .torrents
+        self.torrents_allowed()?;
+        let cell = self.0.torrents.cell();
+        let init = cell
             .get_or_try_init(|| async {
                 let settings = self.settings();
                 let dir = self.data_dir().join("torrents");
@@ -340,10 +403,10 @@ impl Manager {
                 };
                 self.reconcile(&session).await;
                 // The background work holds the manager weakly, and ends with it.
-                let me = Arc::downgrade(&self.0);
-                tokio::spawn(async move { watch_seeding(me).await });
-                let me = Arc::downgrade(&self.0);
-                tokio::spawn(async move { share_the_limit(me).await });
+                let (me, s) = (Arc::downgrade(&self.0), Arc::downgrade(&session));
+                tokio::spawn(async move { watch_seeding(me, s).await });
+                let (me, s) = (Arc::downgrade(&self.0), Arc::downgrade(&session));
+                tokio::spawn(async move { share_the_limit(me, s).await });
                 anyhow::Ok(session)
             });
         // Nothing else in reIDM can cancel this; without a limit a network stack that never
@@ -352,6 +415,11 @@ impl Manager {
         let s = tokio::time::timeout(OP_WAIT, init)
             .await
             .map_err(|_| anyhow!("the torrent engine did not start within {}s", OP_WAIT.as_secs()))??;
+        // Switched off while it started: nobody else knows of it.
+        if let Err(e) = self.torrents_allowed() {
+            s.stop().await;
+            return Err(e);
+        }
         Ok(s.clone())
     }
 
@@ -529,7 +597,7 @@ impl Manager {
         }
 
         let known = item.torrent.as_ref().and_then(|t| Self::handle(&s, &t.info_hash));
-        let handle = match known {
+        let mut handle = match known {
             // One that failed (its disk filled, say) is added again over its files: the engine
             // would otherwise reopen them under the rules it was first added with.
             Some(h) if matches!(h.stats().state, librqbit::TorrentStatsState::Error) => {
@@ -554,6 +622,11 @@ impl Manager {
         let mut last_save = Instant::now();
         let mut last_space = Instant::now();
         let mut last_moved = (Instant::now(), 0);
+        // Its copies on web sites, for when nobody shares it: fetched on the side, while peers may
+        // still turn up. Dropped with this run, which stops it.
+        let seeds = handle.with_metadata(|m| crate::webseed::seeds_of(&m.torrent_bytes, &item.request.url)).unwrap_or_default();
+        let (mut web, got) = (tokio::task::JoinSet::new(), Arc::new(AtomicU64::new(0)));
+        let mut web_from = Instant::now();
         loop {
             // reIDM doesn't see the torrent engine's writes, so it looks at the space now and then.
             if last_space.elapsed() >= crate::SPACE_CHECK_EVERY {
@@ -583,14 +656,46 @@ impl Manager {
                 bounded(s.unpause(&handle)).await?;
             }
             self.record(id, &st);
-            live.progress.store(st.progress_bytes, Ordering::Relaxed);
+            match web.try_join_next() {
+                Some(Ok(Ok(n))) if n > 0 => {
+                    tracing::info!("download {id}: {n} piece(s) came from its web site; checking them");
+                    // The engine takes nothing on trust, and looks at what is there when it is
+                    // given the torrent.
+                    let _ = bounded(s.delete(librqbit::api::TorrentIdOrHash::Id(handle.id()), false)).await;
+                    let now = self.get(id).context("the download was removed")?;
+                    match self.add_to_session(id, &live, &s, &now).await? {
+                        Some(h) => handle = h,
+                        None => return Ok(false),
+                    }
+                    got.store(0, Ordering::Relaxed);
+                    last_moved.0 = Instant::now();
+                    continue;
+                }
+                Some(r) => {
+                    if let Ok(Err(e)) = r {
+                        tracing::info!("download {id}: no copy on the web to be had: {e:#}");
+                    }
+                    got.store(0, Ordering::Relaxed);
+                    web_from = Instant::now() + WEB_AGAIN;
+                }
+                None => {}
+            }
+            if web.is_empty() && !seeds.is_empty() && !st.finished && last_moved.0.elapsed() >= WEB_AFTER && Instant::now() >= web_from {
+                if let Some(work) = crate::webseed::Work::of(&s, &handle, seeds.clone()) {
+                    let (me, live, got) = (self.clone(), live.clone(), got.clone());
+                    web.spawn(async move { me.fetch_from_web_seeds(id, &live, work, &got).await });
+                }
+            }
+            let moved = st.progress_bytes + got.load(Ordering::Relaxed);
+            live.progress.store(moved.min(st.total_bytes), Ordering::Relaxed);
             // Checking what is on disk is work too, and ends by itself.
-            if st.progress_bytes != last_moved.1 || matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }) {
-                last_moved = (Instant::now(), st.progress_bytes);
+            if moved != last_moved.1 || matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }) {
+                last_moved = (Instant::now(), moved);
             }
             self.step_aside(id, &live, last_moved.0.elapsed() >= STEPS_ASIDE_AFTER);
             let note = match &st.state {
                 librqbit::TorrentStatsState::Initializing { .. } => Some("checking what is already on disk"),
+                _ if got.load(Ordering::Relaxed) > 0 => Some("nobody is sharing it: fetching it from the web site that has a copy"),
                 _ if st.progress_bytes == 0 && peers_of(&st) == 0 => Some("looking for peers"),
                 _ => None,
             };
@@ -649,11 +754,22 @@ impl Manager {
                 Some(self.fetch_torrent_file(&item.request).await?)
             }
         };
+        let extra = self.settings().torrent_trackers;
+        let mut lent = false;
         let add = match bytes {
             Some(b) => AddTorrent::from_bytes(b),
             None => {
                 self.set_note(id, Some("asking peers for the torrent"));
-                AddTorrent::from_url(url.to_string())
+                // Whether it is private is only known from its description. One that names a
+                // tracker may be, and is announced to no other yet; one that names none has
+                // nowhere of its own to be announced to.
+                if !url.contains("&tr") && !url.contains("?tr") && !extra.is_empty() {
+                    lent = true;
+                    let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
+                    AddTorrent::from_url(extra.iter().fold(url.to_string(), |u, t| format!("{u}&tr={}", enc(t))))
+                } else {
+                    AddTorrent::from_url(url.to_string())
+                }
             }
         };
         let asked = Instant::now();
@@ -675,6 +791,11 @@ impl Manager {
         let AddTorrentResponse::ListOnly(l) = described else { bail!("the torrent could not be read") };
         let hash = hash_hex(&l.info_hash);
         let bytes = l.torrent_bytes.to_vec();
+        let private = l.info.info().private;
+        if private && lent {
+            // Its description now names the trackers from the settings, and no others.
+            bail!("this torrent is private, and its link doesn't say which tracker it belongs to: add its .torrent file, from the site it comes from");
+        }
 
         // The same torrent twice (a magnet link with its hash in base32, the .torrent from
         // another site) would share one transfer and one set of files: removing either with
@@ -757,6 +878,8 @@ impl Manager {
         let opts = AddTorrentOptions {
             output_folder: Some(target.folder.to_string_lossy().into_owned()),
             only_files: selected,
+            // Private torrents are shared by a site's members: other trackers don't hear of them.
+            trackers: (!private).then_some(extra).filter(|t| !t.is_empty()),
             // Only reIDM's own files are ever written over: those of a torrent it began, which
             // it is carrying on. A new torrent's files are created new, and the engine refuses
             // to touch any file that is already there.
@@ -765,8 +888,10 @@ impl Manager {
             ratelimits: librqbit::limits::LimitsConfig { upload_bps: None, download_bps: limit(item.speed_limit.unwrap_or(0)) },
             ..Default::default()
         };
+        let one_at_a_time = self.0.adding_torrent.lock().await;
         let adding = tokio::time::timeout(OP_WAIT, s.add_torrent(AddTorrent::from_bytes(bytes), Some(opts)));
         let Some(added) = unless_stopped(&live.cancel, adding).await else { return Ok(None) };
+        drop(one_at_a_time);
         let added = added.map_err(|_| anyhow!("the torrent engine did not answer within {}s", OP_WAIT.as_secs()))?;
         let added = added.map_err(|e| {
             // Only a file that is already there (the engine's create_new) gets the advice; a
@@ -833,8 +958,12 @@ impl Manager {
                     Some(f) => AddTorrent::from_bytes(read_torrent_file(f)?),
                     None => AddTorrent::from_url(it.request.url.clone()),
                 };
+                // The trackers of the settings, as when it was first added; a magnet link's take none.
+                let public = req.file.as_ref().and_then(|f| read_torrent_file(f).ok()).is_some_and(|b| librqbit::torrent_from_bytes(b.as_slice()).is_ok_and(|t| !t.info.data.private));
+                let trackers = Some(self.settings().torrent_trackers).filter(|t| public && !t.is_empty());
                 let folder = t.folder.clone().or_else(|| it.path.parent().map(Path::to_path_buf)).context("no folder")?;
-                let opts = AddTorrentOptions { output_folder: Some(folder.to_string_lossy().into_owned()), only_files: req.files.clone(), overwrite: true, ..Default::default() };
+                let opts = AddTorrentOptions { output_folder: Some(folder.to_string_lossy().into_owned()), only_files: req.files.clone(), overwrite: true, trackers, ..Default::default() };
+                let _one_at_a_time = self.0.adding_torrent.lock().await;
                 bounded(s.add_torrent(add, Some(opts))).await?.into_handle().context("the torrent could not be added")?
             }
             None => return Ok(()),
@@ -846,7 +975,9 @@ impl Manager {
         }
         if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
             t.seeding = on;
-            if !on {
+            if on {
+                t.seeded_secs = 0;
+            } else {
                 t.peers = 0;
             }
         }
@@ -862,7 +993,7 @@ impl Manager {
         let delete_files = how == Delete::ForGood;
         let hash = t.info_hash.clone();
         let tx = self.mark_forgetting(&hash);
-        let Some(s) = self.0.torrents.get().cloned() else {
+        let Some(s) = self.0.torrents.get() else {
             if delete_files {
                 delete_recorded_files(&t, &item_path);
             }
@@ -987,7 +1118,7 @@ impl Manager {
     /// `….torrent.invalid`. A file changed in the last two seconds may still be being written,
     /// and waits for the next look. Returns how many were added.
     pub async fn check_watched_folder(&self) -> usize {
-        let Some(dir) = self.settings().torrent_watch_dir else { return 0 };
+        let Some(dir) = self.settings().torrent_watch_dir.filter(|_| self.torrents_allowed().is_ok()) else { return 0 };
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.add_watched(&dir)).await.unwrap_or(0)
     }
@@ -1205,17 +1336,43 @@ fn torrent_share(global: u64, torrents: usize, all: usize) -> u64 {
     (global * torrents.max(1) as u64 / all as u64).max(1)
 }
 
+/// Why a torrent has been shared for long enough, if it has: `sent` times its size, for `secs`
+/// seconds, the last `quiet` of them with nobody taking anything.
+fn shared_enough(s: &crate::Settings, sent: f64, secs: u64, quiet: Duration) -> Option<String> {
+    if s.seed_ratio >= 0.0 && sent >= s.seed_ratio {
+        return Some(format!("shared to ratio {}", s.seed_ratio));
+    }
+    if s.seed_hours > 0 && secs >= u64::from(s.seed_hours) * 3600 {
+        return Some(format!("shared for {} hours", s.seed_hours));
+    }
+    (s.seed_idle_minutes > 0 && quiet >= Duration::from_secs(u64::from(s.seed_idle_minutes) * 60)).then(|| format!("nobody took anything of it for {} minutes", s.seed_idle_minutes))
+}
+
+/// How much of the time a torrent was shared may be forgotten by a crash. Written with each look, an
+/// idle one would have the list saved every three seconds.
+const COUNTS_EVERY: Duration = Duration::from_secs(60);
+
 /// Finished torrents that are seeding: keep their numbers current, and stop each once it has
 /// shared as much as the share ratio says. Ends when the manager does.
-async fn watch_seeding(me: std::sync::Weak<Inner>) {
+async fn watch_seeding(me: std::sync::Weak<Inner>, session: std::sync::Weak<Session>) {
     // Those stopped while downloads are held (a metered connection, a data quota used up).
     let mut waiting: HashSet<u64> = HashSet::new();
+    // By download: how long it was shared since that was last written down, what it had sent, and
+    // when that last grew.
+    let mut watched: HashMap<u64, (Duration, u64, Instant)> = HashMap::new();
+    let mut looked = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let Some(inner) = me.upgrade() else { return };
         let m = Manager(inner);
-        let Some(s) = m.0.torrents.get().cloned() else { continue };
-        let ratio = m.0.settings.lock().unwrap().seed_ratio;
+        let Some(s) = m.0.torrents.get().or(session.upgrade()) else { return };
+        // Torrents were switched off; another session has another of these.
+        if !std::ptr::eq(session.as_ptr(), Arc::as_ptr(&s)) {
+            return;
+        }
+        let settings = m.settings();
+        let since = looked.elapsed();
+        looked = Instant::now();
         // Only the seeding ones, picked out under the lock — not a copy of the whole list,
         // every few seconds, for as long as reIDM runs.
         let seeding: Vec<(u64, String)> = m
@@ -1229,6 +1386,7 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
             .filter_map(|i| i.torrent.as_ref().filter(|t| t.seeding).map(|t| (i.id, t.info_hash.clone())))
             .collect();
         let mut changed = false;
+        watched.retain(|id, _| seeding.iter().any(|(s, _)| s == id));
         for (id, hash) in seeding {
             let Some(h) = Manager::handle(&s, &hash) else { continue };
             // Sharing uses the connection as much as downloading does.
@@ -1247,16 +1405,31 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
                 continue;
             }
             changed |= m.record(id, &st);
-            let uploaded = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or(0, |t| t.uploaded);
-            let reached = ratio >= 0.0 && st.total_bytes > 0 && uploaded as f64 >= ratio * st.total_bytes as f64;
-            if reached {
+            let (uploaded, before) = m.0.db.lock().unwrap().items.get(&id).and_then(|i| i.torrent.as_ref()).map_or((0, 0), |t| (t.uploaded, t.seeded_secs));
+            let w = watched.entry(id).or_insert((Duration::ZERO, uploaded, Instant::now()));
+            if uploaded != w.1 || h.is_paused() {
+                (w.1, w.2) = (uploaded, Instant::now());
+            }
+            if !h.is_paused() {
+                w.0 += since;
+            }
+            let secs = before + w.0.as_secs();
+            let enough = if st.total_bytes == 0 { None } else { shared_enough(&settings, uploaded as f64 / st.total_bytes as f64, secs, w.2.elapsed()) };
+            if w.0 >= COUNTS_EVERY || enough.is_some() {
+                if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
+                    t.seeded_secs = secs;
+                }
+                w.0 = Duration::ZERO;
+                changed = true;
+            }
+            if let Some(why) = enough {
                 let _ = bounded(s.pause(&h)).await;
                 if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
                     t.seeding = false;
                     t.peers = 0;
                 }
                 changed = true;
-                tracing::info!("torrent {id} shared to ratio {ratio}; stopped seeding");
+                tracing::info!("torrent {id}: {why}; stopped seeding");
             }
         }
         // Saved only when something changed: an idle seed used to rewrite the list every 3 s.
@@ -1269,13 +1442,17 @@ async fn watch_seeding(me: std::sync::Weak<Inner>) {
 /// Keep the torrents within their share of the global download limit as downloads come and
 /// go, and count what they fetch against the allowance reIDM's own connections draw from, so
 /// those leave room for it. Ends when the manager does.
-async fn share_the_limit(me: std::sync::Weak<Inner>) {
+async fn share_the_limit(me: std::sync::Weak<Inner>, session: std::sync::Weak<Session>) {
     let mut fetched: Option<u64> = None;
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let Some(inner) = me.upgrade() else { return };
         let m = Manager(inner);
-        let Some(s) = m.0.torrents.get().cloned() else { continue };
+        let Some(s) = m.0.torrents.get().or(session.upgrade()) else { return };
+        // Torrents were switched off; another session has another of these.
+        if !std::ptr::eq(session.as_ptr(), Arc::as_ptr(&s)) {
+            return;
+        }
         m.torrent_limits();
         let now = s.stats_snapshot().counters.fetched_bytes;
         if let Some(before) = fetched {
@@ -1349,6 +1526,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_torrent_is_shared_until_the_first_of_its_limits() {
+        let mut s = crate::Settings::new(PathBuf::from("/dl"), 1, 1);
+        let mins = |n: u64| Duration::from_secs(n * 60);
+        assert!(shared_enough(&s, 0.99, 1 << 30, mins(1 << 20)).is_none(), "neither limit is set");
+        assert!(shared_enough(&s, 1.0, 0, mins(0)).unwrap().contains("ratio"));
+        (s.seed_ratio, s.seed_hours, s.seed_idle_minutes) = (-1.0, 2, 30);
+        assert!(shared_enough(&s, 50.0, 7199, mins(29)).is_none());
+        assert!(shared_enough(&s, 0.0, 7200, mins(0)).unwrap().contains("2 hours"));
+        assert!(shared_enough(&s, 0.0, 0, mins(30)).unwrap().contains("30 minutes"));
+    }
+
+    #[test]
     fn torrents_are_recognised() {
         assert!(is_torrent_url("magnet:?xt=urn:btih:abc"));
         assert!(is_torrent_url("MAGNET:?xt=urn:btih:abc"));
@@ -1400,6 +1589,23 @@ mod tests {
         assert!(m.get(1).unwrap().torrent.unwrap().seeding, "it is not over, only waiting");
         m.set_hold(None);
         becomes(false).await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sharing_ends_after_its_hours_and_begins_from_zero_when_asked_again() {
+        let (m, d, h) = sharing("hours").await;
+        m.update_settings(crate::SettingsPatch { seed_ratio: Some(-1.0), seed_hours: Some(2), ..Default::default() }).unwrap();
+        // All but the last seconds of them, from before a restart.
+        m.0.db.lock().unwrap().items.get_mut(&1).unwrap().torrent.as_mut().unwrap().seeded_secs = 7197;
+        let end = Instant::now() + Duration::from_secs(25);
+        while m.get(1).unwrap().torrent.unwrap().seeding {
+            assert!(Instant::now() < end, "still shared: {:?}", m.get(1).unwrap().torrent);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(h.is_paused() && m.get(1).unwrap().torrent.unwrap().seeded_secs >= 7200);
+        m.set_seeding(1, true).await.unwrap();
+        assert_eq!(m.get(1).unwrap().torrent.unwrap().seeded_secs, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

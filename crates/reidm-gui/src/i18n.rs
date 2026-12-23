@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// The languages offered: code and the name in that language.
-pub const LANGUAGES: [(&str, &str); 13] = [
+pub const LANGUAGES: [(&str, &str); 14] = [
     ("en", "English"),
     ("cs", "Čeština"),
     ("de", "Deutsch"),
@@ -25,6 +25,7 @@ pub const LANGUAGES: [(&str, &str); 13] = [
     ("tr", "Türkçe"),
     ("vi", "Tiếng Việt"),
     ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
 ];
 
 /// Each catalog, built in.
@@ -42,6 +43,7 @@ fn catalog(code: &str) -> Option<&'static str> {
         "tr" => include_str!("../i18n/tr.json"),
         "vi" => include_str!("../i18n/vi.json"),
         "zh-CN" => include_str!("../i18n/zh-CN.json"),
+        "zh-TW" => include_str!("../i18n/zh-TW.json"),
         _ => return None,
     })
 }
@@ -72,8 +74,9 @@ pub fn match_language(tag: &str) -> Option<&'static str> {
     }
     let primary = t.split('-').next().unwrap_or("");
     match primary {
-        // Simplified Chinese only: Traditional is another catalog.
-        "zh" if t.contains("tw") || t.contains("hk") || t.contains("hant") => None,
+        // The script when it is named (`zh-Hans-HK` is a Hong Kong system in Simplified), else the one that
+        // is written there.
+        "zh" if !t.contains("hans") && ["hant", "tw", "hk", "mo", "cht"].iter().any(|w| t.split('-').any(|p| p == *w)) => Some("zh-TW"),
         "zh" => Some("zh-CN"),
         "pt" => Some("pt-BR"),
         p => LANGUAGES.iter().find(|(c, _)| *c == p).map(|(c, _)| *c),
@@ -224,7 +227,12 @@ mod tests {
         assert_eq!(match_language("pt_PT"), Some("pt-BR"));
         assert_eq!(match_language("zh_CN.UTF-8"), Some("zh-CN"));
         assert_eq!(match_language("zh-Hans-CN"), Some("zh-CN"));
-        assert_eq!(match_language("zh_TW"), None);
+        for traditional in ["zh_TW", "zh_TW.UTF-8", "zh_HK.UTF-8", "zh-MO", "zh-Hant", "zh-Hant-TW", "zh_Hant_HK"] {
+            assert_eq!(match_language(traditional), Some("zh-TW"), "{traditional}");
+        }
+        for simplified in ["zh", "zh_SG", "zh-Hans-HK"] {
+            assert_eq!(match_language(simplified), Some("zh-CN"), "{simplified}");
+        }
         assert_eq!(match_language("ar_EG"), None);
         assert_eq!(match_language("C"), None);
         assert_eq!(match_language("ja-JP"), Some("ja"));

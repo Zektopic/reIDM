@@ -207,6 +207,8 @@ and code signing.
 | Windows `reIDM-setup-<v>.exe` | `iscc /DAppVersion=<v> packaging\windows\reidm.iss` | [Inno Setup 6](https://jrsoftware.org/isinfo.php); a release build |
 | macOS `reIDM-<v>-universal.dmg` | `packaging/macos/make-dmg.sh <v> reidm reidm-host reidm-gui out.dmg` | universal binaries (`lipo` of the x86_64 and arm64 builds) |
 | Debian `reidm_<v>-1_amd64.deb` | `cargo deb -p reidm --no-build` | `cargo install cargo-deb`; a release build |
+| Fedora, openSUSE `reidm-<v>-1.x86_64.rpm` | `cargo generate-rpm -p crates/reidm --auto-req builtin` | `cargo install cargo-generate-rpm`; a release build |
+| `reidm-<v>-linux-x64.tar.gz` | `packaging/linux/make-archive.sh <v> target/release dist` | a release build |
 | `reidm-extension-<v>.zip` | `cd extension && zip -r -X ../reidm-extension-<v>.zip .` | |
 
 The icon set — `packaging/icon/*` and `extension/icons/*` — is generated, not drawn by hand:

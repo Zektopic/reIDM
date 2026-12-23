@@ -101,6 +101,7 @@ echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 5 5 NA NA 22"; printf 'video' > "$
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(TOOLS, 'yt-dlp.version'), 'test');
 fs.writeFileSync(path.join(TOOLS, 'deno'), '#!/bin/sh\n', { mode: 0o755 });
+fs.writeFileSync(path.join(TOOLS, 'deno.version'), 'test');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];

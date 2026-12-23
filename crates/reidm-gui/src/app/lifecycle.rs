@@ -40,6 +40,8 @@ impl App {
         // looking. It is a single GET to api.github.com and reports nothing back to us.
         if !self.checked_on_start && self.snap.connected {
             self.checked_on_start = true;
+            // The installer this version came with, if reIDM fetched it.
+            std::thread::spawn(|| reidm_core::update::clean(&crate::prefs::data_dir(), env!("CARGO_PKG_VERSION")));
             if self.prefs.look_for_updates {
                 self.check_for_updates();
             }

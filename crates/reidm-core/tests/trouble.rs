@@ -355,3 +355,44 @@ async fn a_server_with_no_encryption_in_common_is_named_as_such() {
     assert!(matches!(&it.status, Status::Failed(e) if e.contains("with the browser")), "{:?}", it.status);
     assert_eq!(it.retry_at(), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_for_some_sites_is_used_for_those_and_no_others() {
+    use reidm_core::{Proxy, ProxyMode};
+    // What a proxy is asked for has the whole address in its first line.
+    let s = http(|a, _, s| ranged(a, s, a.path.as_bytes()));
+    let (m, _d) = manager("only");
+    let proxy = |only: &[&str], bypass: &[&str]| Proxy {
+        mode: ProxyMode::Manual,
+        host: "127.0.0.1".into(),
+        port: s.port,
+        username: Some("me".into()),
+        password: Some("p w".into()),
+        only: only.iter().map(|s| s.to_string()).collect(),
+        bypass: bypass.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let set = |p: Proxy| m.update_settings(SettingsPatch { proxy: Some(p), ..Default::default() }).unwrap();
+    let get = async |url: String| {
+        let id = m.add(Request { url, ..Default::default() }).unwrap();
+        ended(&m, id).await
+    };
+    set(proxy(&["https://Blocked.invalid/page", "*.other.invalid", ""], &["direct.blocked.invalid"]));
+    assert_eq!(m.settings().proxy.only, ["blocked.invalid", "*.other.invalid"]);
+
+    let it = get("http://cdn.blocked.invalid/a.bin".into()).await;
+    assert_eq!((it.status, std::fs::read(&it.path).unwrap()), (Status::Done, b"http://cdn.blocked.invalid/a.bin".to_vec()));
+    assert!(s.asked.lock().unwrap().iter().all(|a| a.header("proxy-authorization") == Some("Basic bWU6cCB3")), "with its password");
+    let it = get(s.url("/b.bin")).await;
+    assert_eq!(std::fs::read(&it.path).unwrap(), b"/b.bin", "not listed: asked directly");
+    let n = s.count();
+    // Not listed, or excepted: the name is looked up here, and isn't there.
+    for u in ["http://notblocked.invalid/c.bin", "http://direct.blocked.invalid/d.bin"] {
+        let it = get(u.into()).await;
+        assert!(matches!(&it.status, Status::Failed(e) if !e.contains("proxy")), "{u}: {:?}", it.status);
+    }
+    assert_eq!(s.count(), n, "the proxy was not asked for them");
+    // An empty list is every site, as before.
+    set(proxy(&[], &[]));
+    assert_eq!(get("http://notblocked.invalid/e.bin".into()).await.status, Status::Done);
+}

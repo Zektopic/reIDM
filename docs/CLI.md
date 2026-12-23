@@ -35,10 +35,15 @@ reidm <command> [options]
 | [`ui`](#ui) | starts it | open the web view |
 | [`model`](#model) | yes | download an AI model from Hugging Face |
 | [`extract`](#extract) | yes | extract a finished archive |
+| [`move`](#move) | yes | move downloads to another folder, finished files too |
+| [`certificate`](#certificate) | yes | allow a self-signed or expired certificate for one server |
+| [`archive-passwords`](#archive-passwords) | yes | the passwords tried on archives |
+| [`options`](#options) | yes | list, show or set any option |
 | [`hosts`](#hosts) | yes | the servers' connection limits reIDM has learnt |
 | [`remote`](#remote) | yes | remote control from a phone |
 | [`aria2`](#aria2), [`click-n-load`](#click-n-load) | yes | answer aria2 programs, and Click'n'Load |
 | [`mcp`](#mcp) | starts it | serve reIDM to an AI agent |
+| [`tools`](#tools) | yes | the programs videos are fetched with, their versions, and `--update` |
 | [`update-check`](#update-check) | no | look for a newer release |
 | [`install-host`, `uninstall-host`](#install-host-uninstall-host) | no | register the browser helper |
 
@@ -110,6 +115,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
+                 [--mirror URL]...
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -171,6 +177,10 @@ reidm batch 'https://example.com/archive.part*.rar' --from a --to f             
 reidm batch 'https://example.com/v*.mp4' --to 5 --dry-run                        # just print them
 ```
 
+`--mirror` names another web address of the same file, as often as there are any. When the first
+gives up, the next takes over: with `--checksum` it goes on where the first stopped, without one it
+starts again, since nothing would show that the two servers have the same file.
+
 ### `import`
 
 ```text
@@ -178,7 +188,8 @@ reidm import FILE [-d DIR] [--later]
 ```
 
 Queues every address in `FILE` (`-` reads standard input): one address per line, blank lines and
-`#` comments ignored.
+`#` comments ignored. A Metalink file (`.meta4`, `.metalink`) is read as one: its files, each with its
+servers and checksum.
 
 A whole list from `reidm export --full` (or the window's *Tasks › Export the whole list (.json)…*)
 comes back as it was: a finished download whose file is where the list says is listed as finished,
@@ -274,6 +285,16 @@ list and deletes what an unfinished download has so far (its `.reidm` file). A f
 unless you add `--purge`, which moves it to the Trash (the Recycle Bin), or `--purge --for-good`, which
 deletes it outright. Each says what it
 did, and fails with the reason (`there is no download #12`) when it couldn't.
+
+### `move`
+
+```text
+reidm move ID... --to FOLDER
+```
+
+Moves downloads to another folder: finished files as well, never over a file that is there (the name
+gets a number). To another drive the file is copied and compared before the original is deleted; the
+command waits until that is done. An unfinished download goes there when it is finished.
 
 ### `restart`
 
@@ -401,7 +422,7 @@ reidm debrid check [SERVICE]        # does the token work; premium until when
 reidm debrid test LINK              # the direct link an account gives for LINK
 ```
 
-`SERVICE` is `real-debrid`, `alldebrid`, `premiumize` or `torbox`. The token is never an argument,
+`SERVICE` is `real-debrid`, `alldebrid`, `premiumize`, `torbox` or `debrid-link`. The token is never an argument,
 since other users can read a command line. With an account on, a file host's link it supports
 downloads through it whenever it starts or resumes.
 
@@ -551,11 +572,50 @@ See [Server and remote control](SERVER.md).
 ### `extract`
 
 ```text
-reidm extract <id>
+reidm extract <id> [--password [--remember]]
 ```
 
 Extracts a finished archive into a folder beside it and waits until it is done. ZIP and tar.gz
 always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
+`--password` asks for the archive's password, or takes it from `REIDM_ARCHIVE_PASSWORD`; `--remember`
+saves it for other archives if it fits.
+
+### `certificate`
+
+```text
+reidm certificate show ADDRESS
+reidm certificate allow HOST FINGERPRINT
+reidm certificate [list]
+reidm certificate forget HOST
+```
+
+For a server of your own whose HTTPS certificate nobody vouches for. `show` tells its SHA-256
+fingerprint and what is wrong with it; `allow` accepts that very certificate for that server. When the
+server has another one later, it is refused again.
+
+### `archive-passwords`
+
+```text
+reidm archive-passwords [list | add | forget]
+```
+
+How many passwords reIDM has for archives; `add` one (typed in, or from `REIDM_ARCHIVE_PASSWORD`), or
+`forget` them all. They are never shown.
+
+### `options`
+
+```text
+reidm options [NAME [VALUE…]]
+```
+
+Lists every option of the service, shows one, or sets it. The names are those of
+[the API's settings](API.md). A value is `on` or `off`, a number or text; a list takes several values
+(`""` empties it), and what is neither takes JSON:
+
+```sh
+reidm options extract_then_trash on
+reidm options torrent_leave_out '*.nfo' 'sample*'
+```
 
 ## Servers
 
@@ -655,7 +715,8 @@ reidm uninstall-host
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
 Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user (on Windows, Opera uses
-Chrome's registration). reIDM's extension uses it to start the service.
+Chrome's registration). On Linux and macOS also with LibreWolf, Waterfox and the beta and developer versions of
+Chrome, Edge, Brave, Opera and Vivaldi, where they are installed. reIDM's extension uses it to start the service.
 
 It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
 Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
@@ -689,6 +750,17 @@ printed address here.
 The address ends in a code that lets one browser tab in, once, within two minutes. That tab stays
 in until it is closed or the service restarts; the bare address shows a page that asks you to run
 `reidm ui`. Without the code, every user of the computer could use your list.
+
+### `tools`
+
+```sh
+reidm tools
+reidm tools --update
+```
+
+The programs videos and galleries are fetched with (yt-dlp, Deno, ffmpeg, gallery-dl): the version of each, whether it
+is reIDM's own copy or this computer's, and why the last look for a newer one failed. `--update` gets the newest of
+reIDM's own copies now, and yt-dlp if there is none yet; the exit status is 1 if one of them failed.
 
 ### `update-check`
 

@@ -8,7 +8,7 @@
 //! standalone build (`gdl-org/builds`, linked from gallery-dl's README), fetched on first use,
 //! checked against the SHA-256 GitHub records for the file, and looked at again once a day.
 
-use crate::media::{clear_failure, failed_recently, fetch_to, find_on_path, kill_tree, modified_within, note_failure, place_executable, tools_dir, write_private, CHECK_EVERY, EXE, RECHECK_AFTER_FAILURE, REFETCH_AFTER_FAILURE};
+use crate::media::{clear_failure, failed_recently, fetch_to, find_on_path, kill_tree, modified_within, note_failure, on_trial, place_if_it_runs, tools_dir, write_private, CHECK_EVERY, EXE, RECHECK_AFTER_FAILURE, REFETCH_AFTER_FAILURE};
 use crate::{sanitize_filename, AddOptions, Category, Manager, Media, Request};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -91,13 +91,13 @@ pub(crate) async fn gallery_dl_from(http: &reqwest::Client, data_dir: &Path, rel
         let want = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase).context("GitHub gives no SHA-256 for the file; not running it unchecked")?;
         tracing::info!("fetching gallery-dl {}", rel.tag_name);
         std::fs::create_dir_all(&dir)?;
-        let tmp = path.with_extension("download");
+        let tmp = on_trial(&path);
         let got = fetch_to(http, &a.browser_download_url, &tmp).await?;
         if got != want {
             let _ = std::fs::remove_file(&tmp);
             bail!("gallery-dl's download doesn't match its SHA-256 (expected {want}, got {got}); not running it");
         }
-        place_executable(&tmp, &path)?;
+        place_if_it_runs(&tmp, &path).await?;
         anyhow::Ok(rel.tag_name)
     }
     .await;
@@ -272,7 +272,7 @@ impl Manager {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut temp = Vec::new();
-        let proxy = self.settings().proxy.for_videos();
+        let proxy = self.settings().proxy.for_videos(page.as_str());
         match proxy.as_deref() {
             None => {}
             // No proxy at all, whatever the environment says.
@@ -440,7 +440,11 @@ mod tests {
             return; // no build for this system: the PATH's is used, nothing fetched
         }
         use sha2::Digest;
-        let program = b"#!/bin/sh\necho gallery-dl\n".to_vec();
+        // One that runs here, as a new copy must: on Windows, a program of its own that says its version.
+        let program = match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+            Some(r) => std::fs::read(Path::new(&r).join("System32").join("curl.exe")).unwrap(),
+            None => b"#!/bin/sh\necho gallery-dl\n".to_vec(),
+        };
         let sum: String = sha2::Sha256::digest(&program).iter().map(|b| format!("{b:02x}")).collect();
         let http = reqwest::Client::new();
 

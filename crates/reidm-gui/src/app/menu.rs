@@ -14,7 +14,8 @@ impl App {
                             self.open_add();
                             ui.close();
                         }
-                        if ui.button(tr("Add torrent…")).clicked() {
+                        let torrents = self.known_settings().is_none_or(|s| s.rest.get("torrents") != Some(&false.into()));
+                        if ui.add_enabled(torrents, egui::Button::new(tr("Add torrent…"))).on_disabled_hover_text("Torrents are switched off in Options › Torrents").clicked() {
                             let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).map(|t| t.trim().to_string()).filter(|t| t.starts_with("magnet:"));
                             self.torrent.open_with(clip);
                             ui.close();
@@ -31,7 +32,7 @@ impl App {
                             self.open_gallery();
                             ui.close();
                         }
-                        if ui.button(tr("Debrid accounts…")).on_hover_text("File hosts' links through Real-Debrid, AllDebrid, Premiumize or TorBox").clicked() {
+                        if ui.button(tr("Debrid accounts…")).on_hover_text("File hosts' links through Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link").clicked() {
                             self.open_debrid();
                             ui.close();
                         }

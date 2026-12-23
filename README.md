@@ -56,7 +56,14 @@ and earlier you can also right-click the app and choose **Open**). For videos ab
 
 **Debian, Ubuntu and systems made from them (x64).** `sudo apt install ./reidm_<version>-1_amd64.deb`
 
-**Other Linux systems, and ARM.** There is no package yet: [build it](docs/BUILDING.md), or run it without
+**Fedora, openSUSE and their relatives (x64).** `sudo dnf install ./reidm-<version>-1.x86_64.rpm`, or
+`sudo zypper install --allow-unsigned-rpm ./reidm-<version>-1.x86_64.rpm`
+
+**Arch and other Linux systems (x64, glibc 2.35 or newer).** Unpack `reidm-<version>-linux-x64.tar.gz` and run
+`./install.sh` in it. It installs reIDM for you alone, in `~/.local`, without administrator rights;
+`./install.sh --uninstall` removes it.
+
+**Linux on ARM.** There is no package yet: [build it](docs/BUILDING.md), or run it without
 a window [in Docker](docs/SERVER.md#in-docker).
 
 ### Connect your browser
@@ -118,7 +125,7 @@ you sign in. What you paused stays paused.
   [an API](docs/API.md), [AI agents](docs/AI_AGENTS.md),
   [aria2 and Click'n'Load](docs/USER_GUIDE.md#aria2-rpc-and-clicknload).
 
-The window's menus and buttons come in 13 languages; its longer explanations are in English.
+The window's menus and buttons come in 14 languages; its longer explanations are in English.
 
 <p align="center">
   <img src="docs/images/properties.png" alt="A download's properties: its address, size and speed, and a bar showing the part each connection fetches" width="49%">
@@ -144,8 +151,9 @@ where that program isn't installed.
 
 ## Updating and removing
 
-reIDM looks for a new version when its window opens, and tells you; it never installs one by itself. (It
-does fetch yt-dlp and the other helpers for videos and galleries, and keeps them current.) Install a new
+reIDM looks for a new version when its window opens, and tells you. It can download the installer, check it and
+open it, each when you press the button; it never installs one by itself. (It
+does fetch yt-dlp and the other helpers for videos and galleries, and keeps them current.) Or install a new
 version over the old one: your list and settings stay, and the extension is updated too.
 [Removing reIDM](docs/FAQ.md#how-do-i-remove-reidm).
 

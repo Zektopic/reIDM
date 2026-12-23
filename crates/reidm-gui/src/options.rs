@@ -13,6 +13,7 @@ use crate::model::{Performance, Proxy, ProxyKind, ProxyMode, Settings};
 use reidm_core::media::VideoCodec;
 use reidm_core::VideoDefault;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// The ranges the service accepts (`reidm_core::Manager::update_settings` clamps to them). A
 /// slider narrower than this would quietly lower a value set elsewhere on the next Save.
@@ -105,6 +106,8 @@ pub struct ProxyForm {
     pub password_set: bool,
     /// One pattern per line (or comma-separated): `*.lan`, `10.0.0.0/8`.
     pub bypass: String,
+    /// The only sites to use it for, one a line; empty for all. `None` from a service that can't.
+    pub only: Option<String>,
     pub remote_dns: bool,
     pub torrents: bool,
     pub videos: bool,
@@ -121,6 +124,7 @@ impl ProxyForm {
             password: String::new(),
             password_set: p.password_set,
             bypass: p.bypass.join("\n"),
+            only: p.only.as_ref().map(|l| l.join("\n")),
             remote_dns: p.remote_dns.unwrap_or(true),
             torrents: p.torrents.unwrap_or(false),
             videos: p.videos.unwrap_or(true),
@@ -195,6 +199,9 @@ impl ProxyForm {
             "torrents": self.torrents,
             "videos": self.videos,
         });
+        if let Some(only) = &self.only {
+            v["only"] = only.split(['\n', ',', ' ']).map(str::trim).filter(|s| !s.is_empty()).collect();
+        }
         if !self.password.is_empty() {
             v["password"] = self.password.clone().into();
         } else if base.password_set && !self.password_set {
@@ -287,12 +294,14 @@ pub struct OptionsForm {
     pub click_n_load: Option<bool>,
     pub video_subtitles: Option<String>,
     pub video_auto_subtitles: Option<bool>,
+    pub video_embed_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
     pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
     pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     pub keep_statistics: Option<bool>,
+    pub forget_finished_after_days: Option<u32>,
     pub remote_access: Option<bool>,
     pub remote_port: Option<u16>,
     pub pause_when_metered: Option<bool>,
@@ -304,6 +313,48 @@ pub struct OptionsForm {
     /// … every site but those.
     pub cookie_except: Option<bool>,
     pub proxy: Option<ProxyForm>,
+    /// Settings that are one value and nothing else (see [`MORE`]), those the service has.
+    pub more: BTreeMap<&'static str, More>,
+    /// The certificates allowed for a server, as the service has them, when it can.
+    pub certificates: Option<Vec<Value>>,
+    /// An archive password to save with those there are, when the service keeps any.
+    pub new_archive_password: Option<String>,
+    /// Forget the saved archive passwords; `None` when there are none.
+    pub forget_archive_passwords: Option<bool>,
+}
+
+/// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
+/// text, or a list of lines.
+pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
+
+/// One of [`MORE`]'s values, as edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct More {
+    pub value: AdvValue,
+    /// The service has a list of texts; here they are one a line.
+    list: bool,
+}
+
+impl More {
+    fn read(v: &Value) -> Option<More> {
+        let of = |value| Some(More { value, list: false });
+        match v {
+            Value::Bool(b) => of(AdvValue::Flag(*b)),
+            Value::Number(n) => of(AdvValue::Num(n.as_u64()?)),
+            Value::String(s) => of(AdvValue::Text(s.clone())),
+            Value::Array(l) => Some(More { value: AdvValue::Text(l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")), list: true }),
+            _ => None,
+        }
+    }
+
+    fn wire(&self) -> Value {
+        match &self.value {
+            AdvValue::Flag(b) => (*b).into(),
+            AdvValue::Num(n) => (*n).into(),
+            AdvValue::Text(t) if self.list => t.lines().map(str::trim).filter(|l| !l.is_empty()).collect(),
+            AdvValue::Text(t) => t.trim().into(),
+        }
+    }
 }
 
 impl OptionsForm {
@@ -358,12 +409,14 @@ impl OptionsForm {
             click_n_load: s.click_n_load,
             video_subtitles: s.video_subtitles.clone(),
             video_auto_subtitles: s.video_auto_subtitles,
+            video_embed_subtitles: s.video_embed_subtitles,
             video_sponsorblock: s.video_sponsorblock,
             video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
             keep_server_date: s.keep_server_date,
             mark_downloads: s.mark_downloads,
             keep_statistics: s.keep_statistics,
+            forget_finished_after_days: s.forget_finished_after_days,
             remote_access: s.remote_access,
             remote_port: s.remote_port,
             pause_when_metered: s.pause_when_metered,
@@ -372,6 +425,10 @@ impl OptionsForm {
             cookie_sites: s.browser_cookies.as_ref().map(|c| c.sites.join(", ")),
             cookie_except: s.browser_cookies.as_ref().map(|c| c.mode == reidm_core::CookieMode::Except),
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
+            more: MORE.iter().filter_map(|k| Some((*k, More::read(s.rest.get(*k)?)?))).collect(),
+            certificates: s.rest.get("allowed_certificates").and_then(Value::as_array).cloned(),
+            new_archive_password: s.rest.get("archive_passwords").map(|_| String::new()),
+            forget_archive_passwords: s.rest.get("archive_passwords").and_then(Value::as_u64).filter(|n| *n > 0).map(|_| false),
         }
     }
 
@@ -402,6 +459,25 @@ impl OptionsForm {
         if self.performance.is_some() {
             let k = self.knobs();
             self.performance = Some(self.profiles.iter().find(|(_, pk)| *pk == k).map(|(p, _)| *p).unwrap_or(Performance::Custom));
+        }
+    }
+
+    /// The value of one of [`MORE`]; `None` from a service that doesn't have it.
+    pub fn more(&self, key: &str) -> Option<AdvValue> {
+        self.more.get(key).map(|m| m.value.clone())
+    }
+
+    pub fn set_more(&mut self, key: &str, v: AdvValue) {
+        if let Some(m) = self.more.get_mut(key) {
+            m.value = v;
+        }
+    }
+
+    /// The text of one of [`MORE`], to edit in place.
+    pub fn more_text(&mut self, key: &str) -> Option<&mut String> {
+        match self.more.get_mut(key) {
+            Some(More { value: AdvValue::Text(t), .. }) => Some(t),
+            _ => None,
         }
     }
 
@@ -489,6 +565,7 @@ impl OptionsForm {
         put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
         put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
+        put("video_embed_subtitles", self.video_embed_subtitles.is_some() && self.video_embed_subtitles != base.video_embed_subtitles, self.video_embed_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
         put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
@@ -496,6 +573,7 @@ impl OptionsForm {
         put("keep_server_date", self.keep_server_date.is_some() && self.keep_server_date != base.keep_server_date, self.keep_server_date.into());
         put("mark_downloads", self.mark_downloads.is_some() && self.mark_downloads != base.mark_downloads, self.mark_downloads.into());
         put("keep_statistics", self.keep_statistics.is_some() && self.keep_statistics != base.keep_statistics, self.keep_statistics.into());
+        put("forget_finished_after_days", self.forget_finished_after_days.is_some() && self.forget_finished_after_days != base.forget_finished_after_days, self.forget_finished_after_days.into());
         put("remote_access", self.remote_access.is_some() && self.remote_access != base.remote_access, self.remote_access.into());
         put("remote_port", self.remote_port.is_some() && self.remote_port != base.remote_port, self.remote_port.into());
         put("pause_when_metered", self.pause_when_metered.is_some() && self.pause_when_metered != base.pause_when_metered, self.pause_when_metered.into());
@@ -512,6 +590,14 @@ impl OptionsForm {
         }
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
+        }
+        for (k, v) in &self.more {
+            put(k, base.more.get(k).is_some_and(|b| b.wire() != v.wire()), v.wire());
+        }
+        put("allowed_certificates", self.certificates.is_some() && self.certificates != base.certificates, self.certificates.clone().into());
+        put("archive_passwords_forget", self.forget_archive_passwords == Some(true), true.into());
+        if let Some(p) = self.new_archive_password.as_deref().filter(|p| !p.is_empty()) {
+            put("archive_passwords_add", true, vec![p].into());
         }
         m
     }
@@ -689,6 +775,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "forget_finished_after_days",
+        label: "Take finished downloads off the list after",
+        unit: "days (0 = never)",
+        hint: "Only the entries in the list: the files stay. Torrents still sharing, and downloads that failed, stay in the list too. An address added again after that is downloaded again, since reIDM no longer knows it.",
+        kind: Kind::Num { min: 0, max: 3650, default: 0 },
+        get: |f| f.forget_finished_after_days.map(|v| AdvValue::Num(v.into())),
+        set: |f, v| f.forget_finished_after_days = Some(num(v) as u32),
+        applies: always,
+    },
+    Advanced {
         key: "continue_at_start",
         label: "Carry on with downloads when reIDM starts",
         unit: "",
@@ -819,6 +915,36 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "extract_then_trash",
+        label: "… and move them to the Trash afterwards",
+        unit: "",
+        hint: "Every volume of a split archive too. Only when everything in it came out, and only for archives extracted by themselves as they finish; one that can't go to the Trash is kept.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.more("extract_then_trash"),
+        set: |f, v| f.set_more("extract_then_trash", v),
+        applies: |f| f.extract_archives == Some(true),
+    },
+    Advanced {
+        key: "archive_passwords_add",
+        label: "… and save this password for archives",
+        unit: "",
+        hint: "An archive with a password is tried with the ones saved, up to 20 of them. They are kept by the service and never shown again. One you type under Archive in a download's Properties can be saved there too. Needs 7-Zip.",
+        kind: Kind::Text { default: "", hint: "add a password" },
+        get: |f| f.new_archive_password.clone().map(AdvValue::Text),
+        set: |f, v| f.new_archive_password = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "archive_passwords_forget",
+        label: "… and forget the archive passwords saved so far",
+        unit: "",
+        hint: "All of them, when you press Save.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.forget_archive_passwords.map(AdvValue::Flag),
+        set: |f, v| f.forget_archive_passwords = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "keep_statistics",
         label: "Keep download statistics",
         unit: "",
@@ -866,6 +992,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Flag { default: false },
         get: |f| f.video_auto_subtitles.map(AdvValue::Flag),
         set: |f, v| f.video_auto_subtitles = Some(flag(v)),
+        applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
+        key: "video_embed_subtitles",
+        label: "… inside the video, not beside it",
+        unit: "",
+        hint: "One file, with a named track for each language. MKV takes every kind of subtitles, MP4 text only. Subtitles that don't go in, and those of sound alone, are saved beside it. Needs ffmpeg.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_embed_subtitles.map(AdvValue::Flag),
+        set: |f, v| f.video_embed_subtitles = Some(flag(v)),
         applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
     },
     Advanced {
@@ -926,6 +1062,26 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Flag { default: false },
         get: |f| f.click_n_load.map(AdvValue::Flag),
         set: |f, v| f.click_n_load = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "seed_hours",
+        label: "Stop sharing a torrent after",
+        unit: "h (0 = no limit)",
+        hint: "Whichever comes first, this or the ratio under Torrents. Only hours it was really shared count; Seed again starts from zero.",
+        kind: Kind::Num { min: 0, max: 87_600, default: 0 },
+        get: |f| f.more("seed_hours"),
+        set: |f, v| f.set_more("seed_hours", v),
+        applies: always,
+    },
+    Advanced {
+        key: "seed_idle_minutes",
+        label: "Stop sharing a torrent nobody took from for",
+        unit: "min (0 = go on)",
+        hint: "Once it has sent nothing for this long.",
+        kind: Kind::Num { min: 0, max: 525_600, default: 0 },
+        get: |f| f.more("seed_idle_minutes"),
+        set: |f, v| f.set_more("seed_idle_minutes", v),
         applies: always,
     },
     Advanced {
@@ -1018,10 +1174,13 @@ pub(crate) mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "user_agent": "", "continue_at_start": true, "retry_failed": true, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
-            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_embed_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
-            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
+            "keep_server_date": false, "mark_downloads": true, "keep_statistics": true, "forget_finished_after_days": 0,
+            "extract_then_trash": false, "archive_passwords": 2,
+            "allowed_certificates": [{ "host": "nas.lan", "sha256": "ab", "added": 1 }],
+            "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
@@ -1039,6 +1198,27 @@ pub(crate) mod tests {
         assert!(base.changes(&base).is_empty());
         let new = Videos { quality: Videos::plays_anywhere(), ..base.clone() };
         assert_eq!(Value::Object(new.changes(&base)), json!({ "video_default": { "height": 1080, "codec": "H264", "container": "mp4" } }));
+    }
+
+    #[test]
+    fn plain_settings_go_as_they_came_and_only_when_changed() {
+        let mut s = loaded_08();
+        s.rest.insert("a_list".into(), json!(["one", "two"]));
+        let mut base = OptionsForm::from_settings(&s);
+        base.more.insert("a_list", More::read(&s.rest["a_list"]).unwrap());
+        let mut f = base.clone();
+        f.set_more("extract_then_trash", AdvValue::Flag(true));
+        f.more_text("a_list").unwrap().push_str("\n three \n\n");
+        f.new_archive_password = Some("open, sesame ".into());
+        let c = Value::Object(f.changes(&base));
+        assert_eq!(c, json!({ "extract_then_trash": true, "a_list": ["one", "two", "three"], "archive_passwords_add": ["open, sesame "] }), "a password as it was typed");
+        // A blank line more is no change.
+        let mut f = base.clone();
+        f.more_text("a_list").unwrap().push('\n');
+        assert!(f.changes(&base).is_empty());
+        f.forget_archive_passwords = Some(true);
+        assert_eq!(Value::Object(f.changes(&base)), json!({ "archive_passwords_forget": true }));
+        assert!(OptionsForm::from_settings(&loaded()).more.is_empty(), "an older service has none of them");
     }
 
     #[test]

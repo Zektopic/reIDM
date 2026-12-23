@@ -25,3 +25,4 @@ reIDM's local threat model and trust boundaries are documented in [docs/ARCHITEC
 - `/api/*` endpoints require a per-run random `X-Reidm-Token` written with owner-only (`0600`) permissions and verified in constant time. The web view gets it with a code from `reidm ui` that works once, for two minutes.
 - Server-supplied filenames and torrent file paths are sanitized to prevent path traversal and BiDi filename spoofing.
 - Helper binaries fetched on demand (`yt-dlp`, `Deno`, `ffmpeg`, `gallery-dl`) are verified against their published SHA-256 checksums before use.
+- A new version of reIDM is fetched only when the user asks, over HTTPS from this repository's releases, checked against the SHA-256 GitHub gives for the file, and opened only when they ask again. The installers aren't signed: the digest guards against a file changed on its way, not against somebody who can publish releases here.

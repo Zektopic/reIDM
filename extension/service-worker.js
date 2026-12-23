@@ -1454,6 +1454,7 @@ function cleanFormat(f) {
     audioOnly: !!f.audioOnly,
     hasAudio: !!f.hasAudio,
     drc: !!f.drc,
+    lang: /^[a-z0-9]+(-[a-z0-9]+)*$/i.test(f.lang || '') && f.lang.length <= 20 ? f.lang : null,
     kind: short(f.kind, 40),
     url: okUrl(f.url) ? f.url : null,
     manifest: okUrl(f.manifest) ? f.manifest : null,
@@ -1879,7 +1880,7 @@ function formatFilename(title, format, url) {
  * AAC first, which plays anywhere. A format without sound gets the best audio in its own
  * container joined to it (WebM with Opus, MP4 with AAC), so the file stays the type the dialog
  * named rather than becoming an MKV. "Stable volume" audio is yt-dlp's `<itag>-drc`, else the
- * plain one. reIDM names the file after yt-dlp's result, whatever the extension sent.
+ * plain one. The language of a dub isn't part of it: reIDM puts that into every choice. reIDM names the file after yt-dlp's result, whatever the extension sent.
  */
 function ytdlpFormat(f) {
   const id = Number.isInteger(f.itag) ? String(f.itag) : null;
@@ -1940,7 +1941,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     ...(await cookiesFor(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url)),
     user_agent: navigator.userAgent,
     // Nothing chosen: the quality set in reIDM's Options, which one before 0.31 doesn't have.
-    media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined } : status.mediaDefault ? true : { format: BEST },
+    media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined, audio_lang: f.lang || undefined } : status.mediaDefault ? true : { format: BEST },
   }));
   recordResult(page, label, r);
   return { ...r, name: label };
@@ -1983,7 +1984,7 @@ async function downloadFormat(msg, sender) {
     // Only a YouTube frame may ask for a YouTube download, and only of a YouTube page.
     if (!isYouTube(frameUrl) || !isYouTube(msg.page)) return { ok: false, error: 'that page is not a YouTube video' };
     const best = f.itag == null && !f.quality && !f.audioOnly;
-    return downloadVideoPage(msg.page, title, best ? { ytdlp: BEST } : f, ctx);
+    return downloadVideoPage(msg.page, title, best ? { ytdlp: BEST, lang: f.lang } : f, ctx);
   }
   if (msg.source === 'page') {
     // The page the button is on. Another address counts only as that of one of its videos: in a feed,
@@ -2304,4 +2305,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, idOnly, folderFor, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, idOnly, folderFor, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, downloadFormat, syncPageHook: () => syncPageHook() };

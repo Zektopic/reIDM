@@ -9,6 +9,109 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Bugs that other download managers had too (0.32)
+
+**Other managers' bugs that reIDM shared** (all-trackers.md, section 1). Each was made to fail first where that is possible on Linux.
+
+*Redirects* are followed by reIDM itself now (`follow.rs`), for the probe, every connection and .torrent files; the client's own policy
+stands aside for those through a task-local, so there is still one client and one connection pool. The request's own cookies go to
+their very host and port (and from http to https on the usual ports); domain cookies (`site_cookies`, from the extension) and those
+set on the way go through reqwest's jar. A `Set-Cookie` counts on a redirect only.
+
+*Renewing* (`Request::origin`) asks once per piece of progress, needs `Probe::same_as` to say yes, and keeps the CDN's cookies only if
+the host is the same. *Same file* is the one place where reIDM goes on under another ETag. It needs the user's word: alike pieces
+alone are still not proof. There is no automatic way by a `Digest` header yet.
+
+*Restart*: a video waits as `name.old-<id>` while yt-dlp runs, and is put back after every run that didn't finish, a pause included; only a crash
+leaves it, and the next run finds it (`Item::old_copy`). A torrent is forgotten with its files kept and added again over them.
+
+*Space*: a download counts what the running ones before it in the queue still need; one waiting to start by itself counts all.
+
+*yt-dlp* is told of the computer's certificates only after it failed for the lack of them (`tools/roots.pem`, `--compat-options
+no-certifi`, `SSL_CERT_FILE`), and the service remembers that until it ends. It holds the system's list alone: Mozilla's is in the program only
+as trust anchors, which can't be written as certificates.
+
+*A browser's preloaded library*: only `libffmpeg*` is taken out of `LD_PRELOAD`, where a tool is started. Taking all of it out would
+send yt-dlp around a user's `torsocks` or `proxychains`.
+
+*The page scan* runs in steps. On a page of 100,000 elements with 600 changes a second Chromium's longest task was no shorter for
+it (about 50 ms before, 60 ms after, one run each): it was never a freeze there. Firefox wasn't measured.
+
+## 2026-12-24 — Files, torrents and the network (0.32)
+
+**Moving files.** `relocate.rs`: a rename, or to another drive a copy under a temporary name, read back and
+compared by SHA-256, given its name without replacing anything, recorded in the saved list, and only then is the
+original deleted. Copies run one at a time. Torrents and videos being fetched are refused: other engines hold
+their files. An unfinished download only changes `path`; its part file stays where it is.
+
+**Archive passwords.** 7-Zip reads a password from its standard input when `-p` is left out. Tried with 7-Zip
+23.01, 25.01 and p7zip 16.02 (right and wrong passwords; 7z with and without hidden names, and ZIP; the test
+runs a real one with `REIDM_TEST_7Z=/path/to/7zz`). So no password is ever on a command line. p7zip asks at the
+terminal when there is one, hence `setsid` before it starts. Not tried on Windows: a password with letters
+outside ASCII may be read there in the console's code page. A wrong password stops 7-Zip at its first complaint.
+
+**Mirrors.** Parts of two servers are joined only when the download has a checksum of the whole file, which is
+checked at the end as always. Should it not match, the file is fetched again from one server, without joining.
+Without a checksum a mirror starts from the first byte, and only after the first server has had its retries,
+because what is here is given up. Hashes of pieces (Metalink has them) are not used. Only http(s) mirrors.
+
+**Two torrents at once.** librqbit numbers a torrent before it stores it (`next_id` reads the stored list), so
+two added in the same moment got one number and the second replaced the first in the engine. Adding is behind
+one lock now. Found by the test for extra trackers; the test failed each time before.
+
+**Extra trackers** go in per torrent (`AddTorrentOptions::trackers`), never through the session, which would
+announce a private torrent with one tracker to them. librqbit ignores that option for magnet links, so they are
+added to the link itself, only when it names no tracker: one that names a tracker may be private, which is
+known only from its description.
+
+**Web seeds.** librqbit 9.1 has none. `webseed.rs` (about 340 lines without its tests) fetches the missing pieces
+by HTTP, writes a piece only when its SHA-1 matches, then takes the torrent out of the engine and gives it back,
+which makes it check everything. Tried with a real Internet Archive torrent. Addresses come from strangers:
+public addresses only, checked at each redirect and after each look-up (a proxy looks names up itself, and is not
+asked about).
+
+**The system's proxy** was never read on Windows and macOS: reqwest needs its `system-proxy` feature for that,
+and it was off. macOS has it now (`system-configuration` in Cargo.lock). On Windows `sysproxy.rs` asks WinHTTP,
+since reqwest doesn't know `<local>` nor scripts; the script runs in WinHTTP, so no JavaScript engine is added.
+WPAD is not followed. **Not tried on a real Windows or Mac**: built and linted for both, the reading of the
+settings' text is tested on Linux.
+
+**Only for (proxy).** reqwest ignores the list of exceptions for a custom proxy, so `Proxy::passes_by` does both
+lists, networks included.
+
+**Certificates.** The usual check always runs first. An exception is a server's name and one SHA-256; the
+signature that proves the key is still checked. The port isn't part of it: TLS is not told it, and the same
+certificate on another port of the same computer is the same key's holder. Only when there are exceptions does
+reIDM set TLS up itself. A revoked certificate can't be allowed.
+
+## 2026-12-24 — Videos, updates and more systems (0.32)
+
+**A dub's language is a filter of its own.** YouTube gives every dub the same itag, and yt-dlp tells them apart as `251-0`, `251-1`.
+`media::in_language` puts each choice of a selector first with `[language~='(?i)^de(-|$)']`, then all choices as they were, so a
+video without the language still comes. A regular expression because `^=fi` is also Filipino. In those choices `bestvideo*` loses
+its star: it may pick a video that has sound of its own, and yt-dlp then ignores the sound beside it. Checked with yt-dlp 2026.12.12 and a made-up video.
+
+**Subtitles inside.** `--write-subs --embed-subs --compat-options no-keep-subs`: `--embed-subs` alone doesn't fetch a site's own
+subtitles once `--write-auto-subs` is there. WebM holds only WebVTT, and yt-dlp often picks WebM, so VTT is asked for first unless the
+container is MKV or MP4. With real yt-dlp and ffmpeg, ffprobe shows the tracks as `eng` and `deu` in MP4, WebM and MKV.
+
+**Tools are tried before they are trusted.** The checksum says a file is what was published, not that it runs here; a new copy is run
+with `--version` first. Deno and ffmpeg are renewed beside the video, not before it: 90 MB must not hold a download up. ffmpeg's builds
+have no numbers, so its published checksum is what tells a new one.
+
+**Updating from the window.** The window fetches, not the service: it is the one that can open an installer in the user's session.
+Only `https://github.com/Zektopic/reIDM/releases/download/…`, redirects to GitHub's hosts only, a folder of mode 0700, the digest checked after
+the download and again before opening. The `.deb` goes to the system's installer; reIDM never asks for root. What this can't
+do: tell a bad release published with stolen rights, as file and digest come from one place. Signing would.
+
+**Forgetting finished downloads** picks and removes under one lock, so that one started again in between can't go. A torrent counts as
+sharing by its saved flag, as after a restart it isn't running for a moment.
+
+**The RPM asks for libraries by soname**, since Fedora and openSUSE name the packages differently.
+
+**Not tried:** a dubbed video on YouTube itself, opening an installer on Windows and macOS, renewing ffmpeg on Windows, openSUSE,
+and Waterfox's folder on macOS, which is a guess. No native speaker has read the Traditional Chinese.
+
 ## 2026-12-23 — What IDM's users miss: the right drive, playing early, rules, backup (0.31.0, #62)
 
 **Context.** The owner collected 50 complaints about IDM from Reddit; each was checked against the code, and these are the gaps that were left.

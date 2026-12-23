@@ -110,7 +110,8 @@ sends the selection to `/ext/add-batch`.
 missing, so the extension sends `/ext/add` the *page* and a yt-dlp format selector (`media`)
 instead of a file address. The engine runs such a download through yt-dlp instead of its own
 connections (`media.rs`): it fetches yt-dlp (and Deno, and on Windows ffmpeg) into `tools/`,
-checked against each release's published SHA-256, and runs it with a progress template it can
+checked against each release's published SHA-256 and tried before it takes an older copy's place (`tools.rs` lists them
+and updates them on request), and runs it with a progress template it can
 parse, a cookies file made from the browser's cookies, and the page after `--`. yt-dlp reports
 the file name before downloading and the final path after merging; progress goes into the same
 fields as any download's. Stopping kills yt-dlp's whole process tree (its process group on Unix,
@@ -413,8 +414,13 @@ What this does and doesn't protect against:
 - **Downloads go where you said.** Server-supplied file names are sanitised — path separators,
   `..`, reserved Windows names and control characters are removed — so a server can't place a
   file outside the download folder.
-- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs
-  anything by itself.
+- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs one by itself.
+  When asked (`update.rs`), the window fetches the installer over HTTPS from `Zektopic/reIDM`'s releases only, into
+  `update/` in the data folder (readable by the user alone), and checks it against the SHA-256 that GitHub's API gives
+  for the file. A second press checks it once more and opens it: Setup on Windows, the disk image on macOS, the system's own
+  package installer for the `.deb`; reIDM never asks for administrator rights itself. This guards against a file damaged or
+  swapped on its way, or changed on the disk. It doesn't guard against somebody who can publish releases of the
+  repository, since the digest comes from the same place as the file: that needs signed installers, which reIDM hasn't.
 
 ## Source map
 
@@ -460,7 +466,12 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/feeds.rs` | RSS and Atom feeds: reading them, the filter, what each feed has seen and taken (`feeds.json`) |
 | `crates/reidm-core/src/hf.rs` | AI models from Hugging Face: the Hub's file list, the pick, SHA-256 checksums |
 | `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: several sessions, one range each (`REST`), or one connection for small files and servers without `REST`; size and date checked on resume |
-| `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest) |
+| `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest and for those with a password, which it is told on its standard input) |
+| `crates/reidm-core/src/mirrors.rs`, `metalink.rs` | one file on several servers: the next takes over, joined only under a checksum; Metalink files |
+| `crates/reidm-core/src/certs.rs` | certificates the user allowed for one server, by fingerprint, after the usual check has refused them |
+| `crates/reidm-core/src/sysproxy.rs` | Windows' proxy settings and proxy script, asked of WinHTTP |
+| `crates/reidm-core/src/webseed.rs` | web seeds: the pieces of a torrent nobody shares from its web site, each checked before it is written and all again by the engine |
+| `crates/reidm-core/src/relocate.rs` | moving downloads to another folder: a rename, or to another drive a copy that is compared before the original goes |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |
 | `extension/` | reIDM's browser extension |

@@ -716,3 +716,108 @@ async fn files_not_chosen_go_with_the_rest() {
     m.remove(id, true);
     wait_for("the folder to go", || !folder.exists()).await;
 }
+
+/// The same torrent, marked as private.
+fn made_private(bytes: &[u8]) -> (Vec<u8>, String) {
+    // `private` sorts last in the description, which is itself last in the file.
+    let mut b = bytes.to_vec();
+    assert!(b.ends_with(b"ee"));
+    b.splice(b.len() - 2..b.len() - 2, *b"7:privatei1e");
+    let hash = librqbit::torrent_from_bytes(&b).unwrap().info_hash.as_string();
+    (b, hash)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_trackers_hear_of_new_torrents_but_never_of_a_private_one() {
+    let dir = tmp("trackers");
+    let what = dir.join("seed").join("file.bin");
+    std::fs::create_dir_all(what.parent().unwrap()).unwrap();
+    std::fs::write(&what, vec![3u8; 50_000]).unwrap();
+    let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+    let make = |name: &str, tracker: Vec<String>| CreateTorrentOptions { name: Some(Box::leak(name.to_string().into_boxed_str())), trackers: tracker, piece_length: Some(16384) };
+
+    // Two trackers: the settings', and the torrents' own. Each keeps who asked.
+    let tracker = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut b = [0u8; 4096];
+                let n = s.read(&mut b).unwrap_or(0);
+                log.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\nd8:intervali60e5:peers0:e  ");
+            }
+        });
+        (format!("http://127.0.0.1:{port}/announce"), asked)
+    };
+    let ((extra, extra_asked), (own, own_asked)) = (tracker(), tracker());
+    let m = quiet_manager(&dir);
+    assert!(m.update_settings(SettingsPatch { torrent_trackers: Some(vec!["tracker.example".into()]), ..Default::default() }).is_err());
+    m.update_settings(SettingsPatch { torrent_trackers: Some(vec![extra.clone(), "  ".into()]), torrent_dir: Some(dir.join("shared")), ..Default::default() }).unwrap();
+
+    let created = librqbit::create_torrent(&what, make("Open.mkv", vec![own.clone()]), &spawner).await.unwrap();
+    let open = created.as_bytes().unwrap().to_vec();
+    let created = librqbit::create_torrent(&what, make("Secret.mkv", vec![own.clone()]), &spawner).await.unwrap();
+    let (secret, _) = made_private(created.as_bytes().unwrap().as_ref());
+    let id = m.add_torrent_file(&secret, None, vec![], None, Default::default()).unwrap().id;
+    m.add_torrent_file(&open, None, vec![], None, Default::default()).unwrap();
+    // The private one first, so that it has had its time when the other has been heard of.
+    let count = |a: &std::sync::Mutex<String>| a.lock().unwrap().matches("info_hash=").count();
+    wait_for("both at their own tracker", || count(&own_asked) >= 2).await;
+    wait_for("the open one at the extra tracker", || count(&extra_asked) >= 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let hashes = |a: &std::sync::Mutex<String>| {
+        let text = a.lock().unwrap().clone();
+        text.split("info_hash=").skip(1).map(|t| t.split(['&', ' ']).next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!((hashes(&own_asked).len(), hashes(&extra_asked).len()), (2, 1));
+    // And where they go: the torrents' folder, by type inside.
+    assert_eq!(m.get(id).unwrap().path.parent().unwrap(), dir.join("shared").join("Video"));
+    m.update_settings(SettingsPatch { sort_by_category: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_folder_for("x.mkv"), dir.join("shared"));
+    m.update_settings(SettingsPatch { torrent_dir: Some(PathBuf::new()), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().torrent_folder_for("x.mkv"), m.settings().default_dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_nothing_listens_and_torrents_are_refused_until_it_is_on_again() {
+    let dir = tmp("switch");
+    let what = dir.join("seed").join("file.bin");
+    std::fs::create_dir_all(what.parent().unwrap()).unwrap();
+    std::fs::write(&what, vec![9u8; 3 << 20]).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&what).await;
+    let m = quiet_manager(&dir);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    m.update_settings(SettingsPatch { torrent_port: Some(port), seed_ratio: Some(-1.0), ..Default::default() }).unwrap();
+    let id = m.add(from_peer(&dir, "a", &bytes, &hash, &peer)).unwrap();
+    assert_eq!(finished(&m, id).await.status, Status::Done);
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(listens() && m.get(id).unwrap().torrent.unwrap().seeding);
+    // One that is still looking for somebody.
+    let waiting = m.add(Request { url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&x.pe=127.0.0.1:9".into(), ..Default::default() }).unwrap();
+    wait_for("the other to start", || m.get(waiting).unwrap().status == Status::Running).await;
+
+    m.update_settings(SettingsPatch { torrents: Some(false), ..Default::default() }).unwrap();
+    wait_for("the port to close", || !listens()).await;
+    wait_for("the other to stop", || m.get(waiting).unwrap().status == Status::Paused).await;
+    assert!(!m.get(id).unwrap().torrent.unwrap().seeding);
+    for e in [
+        m.add(Request { url: "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567".into(), ..Default::default() }).unwrap_err(),
+        m.add_torrent_file(&bytes, None, vec![], None, Default::default()).unwrap_err(),
+        m.inspect_torrent(None, Some(bytes.clone())).await.unwrap_err(),
+        m.set_seeding(id, true).await.unwrap_err(),
+    ] {
+        assert!(e.to_string().contains("switched off"), "{e:#}");
+    }
+    m.resume(waiting).unwrap();
+    wait_for("resuming it to say why not", || matches!(&m.get(waiting).unwrap().status, Status::Failed(e) if e.contains("switched off"))).await;
+    assert!(!listens());
+
+    m.update_settings(SettingsPatch { torrents: Some(true), ..Default::default() }).unwrap();
+    m.set_seeding(id, true).await.unwrap();
+    assert!(listens() && m.get(id).unwrap().torrent.unwrap().seeding);
+}

@@ -1,18 +1,41 @@
 //! The state each dialog keeps between frames.
 
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Instant;
+use reidm_core::update::{Release, Way};
 use crate::model::{Detail, Found};
 
 /// A release the updater found, plus whether the user has dismissed the banner.
 pub(super) struct UpdateOffer {
     pub(super) version: String,
-    pub(super) url: String,
-    pub(super) asset: Option<(String, String)>, // (name, download url)
-    pub(super) notes: String,
+    /// The release itself, once one is found.
+    pub(super) release: Option<Release>,
+    /// Whether reIDM can fetch and open its installer, or how else this copy is updated.
+    pub(super) way: Way,
+    pub(super) installer: Installer,
     pub(super) dismissed: bool,
     pub(super) checking: bool,
     pub(super) error: Option<String>,
+}
+
+/// How far the new version's installer has got. It is fetched when the user asks, and opened when they
+/// ask again.
+#[derive(Default)]
+pub(super) enum Installer {
+    #[default]
+    NotAsked,
+    Coming {
+        done: Receiver<Result<PathBuf, String>>,
+        stop: Arc<AtomicBool>,
+        /// Where it arrives; as long as what has come so far.
+        part: PathBuf,
+    },
+    /// In reIDM's own folder, checked.
+    Ready(PathBuf),
+    Failed(String),
 }
 
 /// What a file or folder picker was opened for.
@@ -25,6 +48,10 @@ pub(super) enum PickFor {
     /// A rule's, by its place in the list.
     RuleDir(usize),
     TempDir,
+    /// Where to move these downloads.
+    MoveTo(Vec<u64>),
+    /// Options › Torrents' own folder.
+    TorrentDir,
     /// Options › Torrents' watched folder.
     WatchDir,
     Import,
@@ -78,6 +105,8 @@ pub(super) struct AddState {
     pub(super) count: usize,
     /// *More options › Expected checksum*, as typed.
     pub(super) checksum: String,
+    /// The addresses are one file on several servers, not several files.
+    pub(super) same_file: bool,
 }
 
 impl AddState {
@@ -265,6 +294,11 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    /// The certificate its server was refused for, once asked: `None` while waiting.
+    pub(super) certificate: Option<Option<Result<serde_json::Value, String>>>,
+    /// The archive's password, being typed, and whether to save it.
+    pub(super) password: String,
+    pub(super) remember: bool,
     pub(super) pick: crate::ticks::Ticks,
     /// The number of connections being chosen for it; `None` until the window first shows it.
     pub(super) conn: Option<usize>,

@@ -18,17 +18,21 @@ Besides that, and only when used:
 
 - **Updates:** when the window opens, it asks GitHub once for the newest reIDM release — a single
   request that says which version asks, and nothing about you (if a GitHub token is set in the
-  environment, as `GH_TOKEN`, it is used). A new version is never downloaded or installed by itself.
+  environment, as `GH_TOKEN`, it is used). A new version is downloaded from GitHub only when you press *Download*, and never installed by itself.
 - **Videos and galleries:** the first time they are needed, it fetches yt-dlp, Deno, ffmpeg (Windows
   only) and gallery-dl from GitHub, and checks each against its published SHA-256. It looks for a
-  newer yt-dlp and gallery-dl at most once a day, when you use them. They then contact the site
+  newer yt-dlp and gallery-dl at most once a day and a newer Deno and ffmpeg once a month, when you use them,
+  and whenever you press *Update now*. They then contact the site
   itself, with your cookies for it when the browser gave them. *Cut sponsor segments* (off unless
   you turn it on) asks SponsorBlock's server about the video.
 - **Torrents:** trackers, the DHT and other people sharing the torrent. They see your IP address. A
   finished torrent is shared with others until it has sent as much as its own size, unless you
-  change that in Options › Torrents.
+  change that in Options › Torrents. One that nobody is sharing is fetched from the web site its
+  `.torrent` names, if it names one. Extra trackers are only those you enter. Torrents can be switched
+  off altogether there.
+- **Proxy scripts:** on Windows, the script your proxy settings name, which Windows fetches and runs.
 - **AI models:** the Hugging Face Hub, with your token when you give one.
-- **Debrid accounts:** the service you set up (Real-Debrid, AllDebrid, Premiumize or TorBox), with
+- **Debrid accounts:** the service you set up (Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link), with
   your token and the links you download through it.
 - **RSS feeds:** the feeds you add.
 

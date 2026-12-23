@@ -10,7 +10,7 @@
 //! the `token:` secret, numbers as strings, `system.multicall`, and the WebSocket
 //! notifications. A download added this way is like any other in reIDM.
 //!
-//! What aria2 has and reIDM hasn't is answered plainly: Metalink is refused, `shutdown` doesn't
+//! What aria2 has and reIDM hasn't is answered plainly: `shutdown` doesn't
 //! stop reIDM, options reIDM has no counterpart for are accepted and ignored (front-ends send
 //! dozens of them with every change of their settings page).
 
@@ -262,19 +262,32 @@ impl Aria2 {
 
     fn add_uri(&self, p: &[Value]) -> Result<Value, Value> {
         let uris: Vec<String> = p.first().and_then(|u| u.as_array()).ok_or_else(|| err("addUri takes a list of URIs"))?.iter().filter_map(|u| u.as_str().map(str::trim).map(str::to_string)).collect();
-        // The URIs of one call are mirrors of one file: reIDM downloads from the first it can.
-        let url = uris.into_iter().find(|u| {
+        // The URIs of one call are mirrors of one file: reIDM downloads from the first it can, and
+        // the others are there for when that gives up.
+        let mut usable = uris.into_iter().filter(|u| {
             let l = u.to_ascii_lowercase();
             l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://") || l.starts_with("ftps://") || l.starts_with("magnet:?")
         });
-        let url = url.ok_or_else(|| err("reIDM downloads http(s), ftp(s) and magnet links; none was given"))?;
+        let url = usable.next().ok_or_else(|| err("reIDM downloads http(s), ftp(s) and magnet links; none was given"))?;
         let opts = p.get(1).cloned().unwrap_or(Value::Null);
-        let (req, add, limit) = self.request(url, &opts)?;
+        let (mut req, add, limit) = self.request(url, &opts)?;
+        req.mirrors = usable.collect();
         let o = self.mgr.add_with(req, add).map_err(|e| err(format!("{e:#}")))?;
         if let Some(l) = limit {
             let _ = self.mgr.set_speed_limit(o.id, Some(l));
         }
         Ok(json!(gid(o.id)))
+    }
+
+    fn add_metalink(&self, p: &[Value]) -> Result<Value, Value> {
+        use base64::Engine;
+        let data = p.first().and_then(|d| d.as_str()).ok_or_else(|| err("addMetalink takes the Metalink file, base64"))?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| err(format!("the Metalink file is not base64: {e}")))?;
+        let found = reidm_core::metalink::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| err(format!("{e:#}")))?;
+        let (asked, add, _) = self.request(String::new(), &p.get(1).cloned().unwrap_or(Value::Null))?;
+        let reqs = found.into_iter().map(|r| Request { dir: asked.dir.clone(), user_agent: asked.user_agent.clone(), ..r }).collect();
+        let gids: Vec<String> = self.mgr.add_many_with(reqs, add).into_iter().filter_map(|(_, r)| r.ok()).map(|o| gid(o.id)).collect();
+        Ok(json!(gids))
     }
 
     fn add_torrent(&self, p: &[Value]) -> Result<Value, Value> {
@@ -327,7 +340,7 @@ impl Aria2 {
         match method {
             "aria2.addUri" => self.add_uri(p),
             "aria2.addTorrent" => self.add_torrent(p),
-            "aria2.addMetalink" => Err(err("reIDM does not read Metalink files")),
+            "aria2.addMetalink" => self.add_metalink(p),
             "aria2.remove" | "aria2.forceRemove" => {
                 let it = self.item(p.first().unwrap_or(&Value::Null))?;
                 // aria2 keeps the file when a download is removed; so does reIDM.
@@ -362,7 +375,10 @@ impl Aria2 {
             }
             "aria2.getUris" => {
                 let it = self.item(p.first().unwrap_or(&Value::Null))?;
-                Ok(if it.torrent.is_some() { json!([]) } else { json!([{ "uri": it.request.url, "status": "used" }]) })
+                Ok(if it.torrent.is_some() { json!([]) } else { {
+                    let others = it.request.mirrors.iter().map(|u| json!({ "uri": u, "status": "waiting" }));
+                    std::iter::once(json!({ "uri": it.request.url, "status": "used" })).chain(others).collect()
+                } })
             }
             "aria2.getFiles" => Ok(files(&self.item(p.first().unwrap_or(&Value::Null))?)),
             "aria2.getPeers" | "aria2.getServers" => {

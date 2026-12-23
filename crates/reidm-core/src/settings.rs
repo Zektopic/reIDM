@@ -113,6 +113,10 @@ pub struct Proxy {
     /// under it), addresses, and networks (`10.0.0.0/8`).
     #[serde(default)]
     pub bypass: Vec<String>,
+    /// The only hosts reached through the proxy, when there are any: names, each with every name
+    /// under it. The others are reached directly, and so is one that `bypass` names too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
     /// SOCKS5: let the proxy look up host names, so the local network's resolver never sees them.
     #[serde(default = "yes")]
     pub remote_dns: bool,
@@ -134,6 +138,7 @@ impl Default for Proxy {
             username: None,
             password: None,
             bypass: Vec::new(),
+            only: Vec::new(),
             remote_dns: true,
             torrents: false,
             videos: true,
@@ -143,6 +148,27 @@ impl Default for Proxy {
 
 /// The characters a user name or password must have encoded inside a URL.
 const USERINFO: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+/// Whether `host` is one of the names in `list`, or under one.
+fn named(list: &[String], host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    list.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase()).any(|b| !b.is_empty() && (host == b || host.strip_suffix(&b).is_some_and(|h| h.ends_with('.'))))
+}
+
+/// Whether `host` is an address in one of the networks of `list` (`10.0.0.0/8`).
+fn in_network(list: &[String], host: &str) -> bool {
+    use std::net::IpAddr;
+    let bits = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => (u128::from(u32::from(v)) << 96, 32),
+        IpAddr::V6(v) => (u128::from(v), 128),
+    };
+    let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() else { return false };
+    list.iter().filter_map(|n| n.trim().split_once('/')).any(|(net, len)| {
+        let (Ok(net), Ok(len)) = (net.parse::<IpAddr>(), len.parse::<u32>()) else { return false };
+        let ((a, all), (b, _)) = (bits(ip), bits(net));
+        ip.is_ipv4() == net.is_ipv4() && len <= all && (len == 0 || (a ^ b) >> (128 - len) == 0)
+    })
+}
 
 impl Proxy {
     /// The same, with the password replaced by whether there is one: what the API shows.
@@ -191,10 +217,9 @@ impl Proxy {
         Some(format!("{scheme}://{auth}{host}:{}", self.port))
     }
 
-    /// Whether `host` is one of the names reached directly. Networks in the list are not looked
-    /// at: this is for saying what went wrong, and the client does its own matching.
+    /// Whether `host` is reached directly.
     pub(crate) fn passes_by(&self, host: &str) -> bool {
-        self.bypass.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.')).any(|b| !b.is_empty() && (host == b || host.strip_suffix(b).is_some_and(|h| h.ends_with('.'))))
+        named(&self.bypass, host) || in_network(&self.bypass, host) || !self.only.is_empty() && !named(&self.only, host)
     }
 
     /// The address reIDM's own connections use.
@@ -202,17 +227,23 @@ impl Proxy {
         self.address(if self.remote_dns { "socks5h" } else { "socks5" })
     }
 
-    /// What yt-dlp is told with `--proxy`: the proxy, `""` for "connect directly", or nothing
-    /// (it then follows the system, as reIDM does).
-    pub fn for_videos(&self) -> Option<String> {
+    /// What yt-dlp is told with `--proxy` for the videos of `page`: the proxy, `""` for "connect directly",
+    /// or nothing (it then follows the system, as reIDM does). `only` is asked of the page alone: its videos
+    /// come from servers of other names, which nobody would think of listing.
+    pub fn for_videos(&self, page: &str) -> Option<String> {
         if !self.videos {
             return None;
         }
         match self.mode {
             ProxyMode::System => None,
             ProxyMode::None => Some(String::new()),
+            ProxyMode::Manual if self.passes_by_page(page) => Some(String::new()),
             ProxyMode::Manual => self.url(),
         }
+    }
+
+    fn passes_by_page(&self, page: &str) -> bool {
+        url::Url::parse(page.trim()).ok().and_then(|u| u.host_str().map(|h| self.passes_by(h))).unwrap_or(false)
     }
 
     /// The SOCKS5 proxy for torrents' peer connections, when torrents are to use it. librqbit
@@ -224,13 +255,18 @@ impl Proxy {
     /// Set `b` up to connect the way this says.
     pub(crate) fn configure(&self, b: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
         Ok(match self.mode {
-            // reqwest reads the environment (and Windows' settings) unless told otherwise.
-            ProxyMode::System => b,
+            // reqwest reads the environment, and macOS' settings, unless told otherwise.
+            ProxyMode::System => crate::sysproxy::follow(b),
             ProxyMode::None => b.no_proxy(),
             ProxyMode::Manual => {
                 let url = self.url().unwrap_or_default();
                 let bypass: Vec<String> = self.bypass.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(|h| h.strip_prefix('*').unwrap_or(h).to_string()).collect();
-                let p = reqwest::Proxy::all(&url).map_err(|e| anyhow::anyhow!("the proxy {}:{} can't be used: {e}", self.host, self.port))?;
+                let mut p = reqwest::Proxy::all(&url).map_err(|e| anyhow::anyhow!("the proxy {}:{} can't be used: {e}", self.host, self.port))?;
+                if !self.only.is_empty() {
+                    // The client doesn't look at the list of exceptions for a proxy like this one.
+                    let me = self.clone();
+                    p = reqwest::Proxy::custom(move |u| u.host_str().is_some_and(|h| !me.passes_by(h)).then(|| url.clone()));
+                }
                 b.proxy(p.no_proxy(reqwest::NoProxy::from_string(&bypass.join(","))))
             }
         })
@@ -317,6 +353,23 @@ pub struct Settings {
     /// Find torrents' peers through the DHT too, not only their trackers.
     #[serde(default = "yes")]
     pub torrent_dht: bool,
+    /// Torrents and magnet links may be used at all. Off, the torrent engine doesn't run: nothing listens,
+    /// nothing is announced or shared, and new torrents are refused.
+    #[serde(default = "yes")]
+    pub torrents: bool,
+    /// Stop sharing a finished torrent once nobody has taken anything of it for this long; 0 to go on.
+    #[serde(default)]
+    pub seed_idle_minutes: u32,
+    /// Stop sharing a finished torrent after this many hours of it, whatever its ratio; 0 for no limit.
+    #[serde(default)]
+    pub seed_hours: u32,
+    /// Trackers every new torrent is announced to besides its own; never a private one.
+    #[serde(default)]
+    pub torrent_trackers: Vec<String>,
+    /// The folder torrents go to instead of the download folder; with `sort_by_category`, into its
+    /// type's folder inside. `None`: with the other downloads.
+    #[serde(default)]
+    pub torrent_dir: Option<PathBuf>,
     /// A folder watched for `.torrent` files: each one put there is added, then renamed to
     /// `….torrent.added` so it is added once. `None`: no folder is watched.
     #[serde(default)]
@@ -337,6 +390,9 @@ pub struct Settings {
     /// is kept; the data quota counts from when reIDM started.
     #[serde(default = "yes")]
     pub keep_statistics: bool,
+    /// Take finished downloads off the list this many days after they finished; 0 never. The files stay.
+    #[serde(default)]
+    pub forget_finished_after_days: u32,
     /// The preset `connections`, `max_concurrent` and `write_buffer_kib` come from.
     #[serde(default)]
     pub performance: Performance,
@@ -366,6 +422,9 @@ pub struct Settings {
     /// User names and passwords for sites that ask for them.
     #[serde(default)]
     pub sign_ins: Vec<SignIn>,
+    /// Certificates that nobody vouches for, each allowed by the user for one server.
+    #[serde(default)]
+    pub allowed_certificates: Vec<crate::AllowedCertificate>,
     /// What reIDM calls itself to servers (`User-Agent`) where whoever handed over the link didn't
     /// say; empty for [`Settings::agent`]'s choice.
     #[serde(default)]
@@ -411,6 +470,9 @@ pub struct Settings {
     /// With `video_subtitles`: the site's automatic subtitles too, where there are no others.
     #[serde(default)]
     pub video_auto_subtitles: bool,
+    /// Put `video_subtitles` into the video, instead of beside it (needs ffmpeg).
+    #[serde(default)]
+    pub video_embed_subtitles: bool,
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
@@ -427,6 +489,13 @@ pub struct Settings {
     /// Extract a downloaded archive into a folder beside it when it is done.
     #[serde(default)]
     pub extract_archives: bool,
+    /// With `extract_archives`: the archive goes to the Trash once everything in it came out.
+    #[serde(default)]
+    pub extract_then_trash: bool,
+    /// Passwords to try on archives that want one, in this order. Kept like the proxy's, and like
+    /// it never sent back over the API.
+    #[serde(default)]
+    pub archive_passwords: Vec<String>,
     /// Answer devices on the local network (a phone) on `remote_port`, after a password.
     #[serde(default)]
     pub remote_access: bool,
@@ -557,6 +626,14 @@ pub(crate) fn is_header(v: &str) -> bool {
     v.len() <= 512 && v.is_ascii() && reqwest::header::HeaderValue::from_str(v).is_ok()
 }
 
+/// 7-Zip is told a password as one line.
+pub(crate) fn check_archive_password(p: &str) -> Result<()> {
+    if p.is_empty() || p.len() > 512 || p.chars().any(char::is_control) {
+        bail!("an archive's password is one line of at most 512 bytes");
+    }
+    Ok(())
+}
+
 impl Settings {
     /// A first run's settings.
     pub(crate) fn new(default_dir: PathBuf, connections: usize, max_concurrent: usize) -> Self {
@@ -574,11 +651,17 @@ impl Settings {
             upload_limit: 0,
             torrent_port: default_torrent_port(),
             torrent_dht: true,
+            torrents: true,
+            seed_idle_minutes: 0,
+            seed_hours: 0,
+            torrent_trackers: Vec::new(),
+            torrent_dir: None,
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
             keep_server_date: false,
             mark_downloads: true,
             keep_statistics: true,
+            forget_finished_after_days: 0,
             performance: Performance::Balanced,
             write_buffer_kib: default_write_buffer(),
             retries: default_retries(),
@@ -589,6 +672,7 @@ impl Settings {
             retry_failed: true,
             proxy: Proxy::default(),
             sign_ins: Vec::new(),
+            allowed_certificates: Vec::new(),
             user_agent: String::new(),
             browser_agent: String::new(),
             keep_awake: true,
@@ -602,11 +686,14 @@ impl Settings {
             click_n_load: false,
             video_subtitles: String::new(),
             video_auto_subtitles: false,
+            video_embed_subtitles: false,
             video_sponsorblock: false,
             video_default: VideoDefault::default(),
             video_metadata: true,
             video_cookie_file: None,
             extract_archives: false,
+            extract_then_trash: false,
+            archive_passwords: Vec::new(),
             remote_access: false,
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
@@ -657,6 +744,17 @@ impl Settings {
         }
     }
 
+    /// Where a torrent called `name` goes when no folder was asked for.
+    pub fn torrent_folder_for(&self, name: &str) -> PathBuf {
+        match &self.torrent_dir {
+            None => self.folder_for(name),
+            Some(d) => match Category::of(name) {
+                c if self.sort_by_category && c != Category::General => d.join(c.name()),
+                _ => d.clone(),
+            },
+        }
+    }
+
     /// The cap actually in force, in bytes per second; 0 means none.
     pub fn effective_limit(&self) -> u64 {
         if self.limit_enabled {
@@ -702,9 +800,22 @@ impl Settings {
         if let Some(list) = &mut patch.sign_ins {
             crate::signin::validate(list)?;
         }
+        if let Some(list) = &mut patch.allowed_certificates {
+            crate::certs::validate(list)?;
+        }
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
+        for t in patch.torrent_trackers.iter().flatten().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            let ok = url::Url::parse(t).is_ok_and(|u| matches!(u.scheme(), "udp" | "http" | "https") && u.host_str().is_some());
+            if !ok {
+                bail!("{t:?} is not a tracker's address: one looks like udp://tracker.example.org:1337/announce, or begins with http:// or https://");
+            }
+        }
+        if patch.torrent_trackers.as_ref().is_some_and(|l| l.len() > 100) {
+            bail!("that is more than 100 trackers: every torrent would ask each of them");
+        }
+        patch.archive_passwords.iter().flatten().try_for_each(|p| check_archive_password(p))?;
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
@@ -758,7 +869,7 @@ impl Settings {
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
-        let of_client = |s: &Settings| (s.proxy.clone(), s.connect_timeout_secs, s.idle_timeout_secs, s.agent().to_string());
+        let of_client = |s: &Settings| (s.proxy.clone(), s.allowed_certificates.clone(), s.connect_timeout_secs, s.idle_timeout_secs, s.agent().to_string());
         let before = of_client(self);
         // The preset first: numbers given in the same change are the user's own and win.
         if let Some(p) = patch.performance {
@@ -805,6 +916,21 @@ impl Settings {
         if let Some(v) = patch.torrent_dht {
             self.torrent_dht = v;
         }
+        if let Some(v) = patch.torrents {
+            self.torrents = v;
+        }
+        if let Some(v) = patch.seed_idle_minutes {
+            self.seed_idle_minutes = v;
+        }
+        if let Some(v) = patch.seed_hours {
+            self.seed_hours = v;
+        }
+        if let Some(v) = patch.torrent_trackers {
+            self.torrent_trackers = v.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(String::from).collect();
+        }
+        if let Some(v) = patch.torrent_dir {
+            self.torrent_dir = (!v.as_os_str().is_empty()).then_some(v);
+        }
         if let Some(v) = patch.torrent_watch_dir {
             self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
         }
@@ -816,6 +942,9 @@ impl Settings {
         }
         if let Some(v) = patch.keep_statistics {
             self.keep_statistics = v;
+        }
+        if let Some(v) = patch.forget_finished_after_days {
+            self.forget_finished_after_days = v.min(3650);
         }
         if let Some(v) = patch.torrent_leave_out {
             self.torrent_leave_out = v.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(String::from).collect();
@@ -845,10 +974,15 @@ impl Settings {
                 Some(pw) => Some(pw),
             };
             p.host = p.host.trim().to_string();
+            // An address pasted whole stands for its site.
+            p.only = p.only.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| url::Url::parse(s).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| s.trim_end_matches('/').to_string())).collect();
             self.proxy = p;
         }
         if let Some(v) = patch.sign_ins {
             self.sign_ins = v;
+        }
+        if let Some(v) = patch.allowed_certificates {
+            self.allowed_certificates = v;
         }
         if let Some(v) = patch.user_agent {
             self.user_agent = v.trim().to_string();
@@ -886,6 +1020,9 @@ impl Settings {
         if let Some(v) = patch.video_auto_subtitles {
             self.video_auto_subtitles = v;
         }
+        if let Some(v) = patch.video_embed_subtitles {
+            self.video_embed_subtitles = v;
+        }
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
         }
@@ -900,6 +1037,17 @@ impl Settings {
         }
         if let Some(v) = patch.extract_archives {
             self.extract_archives = v;
+        }
+        if let Some(v) = patch.extract_then_trash {
+            self.extract_then_trash = v;
+        }
+        if let Some(v) = patch.archive_passwords {
+            self.archive_passwords.clear();
+            for p in v {
+                if !self.archive_passwords.contains(&p) {
+                    self.archive_passwords.push(p);
+                }
+            }
         }
         if let Some(v) = patch.remote_access {
             self.remote_access = v;
@@ -988,6 +1136,16 @@ pub struct SettingsPatch {
     pub torrent_port: Option<u16>,
     #[serde(default)]
     pub torrent_dht: Option<bool>,
+    #[serde(default)]
+    pub torrents: Option<bool>,
+    #[serde(default)]
+    pub seed_idle_minutes: Option<u32>,
+    #[serde(default)]
+    pub seed_hours: Option<u32>,
+    #[serde(default)]
+    pub torrent_trackers: Option<Vec<String>>,
+    #[serde(default)]
+    pub torrent_dir: Option<PathBuf>,
     /// The folder to watch for `.torrent` files; an empty path watches none.
     #[serde(default)]
     pub torrent_watch_dir: Option<PathBuf>,
@@ -999,6 +1157,8 @@ pub struct SettingsPatch {
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
+    #[serde(default)]
+    pub forget_finished_after_days: Option<u32>,
     /// A preset other than `custom` sets `connections`, `max_concurrent` and
     /// `write_buffer_kib`; any of those given as well wins, and makes it `custom`.
     #[serde(default)]
@@ -1023,6 +1183,8 @@ pub struct SettingsPatch {
     /// Every saved sign-in, all at once; one left out is forgotten.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,
+    #[serde(default)]
+    pub allowed_certificates: Option<Vec<crate::AllowedCertificate>>,
     /// What reIDM calls itself to servers; empty for its own choice.
     #[serde(default)]
     pub user_agent: Option<String>,
@@ -1050,6 +1212,8 @@ pub struct SettingsPatch {
     #[serde(default)]
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
+    pub video_embed_subtitles: Option<bool>,
+    #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     /// The whole of it.
     #[serde(default)]
@@ -1061,6 +1225,11 @@ pub struct SettingsPatch {
     pub video_cookie_file: Option<PathBuf>,
     #[serde(default)]
     pub extract_archives: Option<bool>,
+    #[serde(default)]
+    pub extract_then_trash: Option<bool>,
+    /// All of them: one left out is forgotten.
+    #[serde(default)]
+    pub archive_passwords: Option<Vec<String>>,
     #[serde(default)]
     pub remote_access: Option<bool>,
     #[serde(default)]
@@ -1182,7 +1351,11 @@ mod tests {
     fn each_kind_of_proxy_becomes_the_right_address_for_each_user() {
         let p = Proxy { mode: ProxyMode::Manual, kind: ProxyKind::Http, host: "10.0.0.1".into(), port: 3128, ..Default::default() };
         assert_eq!(p.url().unwrap(), "http://10.0.0.1:3128");
-        assert_eq!(p.for_videos().unwrap(), "http://10.0.0.1:3128");
+        let page = "https://www.videos.example/watch?v=1";
+        assert_eq!(p.for_videos(page).unwrap(), "http://10.0.0.1:3128");
+        let only = |site: &str| Proxy { only: vec![site.into()], ..p.clone() }.for_videos(page).unwrap();
+        assert_eq!((only("videos.example").as_str(), only("other.example").as_str()), ("http://10.0.0.1:3128", ""), "by the page's site");
+        assert_eq!(Proxy { bypass: vec!["*.videos.example".into()], ..p.clone() }.for_videos(page).as_deref(), Some(""));
         assert_eq!(p.for_torrents(), None, "torrents only go through SOCKS5");
         let v6 = Proxy { host: "::1".into(), kind: ProxyKind::Https, ..p.clone() };
         assert_eq!(v6.url().unwrap(), "https://[::1]:3128");
@@ -1190,9 +1363,9 @@ mod tests {
         assert_eq!(socks.url().unwrap(), "socks5://10.0.0.1:3128");
         assert_eq!(socks.for_torrents().unwrap(), "socks5://10.0.0.1:3128");
         let direct = Proxy { mode: ProxyMode::None, ..p.clone() };
-        assert_eq!(direct.for_videos().as_deref(), Some(""), "yt-dlp's way of saying no proxy");
-        assert_eq!(Proxy::default().for_videos(), None);
-        assert_eq!(Proxy { videos: false, ..p.clone() }.for_videos(), None);
+        assert_eq!(direct.for_videos(page).as_deref(), Some(""), "yt-dlp's way of saying no proxy");
+        assert_eq!(Proxy::default().for_videos(page), None);
+        assert_eq!(Proxy { videos: false, ..p.clone() }.for_videos(page), None);
         // Every mode makes a client.
         for mode in [ProxyMode::System, ProxyMode::None, ProxyMode::Manual] {
             let q = Proxy { mode, bypass: vec!["*.lan".into(), "10.0.0.0/8".into(), " ".into()], ..p.clone() };

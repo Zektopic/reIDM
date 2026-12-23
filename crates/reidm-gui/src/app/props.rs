@@ -37,6 +37,9 @@ impl App {
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
         let gone = self.files.known(id).filter(|_| it.status == Status::Done);
+        let certificate = st.certificate.clone();
+        let mut allow = None;
+        let (mut password, mut remember) = (st.password.clone(), st.remember);
         let mut open_after = self.open_when_done.contains(&id);
         egui::Window::new(it.file_name())
             .id(egui::Id::unique("props"))
@@ -61,6 +64,9 @@ impl App {
                         }
                     });
                     ui.end_row();
+                    if let Some(m) = detail.as_ref().map(|d| &d.request.mirrors).filter(|m| !m.is_empty()) {
+                        row(ui, "Also at", m.join("   "));
+                    }
                     if let Some(r) = &it.request.referer {
                         row(ui, "Referer", r.clone());
                     }
@@ -82,6 +88,39 @@ impl App {
                     row(ui, "Status", status);
                     if let Some(g) = gone {
                         row(ui, "", g.why().to_string());
+                    }
+                    // The service says "the certificate of nas.lan …" where that is what stopped it.
+                    if matches!(&it.status, Status::Failed(e) if e.contains("the certificate of ")) {
+                        label(ui, p, "Certificate");
+                        ui.vertical(|ui| match &certificate {
+                            None => {
+                                if ui.button("Look at it…").on_hover_text("For a server that you know: its certificate's fingerprint, and the choice to allow it").clicked() {
+                                    cmd = Some("certificate");
+                                }
+                            }
+                            Some(None) => {
+                                ui.spinner();
+                            }
+                            Some(Some(Err(e))) => {
+                                ui.label(RichText::new(e).color(p.err));
+                            }
+                            Some(Some(Ok(c))) => {
+                                let (host, sum) = (c["host"].as_str().unwrap_or_default(), c["sha256"].as_str().unwrap_or_default());
+                                if c["changed"] == true {
+                                    ui.label(RichText::new(format!("You allowed another certificate for {host}. Unless it was renewed, somebody else may be answering in its place.")).color(p.err));
+                                }
+                                label(ui, p, &format!("The certificate of {host} {}. Its fingerprint (SHA-256):", c["why"].as_str().unwrap_or("is not right")));
+                                let pairs: Vec<&str> = (0..sum.len() / 2).filter_map(|i| sum.get(i * 2..i * 2 + 2)).collect();
+                                for line in pairs.chunks(16) {
+                                    ui.monospace(line.join(":"));
+                                }
+                                label(ui, p, "Allow it only if it is your own server, or one whose fingerprint you can compare. It is allowed for this server and this certificate alone; Options › Network forgets it.");
+                                if ui.button(format!("Allow this certificate for {host}")).clicked() {
+                                    allow = Some(c.clone());
+                                }
+                            }
+                        });
+                        ui.end_row();
                     }
                     let size = match it.size {
                         Some(sz) => format!("{} ({} bytes)", size_human(sz), sz),
@@ -118,19 +157,27 @@ impl App {
                                     label(ui, p, "extracting…");
                                 });
                             }
-                            Some(reidm_core::extract::Extraction::Done { folder, files }) => {
-                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}", folder.display())).color(p.ok));
+                            Some(reidm_core::extract::Extraction::Done { folder, files, trashed }) => {
+                                let then = if *trashed { ". The archive is in the Trash" } else { "" };
+                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}{then}", folder.display())).color(p.ok));
                                 ui.horizontal(|ui| {
                                     if ui.button("Open that folder").clicked() {
                                         open_external(&folder.to_string_lossy());
                                     }
-                                    if ui.button("Extract again").clicked() {
+                                    if !trashed && ui.button("Extract again").clicked() {
                                         cmd = Some("extract");
                                     }
                                 });
                             }
                             Some(reidm_core::extract::Extraction::Failed { error }) => {
                                 ui.label(RichText::new(format!("Not extracted: {error}")).color(p.err));
+                                // Asked for only once it is known to be wanted.
+                                if error.contains("password") {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut password).password(true).hint_text("the archive's password").desired_width(180.0));
+                                        ui.checkbox(&mut remember, "Save it for other archives");
+                                    });
+                                }
                                 if ui.button("Try again").clicked() {
                                     cmd = Some("extract");
                                 }
@@ -339,6 +386,9 @@ impl App {
         }
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
+            st.remember = remember;
+            // Not kept once it was used.
+            st.password = if cmd == Some("extract") { String::new() } else { password.clone() };
             st.pick = pick;
             st.conn = Some(conn);
             st.limit_on = limit_on;
@@ -392,6 +442,23 @@ impl App {
                 })
             });
         }
+        if let Some(c) = allow {
+            self.allow_certificate(id, c);
+        }
+        if cmd == Some("certificate") {
+            cmd = None;
+            if let Some(st) = &mut self.props {
+                st.certificate = Some(None);
+            }
+            self.cmd.run(move |c| {
+                let r = c.with_timeout(Duration::from_secs(60)).post_json::<serde_json::Value>("/api/certificate", serde_json::json!({ "id": id }));
+                reply(move |app: &mut App| {
+                    if let Some(st) = app.props.as_mut().filter(|st| st.id == id) {
+                        st.certificate = Some(Some(r));
+                    }
+                })
+            });
+        }
         if let Some(c) = cmd {
             if c == "again" {
                 self.download_again(id);
@@ -399,6 +466,11 @@ impl App {
                 self.play(id);
             } else if c == "restart" {
                 self.confirm = Some(Confirm::Restart(vec![id]));
+            } else if c == "extract" && !password.is_empty() {
+                self.cmd.run(move |c| {
+                    let r = c.post(&format!("/api/downloads/{id}/extract"), serde_json::json!({ "password": password, "remember": remember }));
+                    r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not extract it: {e}"))))
+                });
             } else {
                 self.action(id, c);
             }
@@ -409,5 +481,29 @@ impl App {
         if !open {
             self.props = None;
         }
+    }
+
+    /// Allow the certificate just looked at for its server, and go on with download `id`.
+    fn allow_certificate(&mut self, id: u64, seen: serde_json::Value) {
+        self.cmd.run(move |c| {
+            // The list as the service has it now, not as this window last heard of it.
+            let r = c.get("/api/settings").and_then(|t| {
+                let s: serde_json::Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
+                let mut list = s["allowed_certificates"].as_array().cloned().unwrap_or_default();
+                list.retain(|a| a["host"] != seen["host"]);
+                list.push(serde_json::json!({ "host": seen["host"], "sha256": seen["sha256"] }));
+                c.post("/api/settings", serde_json::json!({ "allowed_certificates": list }))?;
+                c.post(&format!("/api/downloads/{id}/resume"), serde_json::json!({}))
+            });
+            reply(move |app: &mut App| match r {
+                Ok(_) => {
+                    app.toast("The certificate is allowed; the download goes on");
+                    if let Some(st) = app.props.as_mut().filter(|st| st.id == id) {
+                        st.certificate = None;
+                    }
+                }
+                Err(e) => app.toast(format!("Could not allow it: {e}")),
+            })
+        });
     }
 }

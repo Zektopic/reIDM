@@ -31,9 +31,9 @@ not trust a ready-made program, [build it yourself](BUILDING.md).
 
 ### Which systems does it run on?
 
-Windows 10 and 11 (x64), macOS 11 and later (Intel and Apple silicon), and Debian, Ubuntu and systems
-made from them (x64). On other Linux systems, and on ARM, you build it yourself or
-[use Docker](SERVER.md#in-docker). There is no window for Windows 7 and 8; see
+Windows 10 and 11 (x64), macOS 11 and later (Intel and Apple silicon), and Linux on x64: a `.deb` for Debian and
+Ubuntu, an `.rpm` for Fedora and openSUSE, and a plain archive for the rest (glibc 2.35 or newer). On Linux on ARM you
+build it yourself or [use Docker](SERVER.md#in-docker). There is no window for Windows 7 and 8; see
 [Building](BUILDING.md#windows-7-and-8-experimental).
 
 ### Is there an app for phones?
@@ -184,8 +184,7 @@ macOS: `brew install ffmpeg`. On Debian and Ubuntu: `sudo apt install ffmpeg`.
 ### Videos worked yesterday and now fail
 
 YouTube changes often, and yt-dlp follows, usually within days. reIDM looks for a new yt-dlp once a day; to
-have it look now, delete the `tools` folder in the
-[data folder](USER_GUIDE.md#where-reidm-keeps-things).
+have it look now: Options › Downloads › *Videos* › **Update now**, where the versions are too.
 [What the errors mean](TROUBLESHOOTING.md#downloads).
 
 ## Torrents
@@ -222,12 +221,17 @@ a program runs. Your antivirus sees the files as usual.
 
 ### How do I update?
 
-Install the new version over the old one. Your list, settings and unfinished downloads stay.
+When there is a new version, a bar at the top of reIDM's window says so. **Download** there fetches the
+installer and checks it, and a second button opens it; nothing is installed before you press that one. Or get it from the
+[releases page](https://github.com/Zektopic/reIDM/releases) yourself and install it over the old one. Your list, settings
+and unfinished downloads stay.
 
 - **Windows:** run the new setup.
 - **macOS:** choose *File › Quit reIDM completely*, then drag the new app onto Applications and replace
   the old one.
 - **Debian, Ubuntu:** `sudo apt install ./reidm_<new version>.deb`.
+- **Fedora, openSUSE:** `sudo dnf install` or `sudo zypper install` with the new `.rpm`.
+- **The plain Linux archive:** unpack the new one and run its `./install.sh`.
 - **Portable:** quit reIDM, then copy the new programs and the `extension` folder over the old ones. Keep
   `portable`, `data` and `Downloads`.
 

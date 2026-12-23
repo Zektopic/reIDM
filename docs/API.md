@@ -220,6 +220,11 @@ fails with `checksum mismatch: expected sha256 …, got …` and where the file 
 checks the file again (for when the expected value was the wrong one), restarting it downloads
 it again. A video or a torrent can't be given one (`400`).
 
+`"mirrors": ["https://…", …]` (from 0.32) are other web addresses of the same file, up to 16. When one
+gives up, the next that has a file of that size takes over: where the last stopped when there is a
+`checksum` to prove that the parts belong together, from the first byte otherwise. The download's
+`request.url` is then the address in use, and `request.mirrors` the others.
+
 With `"media": { "format": "137+bestaudio/best[height<=1080]" }`, `url` is a page with a video
 and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
@@ -285,7 +290,9 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |
 | `POST /api/downloads/{id}/open` | open the file, on the machine running reIDM |
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
-| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13) |
+| `POST /api/certificate` | the certificate that a server is refused for: `{ "url": "https://nas.lan/x" }` or `{ "id": 12 }` → `{ "host", "sha256", "why", "changed" }`; `changed` when another is allowed for it. `400` when nothing is wrong with it. Allowing it is the setting `allowed_certificates` (from 0.32) |
+| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). `done` has `"trashed": true` when the archive went to the Trash afterwards |
+| `POST /api/downloads/{id}/stop-moving` | give up a move to another folder (see `relocate` below); the file stays where it was (from 0.32) |
 | `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
 | `DELETE /api/downloads/{id}?purge=true&for_good=true` | remove it and delete its file outright |
@@ -303,8 +310,13 @@ The same actions for many downloads in one request — *Delete completed*, *Star
 
 `action` is `pause`, `resume`, `restart`, `remove`, `purge` (remove, files to the Trash),
 `purge-for-good` (remove and delete the files),
-`schedule`, `unschedule`, `seed`, `stop-seeding` or `move` (with `"to"`, see
-[Queue order](#queue-order)). Up to 10,000 ids. The answer is per download:
+`schedule`, `unschedule`, `seed`, `stop-seeding`, `extract`, `move` (with `"to"`, see
+[Queue order](#queue-order)), or `relocate` and `stop-moving` (from 0.32). `relocate` moves them to the
+folder `"dir"`, a full path, never over a file that is there: an unfinished download only changes where
+it will go, a finished file is renamed, or to another drive copied in the background, compared and then
+deleted where it was. Meanwhile the download has `moving`: `{ "state": "running", "to", "percent" }`, or
+afterwards `{ "state": "failed", "error" }` with the file where it was. `stop-moving` gives such a copy
+up. Torrents, and videos while they are fetched, are refused. Up to 10,000 ids. The answer is per download:
 
 ```json
 { "ok": 2, "failed": 1, "results": [ { "id": 3 }, { "id": 4 }, { "id": 9, "error": "there is no download #9" } ] }
@@ -534,6 +546,11 @@ a new speed limit included, to transfers already running.
 | `keep_awake_seeding` | …and while a torrent seeds |
 | `min_free_space_mib` | the space to keep free on a drive; see [Not enough space](#not-enough-space) |
 | `retry_failed` | start a download that failed for a passing reason (a busy server, a failed connection) again after 1, 5, 15, 30 and 60 minutes (on) (from 0.31) |
+| `torrents` | whether torrents are used at all (on) (from 0.32). Off, the torrent engine doesn't run and nothing listens; torrents under way pause, sharing ends, and adding, inspecting or resuming one is refused with the reason. `/ext/ping` says it too |
+| `seed_hours`, `seed_idle_minutes` | stop sharing a finished torrent after this many hours of it, or once nobody has taken anything for this many minutes; 0 (the default) for no such limit (from 0.32). The first of these and `seed_ratio` that is reached counts |
+| `allowed_certificates` | certificates that nobody vouches for, each allowed for one server, all at once (from 0.32): `[{ "host": "nas.lan", "sha256": "ab12…", "added": 1790000000 }]`. One left out is refused again. There is no way to allow every certificate, nor a pattern of servers |
+| `torrent_dir` | the folder torrents go to instead of the download folder, a full path; `""` for none (from 0.32). With `sort_by_category`, into their type's folder inside |
+| `torrent_trackers` | trackers new torrents are announced to besides their own, a list of `udp://`, `http://` or `https://` addresses (none) (from 0.32). Private torrents never are |
 | `sign_ins` | user names and passwords for sites that ask for them (HTTP Basic, FTP), all at once (from 0.31): `[{ "site": "https://nas.example.com", "user": "me", "password": "…" }]`, one for each site (scheme, name and port). `password` left out keeps the one saved for that site and user; the answer never includes passwords |
 | `user_agent` | what reIDM calls itself to servers when the request doesn't say (from 0.31). `""`: as the browser that last checked in with reIDM's extension, else `Mozilla/5.0 (compatible; reIDM/…)` |
 | `continue_at_start` | when the service starts, carry on with what was running or queued when it last stopped (on) (from 0.31). In a queue with a schedule, only within its hours |
@@ -542,19 +559,23 @@ a new speed limit included, to transfers already running.
 | `browser_cookies` | which sites the browser's sign-in cookies are used for (from 0.21): `{ "mode": "all" \| "only" \| "except" \| "none", "sites": ["example.com"] }` (a site covers its subdomains). Others' downloads arrive without the browser's cookies |
 | `pause_when_metered` | wait while the connection is metered (Windows; Linux with NetworkManager) (from 0.21; off) |
 | `data_quota_mib`, `data_quota_per` | downloads wait once this many MiB were downloaded per `day` or `month` (from 0.21; 0 for none) |
-| `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
+| `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, `debrid-link` (from 0.32), one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
 | `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
 | `rules` | folders and queues by site and name, all at once and in order: `[{ "site": "uni.example", "name": "*.pdf", "folder": "/home/me/Study", "queue": 2 }]` (from 0.31). Each needs `site` (its subdomains count; where the file is, or the page it came from) or `name` (a pattern with `*` and `?`, or a word in the name). The first that fits a new download decides, before sorting by type; with neither `folder` nor `queue` it is an exception. A `dir` or `queue` in the request that adds it wins |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `extract_then_trash` | with it: the archive, every volume of it, goes to the Trash once everything in it came out (off) (from 0.32) |
+| `archive_passwords` | how many passwords for archives are saved, never which (from 0.32). To change them send `archive_passwords_add`, a list of passwords to add to them, or `archive_passwords_forget: true`, which drops those there are first |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `forget_finished_after_days` | take finished downloads off the list this many days after they finished, `0` (the default) never; at most 3650. The files stay. A torrent still sharing stays, and a download that failed, or whose extraction did (from 0.32) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
 | `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |
 | `video_metadata` | put the title, artist and chapters into videos and music, and the cover into music (on); needs ffmpeg, and is left out without it (from 0.31) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
+| `video_embed_subtitles` | put those subtitles into the video instead of beside it (off); needs ffmpeg, and sound alone keeps them beside it (from 0.32) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
 
 `proxy`:
@@ -565,12 +586,13 @@ a new speed limit included, to transfers already running.
   "remote_dns": true, "torrents": false, "videos": true }
 ```
 
-`mode` is `system` (the default: the environment's `HTTPS_PROXY` and friends, Windows' own
-setting), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
+`mode` is `system` (the default: the environment's `HTTPS_PROXY` and friends, else the setting of
+Windows, its proxy script included, or of macOS), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
 `http`, `https` or `socks5`; `host` a name or address, without `http://` or a port; `bypass` the
 names (`*.lan` or `.lan`: the domain and everything under it), addresses and networks reached
-directly; `remote_dns` lets a SOCKS5 proxy look names up; `torrents` sends torrents' peer
-connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp
+directly; `only` (from 0.32) the only sites to use it for, each with its subdomains, or `[]` for all;
+`remote_dns` lets a SOCKS5 proxy look names up; `torrents` sends torrents' peer
+connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp too, with `bypass` and `only` asked of the page's site
 (in a private options file, so the password is never on a command line). Leave `password` out to
 keep the one there is; `""` removes it. A proxy that can't work is refused with the reason, and
 nothing changes. Page scans (`/api/grab`) use it too.
@@ -680,6 +702,12 @@ computer with the list, the options and, with `unfinished`, the data of unfinish
 `carried_on` (unfinished downloads that kept what they had) and `options`. Without `options`, only the list.
 Either answers `400` with the reason, and once it is done, which can take minutes.
 
+#### `POST /api/metalink`
+
+`{ "data": "<the .meta4 or .metalink file's text>", "dir", "later", "queue" }` (from 0.32) adds every
+file it lists, each from its best web server with the others as `mirrors`, and with its checksum.
+Answers like the batch add: `{ "results": [ { "url", "id", "outcome" } ] }`.
+
 #### `POST /api/import`
 
 That JSON back. A finished download whose file is at `path` is listed as finished; the others are
@@ -723,9 +751,27 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 | `container` | `mkv`, `mp4` or `webm`: the video joined into that container, and remuxed into it when it comes in one piece (with ffmpeg) |
 | `subtitles` | languages for this video (`"en, de"`), instead of the `video_subtitles` setting |
 | `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
+| `audio_lang` | the language of the sound, for a video dubbed in several: `de`, `pt-BR`. `de` also takes `de-DE`. Tried before every choice in `format`, all of which stay as they are for a video without it (from 0.32) |
 | `name` | the file's name: text with `{title}`, `{channel}`, `{date}` and `{id}`. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
+
+#### `GET /api/tools`, `POST /api/tools/update`
+
+The programs videos and galleries are fetched with (from 0.32):
+
+```json
+{ "updating": false, "tools": [
+  { "name": "yt-dlp", "purpose": "finds the videos", "own": true, "path": "/home/me/.local/share/reIDM/tools/yt-dlp",
+    "version": "2026.12.12", "checked": 1798000000, "error": null } ] }
+```
+
+`own` is `true` for reIDM's own copy, `false` for one installed on the computer; `path` and `version` are `null` where there is
+none. `checked` is when reIDM last looked for a newer one, `error` why that failed. The first answer can take some
+seconds, as each program is asked for its version.
+
+`POST /api/tools/update` (`{}`) gets the newest of reIDM's own copies, and yt-dlp if there is none. It answers `202` at once;
+`updating` in the list says when it is done.
 
 ## Torrents
 
@@ -812,7 +858,7 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.31.0", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.31.0", "extension": "1.14.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
@@ -1057,7 +1103,7 @@ the answers; another `Origin` is refused unless `aria2_web_pages` is on. A `Host
 | `getOption`, `changeOption` | `dir`, `out`, `max-download-limit` |
 | `getGlobalOption`, `changeGlobalOption` | `max-overall-download-limit`, `max-overall-upload-limit`, `max-concurrent-downloads`; others accepted and ignored |
 | `getGlobalStat`, `purgeDownloadResult`, `removeDownloadResult`, `getVersion`, `getSessionInfo`, `saveSession`, `system.multicall` | `purgeDownloadResult` takes finished downloads off the list (files kept), and failed ones that have nothing yet; a failed one with part of its file stays, as it can still be resumed |
-| refused | `addMetalink`, `changeUri`, `shutdown`, `forceShutdown` |
+| refused | `changeUri`, `shutdown`, `forceShutdown` |
 
 ## Click'n'Load
 

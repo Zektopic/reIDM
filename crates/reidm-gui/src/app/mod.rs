@@ -35,6 +35,7 @@ mod state;
 mod status_bar;
 mod table;
 mod toolbar;
+mod tools;
 mod welcome;
 mod when_done;
 mod widgets;

@@ -1,7 +1,8 @@
 //! Whose certificates reIDM trusts: the web's, and those this computer was told to trust, as
 //! browsers do. A security program or a company that checks connections depends on the second.
 //!
-//! One test, alone in its program: it sets the variable that says where the system's are.
+//! One program of its own: a test sets the variable that says where the system's are. The other
+//! allows a certificate that no store has, so that it doesn't matter to it.
 
 use reidm_core::{AddOptions, Manager, Request, SettingsPatch, SignIn, Status};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -15,8 +16,12 @@ const BODY: &[u8] = b"signed by an authority of the computer's own";
 /// `localhost`, with a certificate of the test's own authority (`common/tls`, made with openssl,
 /// valid for a hundred years).
 fn config() -> Arc<rustls::ServerConfig> {
-    let cert = CertificateDer::from(&include_bytes!("common/tls/localhost.crt.der")[..]);
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(&include_bytes!("common/tls/localhost.key.der")[..]));
+    with_cert(include_bytes!("common/tls/localhost.crt.der"), include_bytes!("common/tls/localhost.key.der"))
+}
+
+fn with_cert(cert: &'static [u8], key: &'static [u8]) -> Arc<rustls::ServerConfig> {
+    let cert = CertificateDer::from(cert);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
     #[allow(deprecated)] // as in reIDM itself
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap();
@@ -52,12 +57,15 @@ fn both(told: Arc<Mutex<Vec<String>>>) -> u16 {
 
 /// Serves [`BODY`] over HTTPS.
 fn https() -> u16 {
-    let cfg = config();
+    https_with(Arc::new(Mutex::new(config())))
+}
+
+fn https_with(cfg: Arc<Mutex<Arc<rustls::ServerConfig>>>) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
-            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), s);
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg.lock().unwrap().clone()).unwrap(), s);
             let mut asked = [0; 2048];
             // Fails when the certificate is refused.
             if tls.read(&mut asked).is_ok() {
@@ -108,5 +116,50 @@ async fn an_authority_this_computer_trusts_is_trusted() {
         assert_eq!(told.iter().filter(given).count(), 1, "{told:?}");
         assert!(told.iter().filter(given).all(|t| t.starts_with("https ")), "{told:?}");
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_self_signed_certificate_is_allowed_for_one_server_until_it_changes() {
+    let d = std::env::temp_dir().join(format!("reidm-selfsigned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    // Two that sign for themselves, and for another name.
+    let one = with_cert(include_bytes!("common/tls/self-one.crt.der"), include_bytes!("common/tls/self-one.key.der"));
+    let two = with_cert(include_bytes!("common/tls/self-two.crt.der"), include_bytes!("common/tls/self-two.key.der"));
+    let now = Arc::new(Mutex::new(one.clone()));
+    let port = https_with(now.clone());
+    let m = Manager::open(&d.join("data"), d.join("dl"), 1).unwrap();
+    let url = |host: &str, n: u32| format!("https://{host}:{port}/{n}.txt");
+    let ask = async |host: &str, n: u32| m.add_checked(Request { url: url(host, n), ..Default::default() }, AddOptions::default()).await.map(|o| o.id).map_err(|e| e.to_string());
+
+    assert!(ask("127.0.0.1", 1).await.unwrap_err().contains("certificate of 127.0.0.1"));
+    let seen = m.refused_certificate(&url("127.0.0.1", 1)).await.unwrap();
+    assert_eq!((seen.host.as_str(), seen.sha256.len(), seen.changed), ("127.0.0.1", 64, false));
+    let allow = |sha256: &str| m.update_settings(SettingsPatch { allowed_certificates: Some(vec![reidm_core::AllowedCertificate { host: "127.0.0.1".into(), sha256: sha256.into(), added: 0 }]), ..Default::default() });
+    allow(&seen.sha256).unwrap();
+    let id = ask("127.0.0.1", 1).await.unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while m.get(id).unwrap().status != Status::Done {
+        assert!(Instant::now() < end, "{:?}", m.get(id).unwrap().status);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(std::fs::read(m.get(id).unwrap().path).unwrap(), BODY);
+    // The same certificate under another name isn't.
+    assert!(ask("localhost", 2).await.unwrap_err().contains("certificate of localhost"));
+
+    // The server has another one: refused, and said to be another.
+    *now.lock().unwrap() = two;
+    let e = ask("127.0.0.1", 3).await.unwrap_err();
+    assert!(e.contains("not the one you allowed") && e.contains("somebody else"), "{e}");
+    let new = m.refused_certificate(&url("127.0.0.1", 3)).await.unwrap();
+    assert!(new.changed && new.sha256 != seen.sha256);
+    allow(&new.sha256).unwrap();
+    ask("127.0.0.1", 3).await.unwrap();
+    assert!(m.refused_certificate(&url("127.0.0.1", 3)).await.unwrap_err().to_string().contains("nothing is wrong"));
+    // The old one is no longer allowed; and forgotten, neither is the new.
+    *now.lock().unwrap() = one;
+    assert!(ask("127.0.0.1", 4).await.is_err());
+    m.update_settings(SettingsPatch { allowed_certificates: Some(vec![]), ..Default::default() }).unwrap();
+    assert!(!ask("127.0.0.1", 5).await.unwrap_err().contains("you allowed"));
     let _ = std::fs::remove_dir_all(&d);
 }

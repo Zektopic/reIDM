@@ -90,6 +90,10 @@ enum Cmd {
         /// download fails saying so. A single address only.
         #[arg(long, value_name = "ALGO:HEX")]
         checksum: Option<String>,
+        /// Another address of the same file (repeatable), for when the first gives up. With
+        /// `--checksum` it goes on where the first stopped, without it from the beginning.
+        #[arg(long, value_name = "URL", conflicts_with = "video")]
+        mirror: Vec<String>,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -200,6 +204,45 @@ enum Cmd {
     Extract {
         /// The download's number, as `reidm list` shows it.
         id: u64,
+        /// Ask for the archive's password (or take it from REIDM_ARCHIVE_PASSWORD).
+        #[arg(long)]
+        password: bool,
+        /// With `--password`: save it for other archives, if it fits.
+        #[arg(long, requires = "password")]
+        remember: bool,
+    },
+    /// A server's certificate that nobody vouches for (self-signed, expired): `show` its fingerprint,
+    /// `allow` it for that server alone, `list` those allowed, `forget` one.
+    Certificate {
+        /// `show ADDRESS`, `allow HOST FINGERPRINT`, `list`, `forget HOST`.
+        #[arg(default_value = "list")]
+        action: String,
+        /// For `show`, an https address; else the server's name, like nas.lan.
+        target: Option<String>,
+        /// The certificate's SHA-256, as `show` gives it.
+        fingerprint: Option<String>,
+    },
+    /// The passwords reIDM tries on archives: how many are saved, `add` one, or `forget` them all.
+    ArchivePasswords {
+        #[arg(default_value = "list")]
+        action: String,
+    },
+    /// Show or change any option by its name in the API (docs/API.md): `reidm options` lists them,
+    /// `reidm options NAME` shows one, `reidm options NAME VALUE` sets it.
+    Options {
+        name: Option<String>,
+        /// `on` or `off`, a number, or text; several for a list ("" for an empty one).
+        value: Vec<String>,
+    },
+    /// Move downloads to another folder: finished files too, never over a file that is there. One
+    /// that isn't finished goes there when it is.
+    Move {
+        /// The downloads' numbers, as `reidm list` shows them.
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// The folder to move them to. It is made if it isn't there.
+        #[arg(long, short)]
+        to: std::path::PathBuf,
     },
     /// What reIDM has learnt about servers' connection limits: list, `forget <host>`, `forget-all`.
     Hosts {
@@ -274,13 +317,13 @@ enum Cmd {
     Metered {
         action: Option<String>,
     },
-    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox) for file hosts' links: list
+    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link) for file hosts' links: list
     /// them, `set` one's token (read from standard input, or REIDM_DEBRID_TOKEN), turn one `on` or
     /// `off`, `remove` it, `check` it, or `test` a link.
     Debrid {
         /// `list` (the default), `set`, `on`, `off`, `remove`, `check` or `test`.
         action: Option<String>,
-        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
+        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`, `debrid-link`); for `test`, a link.
         target: Option<String>,
     },
     /// User names and passwords for sites that ask for them (HTTP Basic, FTP): list them, `set` a
@@ -442,6 +485,13 @@ enum Cmd {
     },
     /// Open the web UI in your browser (starts the daemon if needed).
     Ui,
+    /// The programs videos and galleries are fetched with (yt-dlp, Deno, ffmpeg, gallery-dl), and their
+    /// versions.
+    Tools {
+        /// Get the newest of those that are reIDM's own copies now.
+        #[arg(long)]
+        update: bool,
+    },
     /// Check GitHub for a newer release.
     UpdateCheck,
     /// Register the native-messaging host (com.zektopic.reidm) with the installed browsers, and
@@ -535,6 +585,123 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
     serde_json::from_str(&text).context("decoding the daemon's reply")
 }
 
+/// A password from the environment, or typed in. Never an argument: other users can read a
+/// command line.
+fn ask_secret(var: &str, what: &str) -> Result<String> {
+    if let Some(p) = std::env::var(var).ok().filter(|t| !t.is_empty()) {
+        return Ok(p);
+    }
+    eprint!("{what}: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+async fn certificate_command(action: &str, target: Option<&str>, fingerprint: Option<&str>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    let mut list = v["allowed_certificates"].as_array().cloned().context("this service allows no certificates; restart it to use the one you have installed")?;
+    let target = || target.context("which server? For example nas.lan");
+    let host = || anyhow::Ok(target()?.trim().to_ascii_lowercase());
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no certificates allowed: `reidm certificate show https://nas.lan/file`");
+            }
+            for c in &list {
+                println!("{:<30} {}", c["host"].as_str().unwrap_or(""), c["sha256"].as_str().unwrap_or(""));
+            }
+            return Ok(());
+        }
+        "show" => {
+            let c = api_post("/api/certificate", serde_json::json!({ "url": target()? })).await?;
+            let (host, sum) = (c["host"].as_str().unwrap_or(""), c["sha256"].as_str().unwrap_or(""));
+            println!("the certificate of {host} {}", c["why"].as_str().unwrap_or("is not right"));
+            if c["changed"] == true {
+                println!("ANOTHER one is allowed for {host}: unless you know that it was renewed, somebody else may be answering in its place");
+            }
+            println!("SHA-256 {sum}");
+            println!("If the server's own settings page shows the same fingerprint, allow it: reidm certificate allow {host} {sum}");
+            return Ok(());
+        }
+        "allow" => {
+            let sum = fingerprint.context("the fingerprint? `reidm certificate show` gives it")?;
+            let host = host()?;
+            list.retain(|c| c["host"] != host.as_str());
+            list.push(serde_json::json!({ "host": host, "sha256": sum }));
+        }
+        "forget" | "remove" | "rm" => {
+            let (host, had) = (host()?, list.len());
+            list.retain(|c| c["host"] != host.as_str());
+            if list.len() == had {
+                bail!("no certificate is allowed for {host}; `reidm certificate` lists them");
+            }
+        }
+        other => bail!("{other:?}: use show, allow, list or forget"),
+    }
+    api_post_empty("/api/settings", serde_json::json!({ "allowed_certificates": list })).await?;
+    println!("{}: {}", host()?, if action == "allow" { "this certificate is allowed" } else { "forgotten" });
+    Ok(())
+}
+
+async fn archive_passwords_command(action: &str) -> Result<()> {
+    let saved = || async { anyhow::Ok(serde_json::from_str::<serde_json::Value>(&api_get("/api/settings").await?)?["archive_passwords"].as_u64().context("this service saves no archive passwords; restart it to use the one you have installed")?) };
+    saved().await?;
+    match action {
+        "list" | "ls" => {}
+        "add" => api_post_empty("/api/settings", serde_json::json!({ "archive_passwords_add": [ask_secret("REIDM_ARCHIVE_PASSWORD", "archive password")?] })).await?,
+        "forget" => api_post_empty("/api/settings", serde_json::json!({ "archive_passwords_forget": true })).await?,
+        other => bail!("{other:?}: use list, add or forget"),
+    }
+    println!("{} archive password(s) saved", saved().await?);
+    Ok(())
+}
+
+/// `words`, typed for an option that is `now`, as the settings take it.
+fn option_value(now: &serde_json::Value, words: &[String]) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let one = || match words {
+        [w] => Ok(w.trim()),
+        _ => bail!("one value, please (in quotes if it has spaces)"),
+    };
+    Ok(match now {
+        Value::Bool(_) => match one()?.to_ascii_lowercase().as_str() {
+            "on" | "true" | "yes" => true.into(),
+            "off" | "false" | "no" => false.into(),
+            w => bail!("{w:?}: use on or off"),
+        },
+        Value::Number(_) => serde_json::from_str::<serde_json::Number>(one()?).with_context(|| format!("{:?} is not a number", words[0]))?.into(),
+        Value::Array(l) if l.iter().all(Value::is_string) && !words[0].trim_start().starts_with('[') => words.iter().filter(|w| !w.trim().is_empty()).cloned().collect::<Vec<_>>().into(),
+        Value::Array(_) | Value::Object(_) => serde_json::from_str(one()?).context("this option takes JSON, as in docs/API.md")?,
+        _ => one()?.into(),
+    })
+}
+
+async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
+    let read = || async { anyhow::Ok(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&api_get("/api/settings").await?)?) };
+    let all = read().await?;
+    let shown = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), |s| format!("{s:?}"));
+    let Some(name) = name else {
+        for (k, v) in all.iter().filter(|(k, _)| !matches!(k.as_str(), "profiles" | "folders")) {
+            println!("{k} = {}", shown(v));
+        }
+        return Ok(());
+    };
+    let now = all.get(name).with_context(|| format!("there is no option {name:?}; `reidm options` lists them"))?;
+    if words.is_empty() {
+        println!("{name} = {}", shown(now));
+        return Ok(());
+    }
+    let value = option_value(now, words)?;
+    api_post_empty("/api/settings", serde_json::json!({ name: value })).await?;
+    let after = read().await?;
+    // What the settings only show (how many passwords, where 7-Zip is) is passed over by the service.
+    if after.get(name) == Some(now) && value != *now {
+        bail!("{name} can't be set like this; it is still {}", shown(now));
+    }
+    println!("{name} = {}", shown(&after[name]));
+    Ok(())
+}
+
 async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
     // As the settings take them back: the passwords left out are kept.
@@ -554,16 +721,7 @@ async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -
             if site.starts_with("http://") || site.starts_with("ftp://") {
                 eprintln!("{site} is not encrypted: everybody on the way can read the password. On a network of your own that may be fine.");
             }
-            // Never an argument: other users can read a command line.
-            let password = match std::env::var("REIDM_SIGN_IN_PASSWORD").ok().filter(|t| !t.is_empty()) {
-                Some(p) => p,
-                None => {
-                    eprint!("password of {user} at {site}: ");
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line.trim_end_matches(['\r', '\n']).to_string()
-                }
-            };
+            let password = ask_secret("REIDM_SIGN_IN_PASSWORD", &format!("password of {user} at {site}"))?;
             list.retain(|s| s["site"] != site.as_str());
             list.push(serde_json::json!({ "site": site, "user": user, "password": password }));
             api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
@@ -629,8 +787,8 @@ async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rule
 async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
     use reidm_core::debrid::Service;
     let service = || -> Result<Service> {
-        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize or torbox"))?;
-        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize or torbox"))
+        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize, torbox or debrid-link"))?;
+        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize, torbox or debrid-link"))
     };
     let saved = || async {
         let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
@@ -652,16 +810,7 @@ async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
         }
         "set" => {
             let svc = service()?;
-            // Never an argument: other users can read a command line.
-            let token = match std::env::var("REIDM_DEBRID_TOKEN").ok().filter(|t| !t.trim().is_empty()) {
-                Some(t) => t,
-                None => {
-                    eprint!("{} token (from {}): ", svc.name(), svc.token_page());
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line.trim().to_string()
-                }
-            };
+            let token = ask_secret("REIDM_DEBRID_TOKEN", &format!("{} token (from {})", svc.name(), svc.token_page()))?.trim().to_string();
             let mut list: Vec<serde_json::Value> = resend(saved().await?).into_iter().filter(|a| a["service"] != serde_json::json!(svc)).collect();
             list.push(serde_json::json!({ "service": svc, "token": token, "enabled": true }));
             api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
@@ -688,7 +837,7 @@ async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
                 None => saved().await?.iter().filter_map(|a| serde_json::from_value(a["service"].clone()).ok()).collect(),
             };
             if services.is_empty() {
-                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox)");
+                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox, debrid-link)");
             }
             for svc in services {
                 match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {
@@ -1480,11 +1629,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum: Some(sum), .. } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, .. } if checksum.is_some() || !mirror.is_empty() => {
             let queue = queue_number(queue.as_deref()).await?;
-            let [url] = urls.as_slice() else { bail!("--checksum makes sense for a single address only") };
-            let sum = reidm_core::Checksum::parse(&sum)?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum });
+            let [url] = urls.as_slice() else { bail!("--checksum and --mirror make sense for a single address only") };
+            let sum = checksum.map(|s| reidm_core::Checksum::parse(&s)).transpose()?;
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -1503,7 +1652,7 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), checksum: None, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, video: Some(format), .. } => {
             let (format, urls) = format_and_pages(format, urls)?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
@@ -1525,7 +1674,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, checksum: None } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1600,6 +1749,11 @@ async fn main() -> Result<()> {
                 for f in &r.failed {
                     eprintln!("not imported: {f}");
                 }
+                return Ok(());
+            }
+            if reidm_core::metalink::is_metalink(&text) {
+                let v = api_post("/api/metalink", serde_json::json!({ "data": text, "dir": dir, "later": later })).await?;
+                report_batch(&v);
                 return Ok(());
             }
             let urls = reidm_core::grabber::parse_url_list(&text);
@@ -1686,16 +1840,7 @@ async fn main() -> Result<()> {
                 Some("on") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).await?,
                 Some("off") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": false })).await?,
                 Some("password") => {
-                    // Never an argument: other users can read a command line.
-                    let pw = match std::env::var("REIDM_REMOTE_PASSWORD").ok().filter(|p| !p.is_empty()) {
-                        Some(p) => p,
-                        None => {
-                            eprint!("New password (at least 8 characters): ");
-                            let mut line = String::new();
-                            std::io::stdin().read_line(&mut line)?;
-                            line.trim_end_matches(['\r', '\n']).to_string()
-                        }
-                    };
+                    let pw = ask_secret("REIDM_REMOTE_PASSWORD", "New password (at least 8 characters)")?;
                     api_post_empty("/api/settings", serde_json::json!({ "remote_password": pw })).await?;
                     println!("password set; devices signed in before must sign in again");
                 }
@@ -1732,8 +1877,12 @@ async fn main() -> Result<()> {
                 report_batch(&v);
             }
         }
-        Cmd::Extract { id } => {
-            api_post_empty(&format!("/api/downloads/{id}/extract"), serde_json::json!({})).await?;
+        Cmd::Certificate { action, target, fingerprint } => certificate_command(&action, target.as_deref(), fingerprint.as_deref()).await?,
+        Cmd::ArchivePasswords { action } => archive_passwords_command(&action).await?,
+        Cmd::Options { name, value } => options_command(name.as_deref(), &value).await?,
+        Cmd::Extract { id, password, remember } => {
+            let body = if password { serde_json::json!({ "password": ask_secret("REIDM_ARCHIVE_PASSWORD", "archive password")?, "remember": remember }) } else { serde_json::json!({}) };
+            api_post_empty(&format!("/api/downloads/{id}/extract"), body).await?;
             // It runs in the service; wait for it here, as a command is expected to.
             loop {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1923,6 +2072,33 @@ async fn main() -> Result<()> {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");
         }
+        Cmd::Move { ids, to } => {
+            let dir = std::path::absolute(&to)?;
+            let v = api_post("/api/downloads/bulk", serde_json::json!({ "ids": ids, "action": "relocate", "dir": dir })).await?;
+            let mut failed = 0;
+            for r in v["results"].as_array().into_iter().flatten() {
+                let (id, mut error) = (r["id"].as_u64().unwrap_or(0), r["error"].as_str().map(String::from));
+                // To another drive it is copied in the background: wait for it here.
+                while error.is_none() {
+                    let d: serde_json::Value = serde_json::from_str(&api_get(&format!("/api/downloads/{id}")).await?)?;
+                    match d["moving"]["state"].as_str() {
+                        Some("running") => tokio::time::sleep(Duration::from_millis(300)).await,
+                        Some(_) => error = Some(d["moving"]["error"].as_str().unwrap_or("not moved").to_string()),
+                        None => {
+                            println!("download #{id}: {}", d["path"].as_str().unwrap_or_default());
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = error {
+                    eprintln!("download #{id}: {e}");
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                bail!("{failed} of {} not moved", ids.len());
+            }
+        }
         Cmd::Restart { id } => {
             api_post_empty(&format!("/api/downloads/{id}/restart"), serde_json::json!({})).await?;
             println!("download #{id} restarted");
@@ -2026,6 +2202,35 @@ async fn main() -> Result<()> {
             let url = format!("http://127.0.0.1:{}/#{}", web::ui_port(), v["ticket"].as_str().unwrap_or_default());
             println!("opening {url}\nThe address works once, for two minutes.");
             launch::open_url(&url);
+        }
+        Cmd::Tools { update } => {
+            if update {
+                api_post("/api/tools/update", serde_json::json!({})).await?;
+                println!("getting the newest versions…");
+            }
+            let tools = loop {
+                let v: serde_json::Value = serde_json::from_str(&api_call(reqwest::Method::GET, "/api/tools", None, Duration::from_secs(150)).await?)?;
+                if !(update && v["updating"] == true) {
+                    break v["tools"].as_array().cloned().unwrap_or_default();
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            let mut failed = false;
+            for t in &tools {
+                let whose = match (t["path"].as_str(), t["own"] == true) {
+                    (None, _) => "none yet".to_string(),
+                    (Some(p), true) => format!("reIDM's own, {p}"),
+                    (Some(p), false) => format!("this computer's, {p}"),
+                };
+                println!("{:12} {:28} {whose}", t["name"].as_str().unwrap_or(""), t["version"].as_str().unwrap_or("-"));
+                if let Some(e) = t["error"].as_str() {
+                    failed = true;
+                    println!("{:12} {e}", "");
+                }
+            }
+            if update && failed {
+                std::process::exit(1);
+            }
         }
         Cmd::UpdateCheck => {
             let current = env!("CARGO_PKG_VERSION");

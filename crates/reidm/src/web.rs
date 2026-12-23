@@ -430,6 +430,9 @@ struct AddBody {
     /// The checksum the finished file should have.
     #[serde(default)]
     checksum: Option<Checksum>,
+    /// Other addresses of the same file, for when `url` gives up.
+    #[serde(default)]
+    mirrors: Vec<String>,
 }
 
 /// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
@@ -521,6 +524,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         authorization: None,
         site_cookies: Vec::new(),
         origin: None,
+        mirrors: b.mirrors,
     };
     let req = match with_video(&app.mgr, req, b.media) {
         Ok(r) => r,
@@ -549,7 +553,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 12] = ["pause", "resume", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract"];
+const ACTIONS: [&str; 13] = ["pause", "resume", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -564,6 +568,11 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             let reveal = what == "folder";
             blocking(move || {
                 if let Some(it) = m.get(id) {
+                    // An archive that went to the Trash once it was extracted: what came out of it.
+                    if let Some(reidm_core::extract::Extraction::Done { folder, trashed: true, .. }) = &it.extracted {
+                        crate::launch::open_path(folder, false);
+                        return Ok(());
+                    }
                     // Said here: the system's own words for it, if any, would come from another program.
                     if !reveal && it.status == reidm_core::Status::Done && !it.path.exists() {
                         anyhow::bail!("{} isn't there any more: it was moved, renamed or deleted. Restart downloads it again", it.path.display());
@@ -603,6 +612,11 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
         "refresh-capture" => blocking(move || m.arm_refresh(id)).await,
         // Extract a finished archive beside it, in the background.
         "extract" => m.extract(id),
+        // Its file stays where it is.
+        "stop-moving" => blocking(move || {
+            m.stop_moving(id);
+            Ok(())
+        }).await,
         other => return Err(format!("unknown action {other:?}")),
     };
     r.map_err(|e| format!("{e:#}"))
@@ -669,6 +683,9 @@ struct BulkBody {
     /// For `move`: where to.
     #[serde(default)]
     to: Option<String>,
+    /// For `relocate`: the folder, as a full path.
+    #[serde(default)]
+    dir: Option<std::path::PathBuf>,
 }
 
 /// One action on many downloads, in one request: *Delete completed*, *Start all*, a selection of
@@ -678,8 +695,8 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
         return c.into_response();
     }
     let action = b.action.as_str();
-    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "purge-for-good" | "move")) || matches!(action, "open" | "folder" | "refresh-capture") {
-        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, purge-for-good, schedule, unschedule, seed, stop-seeding or move")).into_response();
+    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "purge-for-good" | "move" | "relocate")) || matches!(action, "open" | "folder" | "refresh-capture") {
+        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, purge-for-good, schedule, unschedule, seed, stop-seeding, extract, move, relocate or stop-moving")).into_response();
     }
     if b.ids.len() > MAX_BATCH {
         return (StatusCode::BAD_REQUEST, format!("{} downloads is more than one request may name ({MAX_BATCH}); send them in parts", b.ids.len())).into_response();
@@ -708,9 +725,15 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
         let ok = results.iter().filter(|r| r.get("error").is_none()).count();
         return Json(serde_json::json!({ "ok": ok, "failed": results.len() - ok, "results": results })).into_response();
     }
+    if action == "relocate" && b.dir.is_none() {
+        return (StatusCode::BAD_REQUEST, "relocate needs \"dir\", the folder to move them to").into_response();
+    }
     let (mut ok, mut results) = (0usize, Vec::with_capacity(b.ids.len()));
     for id in b.ids {
-        let r = if known.contains(&id) { act_on(&app.mgr, id, action).await } else { Err(format!("there is no download #{id}")) };
+        let r = if let (Some(dir), "relocate", true) = (&b.dir, action, known.contains(&id)) {
+            let (mgr, dir) = (app.mgr.clone(), dir.clone());
+            blocking(move || mgr.relocate(id, &dir)).await.map_err(|e| format!("{e:#}"))
+        } else if known.contains(&id) { act_on(&app.mgr, id, action).await } else { Err(format!("there is no download #{id}")) };
         results.push(match r {
             Ok(()) => {
                 ok += 1;
@@ -760,6 +783,39 @@ async fn refresh(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json
     }
     let req = Request { url: b.url, referer: b.referer, cookie: b.cookie, ..Default::default() };
     match app.mgr.refresh_address(id, req).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ExtractBody {
+    /// The archive's own password, tried before the saved ones.
+    #[serde(default)]
+    password: Option<String>,
+    /// Save it for other archives, if it fits.
+    #[serde(default)]
+    remember: bool,
+}
+
+/// Extract a finished archive beside it, in the background.
+async fn extract(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, body: axum::body::Bytes) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // Without a body too, as before there was anything to say. What was wrong with one is not
+    // repeated: it may hold the password.
+    let b: ExtractBody = if body.is_empty() {
+        ExtractBody::default()
+    } else if let Ok(b) = serde_json::from_slice(&body) {
+        b
+    } else {
+        return (StatusCode::BAD_REQUEST, "extract takes {\"password\": \"…\", \"remember\": true}, or nothing").into_response();
+    };
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    match app.mgr.extract_with(id, b.password, b.remember) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -1440,6 +1496,8 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "max_concurrent": s.max_concurrent,
         // Video pages can be handed over for yt-dlp to resolve (`media` in /ext/add).
         "media": true,
+        // Whether magnet links and .torrent files are taken; without it, they are.
+        "torrents": s.torrents,
         // A quality can be left to the settings, or named (from 0.31).
         "media_default": true,
         // Where each type of file goes, for the extension's "Download file info" dialog; the folders
@@ -1581,6 +1639,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         authorization: None,
         site_cookies: b.site_cookies,
         origin: b.origin,
+        ..Default::default()
     };
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
     // so is the new address of one that is waiting for it.
@@ -1700,6 +1759,40 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
     Json(serde_json::json!({ "ok": true, "results": results })).into_response()
 }
 
+#[derive(Deserialize)]
+struct MetalinkBody {
+    /// The `.meta4` or `.metalink` file's text.
+    data: String,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    later: bool,
+    #[serde(default)]
+    queue: Option<u32>,
+}
+
+/// Add every file a Metalink file lists, with its mirrors and checksum. Answers like a batch.
+async fn add_metalink(State(app): State<App>, h: HeaderMap, Json(b): Json<MetalinkBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
+    let reqs: Vec<Request> = match reidm_core::metalink::parse(&b.data) {
+        Ok(l) => l.into_iter().map(|r| Request { dir: dir.clone(), ..r }).collect(),
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
+    let (mgr, queue) = (app.mgr.clone(), chosen_queue(&app, b.queue));
+    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later: b.later, queue, ..Default::default() }))
+        .await
+        .into_iter()
+        .map(|(url, r)| match r {
+            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+        })
+        .collect();
+    Json(serde_json::json!({ "results": results })).into_response()
+}
+
 // ── batch and grabber ────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1813,6 +1906,30 @@ struct InspectBody {
     data: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct CertificateBody {
+    #[serde(default)]
+    url: Option<String>,
+    /// A download, for its address.
+    #[serde(default)]
+    id: Option<u64>,
+}
+
+/// The certificate a server is refused for: its fingerprint and what is wrong with it, for the user
+/// to decide. Allowing it is a setting, `allowed_certificates`.
+async fn certificate(State(app): State<App>, h: HeaderMap, Json(b): Json<CertificateBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let Some(url) = b.id.and_then(|id| app.mgr.get(id)).map(|it| it.request.url).or(b.url) else {
+        return (StatusCode::BAD_REQUEST, "give an https address (url), or a download (id)").into_response();
+    };
+    match app.mgr.refused_certificate(&url).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
 /// What a torrent holds, to choose its files before adding it. For a magnet link this waits for
 /// a peer to describe it (up to two minutes).
 async fn torrent_inspect(State(app): State<App>, h: HeaderMap, Json(b): Json<InspectBody>) -> Response {
@@ -1881,6 +1998,16 @@ struct SettingsBody {
     torrent_port: Option<u16>,
     #[serde(default)]
     torrent_dht: Option<bool>,
+    #[serde(default)]
+    torrents: Option<bool>,
+    #[serde(default)]
+    seed_idle_minutes: Option<u32>,
+    #[serde(default)]
+    seed_hours: Option<u32>,
+    #[serde(default)]
+    torrent_trackers: Option<Vec<String>>,
+    #[serde(default)]
+    torrent_dir: Option<String>,
     /// The folder watched for `.torrent` files; empty watches none.
     #[serde(default)]
     torrent_watch_dir: Option<String>,
@@ -1892,6 +2019,8 @@ struct SettingsBody {
     mark_downloads: Option<bool>,
     #[serde(default)]
     keep_statistics: Option<bool>,
+    #[serde(default)]
+    forget_finished_after_days: Option<u32>,
     #[serde(default)]
     performance: Option<Performance>,
     #[serde(default)]
@@ -1914,6 +2043,9 @@ struct SettingsBody {
     /// that site and user, since passwords are never sent back.
     #[serde(default)]
     sign_ins: Option<Vec<SignInBody>>,
+    /// Every certificate allowed for a server: one left out is refused again.
+    #[serde(default)]
+    allowed_certificates: Option<Vec<reidm_core::AllowedCertificate>>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -1941,6 +2073,8 @@ struct SettingsBody {
     #[serde(default)]
     video_auto_subtitles: Option<bool>,
     #[serde(default)]
+    video_embed_subtitles: Option<bool>,
+    #[serde(default)]
     video_sponsorblock: Option<bool>,
     #[serde(default)]
     video_default: Option<reidm_core::VideoDefault>,
@@ -1950,6 +2084,14 @@ struct SettingsBody {
     video_cookie_file: Option<String>,
     #[serde(default)]
     extract_archives: Option<bool>,
+    #[serde(default)]
+    extract_then_trash: Option<bool>,
+    /// Passwords for archives, to those there are; they are never sent back.
+    #[serde(default)]
+    archive_passwords_add: Vec<String>,
+    /// Forget the ones there are (before adding).
+    #[serde(default)]
+    archive_passwords_forget: bool,
     #[serde(default)]
     remote_access: Option<bool>,
     #[serde(default)]
@@ -2177,6 +2319,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
+    out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2187,8 +2330,18 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["allowed_certificates"] = serde_json::json!(s.allowed_certificates);
+    out["torrents"] = s.torrents.into();
+    out["seed_idle_minutes"] = s.seed_idle_minutes.into();
+    out["seed_hours"] = s.seed_hours.into();
+    out["torrent_trackers"] = serde_json::json!(s.torrent_trackers);
+    out["torrent_dir"] = s.torrent_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
+    out["extract_then_trash"] = s.extract_then_trash.into();
+    // How many, never which.
+    out["archive_passwords"] = s.archive_passwords.len().into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
+    out["forget_finished_after_days"] = s.forget_finished_after_days.into();
     out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["pause_when_metered"] = s.pause_when_metered.into();
@@ -2202,6 +2355,7 @@ fn proxy_json(p: &Proxy) -> serde_json::Value {
     let (shown, set) = p.without_password();
     let mut v = serde_json::to_value(shown).unwrap_or_default();
     v["password_set"] = set.into();
+    v["only"] = serde_json::json!(p.only);
     v
 }
 
@@ -2236,7 +2390,12 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         Ok(l) => l,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    let archive_passwords = (b.archive_passwords_forget || !b.archive_passwords_add.is_empty()).then(|| {
+        let had = if b.archive_passwords_forget { Vec::new() } else { app.mgr.settings().archive_passwords };
+        had.into_iter().chain(b.archive_passwords_add).collect()
+    });
     let patch = SettingsPatch {
+        archive_passwords,
         default_dir: dir,
         connections: b.connections,
         max_concurrent: b.max_concurrent,
@@ -2250,11 +2409,17 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
         torrent_dht: b.torrent_dht,
+        torrents: b.torrents,
+        seed_idle_minutes: b.seed_idle_minutes,
+        seed_hours: b.seed_hours,
+        torrent_trackers: b.torrent_trackers,
+        torrent_dir: b.torrent_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_watch_dir: b.torrent_watch_dir.map(|d| std::path::PathBuf::from(d.trim())),
         torrent_leave_out: b.torrent_leave_out,
         keep_server_date: b.keep_server_date,
         mark_downloads: b.mark_downloads,
         keep_statistics: b.keep_statistics,
+        forget_finished_after_days: b.forget_finished_after_days,
         performance: b.performance,
         write_buffer_kib: b.write_buffer_kib,
         retries: b.retries,
@@ -2266,6 +2431,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         proxy: b.proxy,
         user_agent: b.user_agent,
         sign_ins,
+        allowed_certificates: b.allowed_certificates,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
@@ -2277,11 +2443,13 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         click_n_load: b.click_n_load,
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
+        video_embed_subtitles: b.video_embed_subtitles,
         video_sponsorblock: b.video_sponsorblock,
         video_default: b.video_default,
         video_metadata: b.video_metadata,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
+        extract_then_trash: b.extract_then_trash,
         remote_access: b.remote_access,
         remote_port: b.remote_port,
         remote_password_hash,
@@ -2511,6 +2679,30 @@ async fn pick_lookup(State(app): State<App>, h: HeaderMap, Path(token): Path<Str
 // ── what reIDM learnt about servers ─────────────────────────────────────
 
 /// How many connections each server allows, as learnt from its refusals.
+/// The programs videos and galleries are fetched with: whose copy, which version, and how the last
+/// look for a newer one went.
+async fn tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // Before the list: an update that ends in between is then asked about once more.
+    let updating = app.mgr.video_tools_updating();
+    Json(serde_json::json!({ "updating": updating, "tools": app.mgr.video_tools().await })).into_response()
+}
+
+/// Get the newest of them. Answers at once: `GET /api/tools` says when it is done, and how it went.
+async fn update_tools(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    // Marked as at work before the answer, so that whoever asks next sees it.
+    if let Some(work) = mgr.update_video_tools() {
+        tokio::spawn(work);
+    }
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "updating": true }))).into_response()
+}
+
 async fn host_limits(State(app): State<App>, h: HeaderMap) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
@@ -2679,6 +2871,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/rows", get(rows))
         .route("/api/downloads/bulk", post(bulk).layer(big(BATCH_BODY)))
         .route("/api/downloads/batch", post(add_batch).layer(big(BATCH_BODY)))
+        .route("/api/metalink", post(add_metalink).layer(big(BATCH_BODY)))
         .route("/api/downloads/:id", get(get_one).delete(remove))
         .route("/play/:code/:name", get(crate::play::serve))
         .route("/api/downloads/:id/play", post(play))
@@ -2686,6 +2879,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/move", post(move_one))
         .route("/api/downloads/:id/verify", post(verify))
         .route("/api/downloads/:id/limit", post(set_limit))
+        .route("/api/downloads/:id/extract", post(extract))
         .route("/api/downloads/:id/files", post(set_files))
         .route("/api/downloads/:id/connections", post(set_connections))
         .route("/api/downloads/:id/:what", post(act))
@@ -2716,12 +2910,15 @@ pub fn router(app: App) -> Router {
         .route("/api/media/lookup", post(start_lookup))
         .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
         .route("/api/media/lookup/:token/pick", post(pick_lookup))
+        .route("/api/certificate", post(certificate))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))
         .route("/api/window/show", post(show_window))
+        .route("/api/tools", get(tools))
+        .route("/api/tools/update", post(update_tools))
         .route("/api/hosts", get(host_limits).delete(forget_hosts))
         .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
@@ -3060,6 +3257,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archive_passwords_are_counted_and_never_shown() {
+        let s = server("archive-passwords", 1).await;
+        let set = |v: serde_json::Value| s.post("/api/settings", v).send();
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["hush one", "hush two"] })).await.unwrap().status(), 204);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["hush one", "hush three"] })).await.unwrap().status(), 204);
+        let text = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(!text.contains("hush"), "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["archive_passwords"], 3);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["two\nlines"] })).await.unwrap().status(), 400);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_forget": true, "archive_passwords_add": ["hush"] })).await.unwrap().status(), 204);
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["archive_passwords"], 1);
+        // Extracting takes a password or nothing, and doesn't repeat a body it can't read.
+        let r = s.post("/api/downloads/1/extract", serde_json::json!({ "password": ["hush"] })).send().await.unwrap();
+        let (code, said) = (r.status(), r.text().await.unwrap());
+        assert!(code == 400 && !said.contains("hush"), "{said}");
+    }
+
+    #[tokio::test]
     async fn unknown_downloads_are_reported_not_silently_accepted() {
         let s = server("unknown", 3).await;
         let r = s.post("/api/downloads/999/pause", serde_json::json!({})).send().await.unwrap();
@@ -3067,6 +3284,11 @@ mod tests {
         assert!(r.text().await.unwrap().contains("no download #999"));
         let r = reqwest::Client::new().delete(format!("{}/api/downloads/999", s.base)).header("X-Reidm-Token", &s.token).send().await.unwrap();
         assert_eq!(r.status(), 404);
+
+        let r = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1], "action": "relocate" })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "relocate says where to");
+        let v: serde_json::Value = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1, 999], "action": "relocate", "dir": std::env::temp_dir() })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["failed"], 2, "neither is there: {v}");
 
         let v: serde_json::Value = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1, 2, 999], "action": "remove" })).send().await.unwrap().json().await.unwrap();
         assert_eq!(v["ok"], 2);
@@ -3341,6 +3563,7 @@ mod tests {
         assert_eq!(s.post("/api/settings", serde_json::json!({ "proxy": proxy, "performance": "light" })).send().await.unwrap().status(), 204);
         let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
         assert_eq!(v["proxy"]["password_set"], true);
+        assert_eq!(v["proxy"]["only"], serde_json::json!([]));
         assert!(v["proxy"].get("password").is_none(), "{v}");
         assert_eq!(v["proxy"]["host"], "proxy.lan");
         assert_eq!((v["performance"].as_str(), v["connections"].as_u64(), v["max_concurrent"].as_u64()), (Some("light"), Some(4), Some(2)));
@@ -3806,7 +4029,7 @@ mod tests {
         let r = s.post("/api/settings", serde_json::json!({ "debrid": [{ "service": "torbox" }] })).send().await.unwrap();
         assert_eq!(r.status(), 400);
         let list: serde_json::Value = s.get("/api/debrid").send().await.unwrap().json().await.unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 4);
+        assert_eq!(list.as_array().unwrap().len(), reidm_core::debrid::Service::ALL.len());
         assert_eq!((list[0]["name"].as_str(), list[0]["configured"].as_bool(), list[0]["enabled"].as_bool()), (Some("Real-Debrid"), Some(true), Some(false)));
         assert!(!list.to_string().contains("SECRETTOKEN123"));
         // Nothing enabled handles a link: 404.
