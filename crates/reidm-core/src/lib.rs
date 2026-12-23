@@ -12,6 +12,7 @@ pub mod category;
 pub mod checksum;
 pub mod debrid;
 mod disk;
+mod encoding;
 pub mod extract;
 pub mod feeds;
 mod follow;
@@ -37,6 +38,7 @@ mod settings;
 pub mod signin;
 mod space;
 mod store;
+pub mod text;
 pub mod torrent;
 mod trouble;
 pub mod update;
@@ -223,12 +225,29 @@ pub struct AddOutcome {
 
 /// The file behind the address is not the one this download started with. Resuming would splice
 /// two different files together, so it is never retried; the download has to start again.
+///
+/// With `alike`, it is as long as before and only named differently, which is also how the same
+/// file looks on another of a site's servers. Nobody but the user can tell: see
+/// [`Manager::same_file_after_all`].
 #[derive(Debug)]
-pub struct ChangedOnServer(pub String);
+pub struct ChangedOnServer {
+    why: String,
+    alike: bool,
+}
+
+impl ChangedOnServer {
+    fn new(why: impl Into<String>) -> Self {
+        ChangedOnServer { why: why.into(), alike: false }
+    }
+}
 
 impl std::fmt::Display for ChangedOnServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the file changed on the server since this download began ({}); restart the download to fetch the new version", self.0)
+        write!(f, "the file changed on the server since this download began ({}); restart the download to fetch the new version", self.why)?;
+        if self.alike {
+            write!(f, ". It is as long as before, though: if you know that it is the same, on another of the site's servers, right-click the download and choose Same file: check and carry on")?;
+        }
+        Ok(())
     }
 }
 
@@ -400,6 +419,9 @@ pub struct Item {
     /// before 0.8 don't have it; their downloads find their part file where it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part: Option<PathBuf>,
+    /// How the server packs the file for the way (`Content-Encoding`): unpacked at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoding: Option<String>,
     /// The file at `path` is this download's own earlier copy, which finishing may replace:
     /// set when a finished download is downloaded again. Anything else already at `path` when a
     /// download finishes is kept, and the download takes another name.
@@ -966,14 +988,17 @@ fn filename_from_disposition(v: &str) -> Option<String> {
     let mut plain = None;
     for part in split_params(v) {
         let p = part.trim();
-        if let Some(rest) = p.strip_prefix("filename*=") {
+        // The names have no case, and there may be spaces around the `=`.
+        let Some((k, rest)) = p.split_once('=') else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        if k == "filename*" {
             let rest = unquote(rest);
             // charset ' language ' percent-encoded-value
             let mut it = rest.splitn(3, '\'');
             if let (Some(_charset), Some(_lang), Some(enc)) = (it.next(), it.next(), it.next()) {
                 return Some(text_of(&percent_encoding::percent_decode_str(enc).collect::<Vec<u8>>()));
             }
-        } else if let Some(rest) = p.strip_prefix("filename=") {
+        } else if k == "filename" {
             // `a%20b.zip`: encoded as in an address, though only `filename*` should be. Browsers
             // undo it as well.
             let name = unquote(rest);
@@ -1242,6 +1267,10 @@ struct Probe {
     last_modified: Option<String>,
     /// The media type without parameters, lower-cased.
     content_type: Option<String>,
+    /// How the file is packed for the way, if it is and reIDM knows how to unpack it.
+    encoding: Option<String>,
+    /// What reIDM had to call itself to be answered, when not what it does otherwise.
+    agent: Option<String>,
     /// Where the redirects led.
     url: String,
 }
@@ -1880,7 +1909,7 @@ impl Manager {
         if let Some(it) = fetching.filter(|i| as_expected(i.size).is_ok()) {
             return Ok(Checked::File(None, Listed::Is(it.id)));
         }
-        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&follow::Asker::new(req, self.headers(req)))).await {
+        let p = match tokio::time::timeout(PROBE_LIMIT, self.probe(&self.asker(req))).await {
             Ok(r) => r?,
             Err(_) => return Err(Trouble::silent(&req.url, PROBE_LIMIT).into()),
         };
@@ -2051,6 +2080,9 @@ impl Manager {
         // checked falls back to reading it here.
         let path = candidates.into_iter().find(|c| !claimed.contains(c)).unwrap_or_else(|| unique_path(&dir, &hint, |p| claimed.contains(p)));
         claimed.insert(path.clone());
+        if let Some(a) = probe.as_ref().and_then(|p| p.agent.clone()) {
+            req.user_agent = Some(a);
+        }
         let mut item = Item {
             id,
             request: req,
@@ -2074,6 +2106,7 @@ impl Manager {
             torrent: None,
             extracted: None,
             part: None,
+            encoding: None,
             replace: false,
             old_copy: None,
             placed: false,
@@ -2089,6 +2122,7 @@ impl Manager {
             item.size = p.size;
             item.resumable = p.resumable;
             item.etag = p.etag;
+            item.encoding = p.encoding;
             item.last_modified = p.last_modified;
         }
         db.insert(item);
@@ -2303,6 +2337,7 @@ impl Manager {
         it.resumable = false;
         it.etag = None;
         it.last_modified = None;
+        it.encoding = None;
         it.finished_at = None;
         it.active_secs = 0;
         it.part = None;
@@ -2840,6 +2875,70 @@ impl Manager {
         Ok(())
     }
 
+    /// The user says that the file didn't change, though the server names it differently now: the
+    /// site has several servers, and each has a name of its own for it. Some of what is here is
+    /// fetched again under the new name and compared; if it is all alike, the download takes that
+    /// name and carries on. Without the user's word that would be a guess, and is never done.
+    pub async fn same_file_after_all(&self, id: u64) -> Result<()> {
+        /// How much is compared in each place.
+        const SAMPLE: u64 = 256 << 10;
+        if !self.stop_and_wait(id).await {
+            bail!("download {id} is still stopping; try again in a moment");
+        }
+        let item = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
+        let plain = item.request.media.is_none() && item.request.torrent.is_none() && !ftp::is_ftp(&item.request.url);
+        let mut have: Vec<(u64, u64)> = item.segments.iter().filter(|s| s.done > 0).map(|s| (s.start, s.start + s.done)).collect();
+        have.sort_unstable();
+        let (Some(&(first, first_end)), Some(&(last, last_end))) = (have.first().filter(|_| plain && item.resumable && item.status != Status::Done), have.last()) else {
+            bail!("there is nothing of this download to compare: resume it, or restart it");
+        };
+        let ask = self.asker(&item.request);
+        let p = self.probe(&ask).await.map_err(|e| anyhow!(trouble::explain(&e, true, &self.settings().proxy)))?;
+        if p.size != item.size || !p.resumable {
+            bail!("it is another file: the server now has {} bytes, the download is of {}. Restart it to fetch the new one", p.size.map_or("no word on how many".into(), |n| n.to_string()), item.size.unwrap_or(0));
+        }
+        // The beginning, the end, and somewhere in between that nobody can know beforehand.
+        let any = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), id);
+        let (a, b) = have[any as usize % have.len()];
+        let at = a + any.rotate_left(17) % (b - a);
+        let samples = [(first, first_end.min(first + SAMPLE)), (last.max(last_end.saturating_sub(SAMPLE)), last_end), (at, b.min(at + SAMPLE))];
+        let part = self.part_for(&item);
+        let http = self.http();
+        for (from, to) in samples {
+            let mut extra = vec![(header::RANGE, format!("bytes={from}-{}", to - 1))];
+            extra.extend(p.etag.clone().map(|e| (header::IF_RANGE, e)));
+            let r = Self::answer(&ask.url, self.settings().connect_timeout(), ask.send(&http, &extra)).await?;
+            let is = |k: header::HeaderName, want: &Option<String>| want.is_none() || r.headers().get(k).and_then(|v| v.to_str().ok()) == want.as_deref();
+            let range = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range);
+            if range.is_none_or(|(a, b, _)| (a, b) != (from, to - 1)) || !is(header::ETAG, &p.etag) || !is(header::LAST_MODIFIED, &p.last_modified) {
+                bail!("the server's answers differ from one to the next, so nothing can be compared; try again later");
+            }
+            let theirs = torrent::read_capped(r, SAMPLE as usize, self.settings().idle_timeout(), "part of the file").await?;
+            let file = part.clone();
+            let ours = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+                use std::io::{Read, Seek};
+                let mut f = std::fs::File::open(file)?;
+                f.seek(std::io::SeekFrom::Start(from))?;
+                let mut v = Vec::new();
+                f.take(to - from).read_to_end(&mut v)?;
+                Ok(v)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(|e| write_error(e, &part))?;
+            if ours.is_empty() || ours != theirs {
+                bail!("it is another file: what the server has now differs from what is here. Restart the download to fetch the new one");
+            }
+        }
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.etag = p.etag;
+            it.last_modified = p.last_modified;
+        }
+        self.save();
+        tracing::info!("download {id}: the user says it is the same file, and it is as far as compared; carrying on");
+        self.resume(id)
+    }
+
     /// Point an unfinished download at a new address — the old one expired, or a mirror is
     /// faster — and carry on from where it was.
     ///
@@ -2894,7 +2993,7 @@ impl Manager {
             req.authorization = new.authorization;
         }
         self.cookie_policy(&mut req);
-        let p = self.probe(&follow::Asker::new(&req, self.headers(&req))).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
+        let p = self.probe(&self.asker(&req)).await.map_err(|e| anyhow!("the new address does not work: {}", trouble::explain(&e, false, &self.settings().proxy)))?;
         Self::same_file(&item, &p)?;
 
         // Its connections are still using the old address.
@@ -2924,6 +3023,7 @@ impl Manager {
             it.request = req;
             // The validators of the new server, not the old one's: a mirror has its own ETags.
             it.etag = p.etag;
+            it.encoding = p.encoding;
             it.last_modified = p.last_modified;
             if it.segments.is_empty() {
                 // Never probed: let the next run do it from scratch with the new address.
@@ -3103,6 +3203,12 @@ impl Manager {
         h
     }
 
+    /// How `req` is asked for: see [`follow::Asker`].
+    fn asker(&self, req: &Request) -> follow::Asker {
+        let free = self.0.settings.lock().unwrap().user_agent.is_empty();
+        follow::Asker::new(req, self.headers(req)).with_free_name(free)
+    }
+
     /// Wait for the head of the answer to a request to `url`.
     async fn answer(url: &str, within: Duration, rq: impl std::future::Future<Output = Result<reqwest::Response, Trouble>>) -> Result<reqwest::Response, Trouble> {
         match tokio::time::timeout(within, rq).await {
@@ -3111,8 +3217,38 @@ impl Manager {
         }
     }
 
-    /// One 1-byte ranged GET tells us size, range support, name and validators in one request.
+    /// What a first request says about the file (see [`Manager::probe_once`]). reIDM calls itself
+    /// what the user's browser does, which a few servers don't believe: they hang up, or answer
+    /// 403. Those are asked once more under reIDM's own name, unless the name was chosen.
     async fn probe(&self, ask: &follow::Asker) -> Result<Probe> {
+        let r = self.probe_once(ask).await;
+        let Err(e) = &r else { return r };
+        if !ask.may_change_name() {
+            return r;
+        }
+        match e.downcast_ref::<Trouble>() {
+            Some(t) if t.hung_up() => match self.probe_once(ask).await {
+                Err(e) if e.downcast_ref::<Trouble>().is_some_and(Trouble::hung_up) => {}
+                r => return r,
+            },
+            Some(Trouble::Refused { status, challenge: false, .. }) if *status == reqwest::StatusCode::FORBIDDEN => {}
+            _ => return r,
+        }
+        ask.use_own_name(true);
+        match self.probe_once(ask).await {
+            Ok(p) => {
+                tracing::info!("{} gives the file to reIDM, but not to one that says it is a browser", hosts::host_of(&ask.url).unwrap_or_default());
+                Ok(Probe { agent: Some(follow::OWN_NAME.into()), ..p })
+            }
+            Err(_) => {
+                ask.use_own_name(false);
+                r
+            }
+        }
+    }
+
+    /// One 1-byte ranged GET tells us size, range support, name and validators in one request.
+    async fn probe_once(&self, ask: &follow::Asker) -> Result<Probe> {
         let (url, http) = (ask.url.as_str(), self.http());
         let answer = self.0.settings.lock().unwrap().connect_timeout();
         let r = Self::answer(url, answer, ask.send(&http, &[(header::RANGE, "bytes=0-0".into())])).await?;
@@ -3143,11 +3279,12 @@ impl Manager {
         let filename = h.get(header::CONTENT_DISPOSITION).and_then(|v| filename_from_disposition(&text_of(v.as_bytes())));
         let last_modified = text(header::LAST_MODIFIED);
         let content_type = text(header::CONTENT_TYPE).map(|t| t.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        let encoding = text(header::CONTENT_ENCODING).as_deref().and_then(encoding::known);
         let url = r.url().to_string();
         // Dropping the response closes the connection, so a server that ignored the range and
         // started sending the whole file is not read any further.
         drop(r);
-        Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type, url })
+        Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type, encoding, agent: None, url })
     }
 
     /// Returns Ok(true) when finished, Ok(false) when paused/cancelled.
@@ -3185,7 +3322,7 @@ impl Manager {
         if !live.cancel.go_on() {
             return false;
         }
-        let ask = follow::Asker::new(&req, self.headers(&req));
+        let ask = self.asker(&req);
         let new = tokio::select! {
             p = tokio::time::timeout(PROBE_LIMIT, self.probe(&ask)) => p.ok().and_then(Result::ok),
             _ = live.cancel.cancelled() => None,
@@ -3348,7 +3485,7 @@ impl Manager {
                 debrid_req = Some(item.request.clone());
             }
         }
-        let ask = follow::Asker::new(&item.request, self.headers(&item.request));
+        let ask = self.asker(&item.request);
 
         // What is known of the file from when it was added is about the host's own link, which
         // may be a web page: with a debrid service in it, the address is looked at again.
@@ -3403,6 +3540,10 @@ impl Manager {
                 slot.resumable = p.resumable;
                 slot.etag = p.etag;
                 slot.last_modified = p.last_modified;
+                slot.encoding = p.encoding;
+                if p.agent.is_some() && debrid_req.is_none() {
+                    slot.request.user_agent = p.agent;
+                }
                 slot.segments = initial_segments(p.size, p.resumable, n);
                 item = (**slot).clone();
             }
@@ -3581,9 +3722,69 @@ impl Manager {
         // The handle is closed before the move: Windows refuses to rename some open files.
         drop(ctx);
         drop(file);
+        self.unpack_part(id, &part, &live).await?;
         self.finalize(id, &part, &live).await?;
         self.verify_checksum(id).await?;
         Ok(true)
+    }
+
+    /// Unpack a whole part file that the server packed for the way, in its place. One that isn't
+    /// what the server said stays as it came.
+    async fn unpack_part(&self, id: u64, part: &Path, live: &Live) -> Result<()> {
+        let Some((how, name)) = self.0.db.lock().unwrap().items.get(&id).and_then(|i| Some((i.encoding.clone()?, i.path.file_name()?.to_string_lossy().into_owned()))) else { return Ok(()) };
+        self.set_note(id, Some("unpacking the file"));
+        let mut to = part.as_os_str().to_owned();
+        to.push(".unpacked");
+        let to = PathBuf::from(to);
+        let (me, from, out) = (self.clone(), part.to_path_buf(), to.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let keep = me.settings().min_free_space_mib.saturating_mul(1 << 20);
+            let dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
+            encoding::unpack(&from, &name, &how, &out, |n| disk::free_space(&dir).map_or(true, |f| f >= keep.saturating_add(n)))
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        let len = match done {
+            Ok(Some(len)) => len,
+            other => {
+                let _ = tokio::fs::remove_file(&to).await;
+                if let Err(e) = other {
+                    tracing::warn!("download {id}: can't be unpacked: {e}");
+                }
+                return Ok(());
+            }
+        };
+        // Recorded first: a part file shorter than the list says is fetched again, while a longer
+        // one would be cut to the size it had packed.
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.encoding = None;
+            it.size = Some(len);
+            it.downloaded = len;
+            it.segments = initial_segments(Some(len), false, 1);
+            for s in &mut it.segments {
+                s.done = len;
+                s.finished = true;
+            }
+        }
+        live.plan.lock().unwrap().segs.clear();
+        live.progress.store(len, Ordering::Relaxed);
+        self.persisted().await;
+        tokio::fs::rename(&to, part).await.map_err(|e| write_error(e, part))?;
+        tracing::info!("download {id}: the server had packed it; unpacked to {}", human(len));
+        Ok(())
+    }
+
+    /// Whether the server has more of the file than the first `have` bytes. Asked when an answer
+    /// that didn't say how long it is has ended: that is how such a file ends, and also how it
+    /// looks when the server or a proxy gives up half way. Only a clear yes counts.
+    async fn has_more(&self, ctx: &RunCtx, have: u64) -> bool {
+        let (http, extra) = (self.http(), [(header::RANGE, format!("bytes={have}-"))]);
+        let Ok(r) = Self::answer(&ctx.url, ctx.opts.connect_timeout(), ctx.ask.send(&http, &extra)).await else { return false };
+        match r.status() {
+            reqwest::StatusCode::PARTIAL_CONTENT => r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range).is_some_and(|(from, to, _)| from == have && to >= have),
+            reqwest::StatusCode::OK => r.content_length().is_some_and(|n| n > have),
+            _ => false,
+        }
     }
 
     /// Bring a download that lost connections back up to its number, one connection at a time:
@@ -3884,7 +4085,7 @@ impl Manager {
                         }
                         attempt += 1;
                         if !both || ctx.opts.out_of_retries(attempt) {
-                            return Err(ChangedOnServer(why.clone()).into());
+                            return Err(ChangedOnServer { why: why.clone(), alike: true }.into());
                         }
                         other = 0;
                         nap(ctx.opts.retry_wait(attempt), &ctx.live.cancel).await;
@@ -3948,7 +4149,7 @@ impl Manager {
             // doesn't give this part of it.
             if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
                 let total: Option<u64> = text(header::CONTENT_RANGE).and_then(|v| v.rsplit_once('/').and_then(|(_, t)| t.trim().parse().ok()));
-                return Err(if total.map_or(ctx.fresh, |t| ctx.size == Some(t)) { Trouble::NoParts.into() } else { ChangedOnServer("it no longer has the bytes being resumed".into()).into() });
+                return Err(if total.map_or(ctx.fresh, |t| ctx.size == Some(t)) { Trouble::NoParts.into() } else { ChangedOnServer::new("it no longer has the bytes being resumed").into() });
             }
             let resp = accepted(resp)?;
             if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -3957,7 +4158,7 @@ impl Manager {
                 // one asked for.) Otherwise the server just doesn't give parts.
                 if let (Some(size), Some(len)) = (ctx.size, resp.content_length().filter(|_| resp.status() == reqwest::StatusCode::OK)) {
                     if len != size {
-                        return Err(ChangedOnServer(format!("it is now {len} bytes, it was {size}")).into());
+                        return Err(ChangedOnServer::new(format!("it is now {len} bytes, it was {size}")).into());
                     }
                 }
                 let unnamed = ctx.validator.is_some() && !head.contains_key(header::ETAG);
@@ -3976,7 +4177,7 @@ impl Manager {
             };
             if let (Some(total), Some(size)) = (total, ctx.size) {
                 if total != size {
-                    return Err(ChangedOnServer(format!("it is now {total} bytes, it was {size}")).into());
+                    return Err(ChangedOnServer::new(format!("it is now {total} bytes, it was {size}")).into());
                 }
             }
             if start != from || last < start {
@@ -3999,7 +4200,7 @@ impl Manager {
             // different file, not a partial answer.
             if let (Some(size), Some(len)) = (ctx.size, resp.content_length()) {
                 if len != size {
-                    return Err(ChangedOnServer(format!("it is now {len} bytes, it was {size}")).into());
+                    return Err(ChangedOnServer::new(format!("it is now {len} bytes, it was {size}")).into());
                 }
             }
             resp
@@ -4015,6 +4216,9 @@ impl Manager {
             /// wanted elsewhere.
             Shed,
         }
+        let chunked = resp.headers().get(header::TRANSFER_ENCODING).is_some_and(|v| v.as_bytes().to_ascii_lowercase().ends_with(b"chunked"));
+        // Neither a length nor an end of its own: it is over when the connection is.
+        let ends_with_the_line = open_ended && !chunked && resp.version() < reqwest::Version::HTTP_2 && resp.content_length().is_none();
         let host = hosts::host_of(&ctx.url);
         let _served = Served::begin(&ctx.live.plan);
         let mut stream = resp.bytes_stream();
@@ -4102,6 +4306,12 @@ impl Manager {
             End::Cancelled => return Ok(()),
             End::Shed => return Err(Shed.into()),
             _ => {}
+        }
+        if ends_with_the_line && matches!(end_reason, End::Body) {
+            let have = ctx.live.plan.lock().unwrap().segs[idx].done;
+            if have > 0 && self.has_more(ctx, have).await {
+                return Err(Trouble::Quiet("the connection closed early".into()).into());
+            }
         }
         let mut p = ctx.live.plan.lock().unwrap();
         let s = &mut p.segs[idx];
@@ -4803,6 +5013,7 @@ mod tests {
             filename_from_disposition("attachment; filename=\"plain.txt\"; filename*=UTF-8''better.txt").as_deref(),
             Some("better.txt")
         );
+        assert_eq!(filename_from_disposition("Attachment; FileName = \"report.pdf\"").as_deref(), Some("report.pdf"));
         assert_eq!(filename_from_disposition("attachment").as_deref(), None);
     }
 

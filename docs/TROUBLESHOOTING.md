@@ -22,6 +22,11 @@ first, and the tab appears.
 4. Was the folder it loaded from moved or deleted? Load it again from the folder reIDM shows;
    that one is kept up to date.
 
+5. On Windows, open a command prompt and type `echo %ComSpec%`. If that says `%ComSpec%` and not the
+   path of `cmd.exe`, Chrome, Edge and the like can't start any program's helper, reIDM's included:
+   add the variable `ComSpec` with the value `%SystemRoot%\system32\cmd.exe` in Windows' *Edit the
+   system environment variables*, and start the browser again.
+
 **Downloads still go to the browser.** Click the reIDM icon in the toolbar. The **Just now** list
 says, for each download the browser kept, why:
 
@@ -119,7 +124,9 @@ it to see which extension that was (*Prism 1.3.1*, *MDM 0.6.0*).
 
 **"The file changed on the server since this download began".** The server now has a different
 file at that address (a new version, a different size). reIDM stopped instead of joining the two.
-Choose **Restart** (right-click) to fetch the new one from the start.
+Choose **Restart** (right-click) to fetch the new one from the start. If you know that the file is
+the same and only comes from another of the site's servers, **Same file: check and carry on** in that
+menu compares pieces of both and goes on from where it was.
 
 **"The link has expired", or "the file is not at this address any more".** Signed links often last
 minutes or hours. Use **Refresh download address…** and either paste a fresh

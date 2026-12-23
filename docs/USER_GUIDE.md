@@ -285,6 +285,10 @@ starts* turns all this off; they are then listed as paused.
 the file it had (`If-Range`) and checks the total size. If the server now has a different file,
 the download stops with *The file changed on the server since this download began*, instead of
 splicing two versions together. Use **Restart** to fetch the new version.
+Some sites keep one file on several servers which each name it differently, and the one your download
+began with may be out of reach for good. If the file is still as long as before, the right-click menu
+has **Same file: check and carry on**: with your word that it is the same, reIDM fetches three pieces
+of what it has once more, compares them, and carries on if they are alike.
 
 **Restart** never leaves you with less than you had: the finished file is replaced, or for a video
 deleted, only once the new one is there. A torrent's files are checked again, and what is wrong or
@@ -328,6 +332,10 @@ Where notifications can't be shown (Windows can switch them off for every progra
 desktop may have no notification service), the *Download complete* window shows instead. A
 download that fails is reported the same way (Advanced settings can turn that off). *Don't show
 again* in the *Download complete* window turns it off.
+
+When the window has something to say or to ask while you are in another program, its button in the
+taskbar flashes (its icon in the Mac's dock jumps). It never takes the keyboard from what you are
+typing, and a message about a failed download stays until you have looked at the window.
 
 **Opening files by themselves.** Options › General › *Open these types of file by themselves* takes
 a list such as `pdf, epub, mp3`; it is empty until you fill it in. One download can be told the same

@@ -1073,13 +1073,25 @@ function advance() {
   }
 }
 
+/** Whether the user is writing something in the page in front. */
+async function userIsTyping() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab) return false;
+    // A page that is busy, or has no content script, says nothing.
+    return (await Promise.race([chrome.tabs.sendMessage(tab.id, { type: 'typing' }), new Promise((done) => setTimeout(done, 300))])) === true;
+  } catch {
+    return false;
+  }
+}
+
 function openDialog() {
   if (dialog.windowId != null || dialog.creating) return;
   dialog.creating = true;
   const width = 560;
   const height = 400;
   (async () => {
-    const opts = { url: chrome.runtime.getURL('confirm.html'), type: 'popup', width, height, focused: true };
+    const opts = { url: chrome.runtime.getURL('confirm.html'), type: 'popup', width, height, focused: !(await userIsTyping()) };
     const w = await chrome.windows.getLastFocused().catch(() => null);
     if (w && w.width && w.left != null) {
       opts.left = Math.max(0, Math.round(w.left + (w.width - width) / 2));
@@ -1088,6 +1100,7 @@ function openDialog() {
     try {
       const win = await chrome.windows.create(opts);
       dialog.windowId = win.id;
+      if (!opts.focused) chrome.windows.update(win.id, { drawAttention: true }).catch(() => {});
     } catch (e) {
       // No window can be opened (a kiosk, a policy): don't hold the downloads hostage to it.
       console.warn('reIDM: could not open the download dialog', e);

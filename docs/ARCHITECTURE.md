@@ -238,7 +238,8 @@ Every answer's own ETag (its date, where there is none) is compared too, since n
 address may each name the same file differently, so the connection asks again, up to 8 times: the
 machine whose name the download has will answer one of them. If it was seen again after another had
 answered, the others' answers only cost a try; if not, or if the total size differs, the download
-stops with *the file changed on the server*. Nothing is concluded from the bytes being alike.
+stops with *the file changed on the server*. Nothing is concluded from the bytes being alike, unless the user says that it is the same file
+(`Manager::same_file_after_all`).
 
 A server that answers a range with the whole file, or `416`, though it is the same version, doesn't
 serve that part: the range goes to the others, as for a refused connection. A run that began with

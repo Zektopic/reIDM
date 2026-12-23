@@ -497,6 +497,9 @@ impl App {
                                     if it.address_expired() {
                                         pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
                                     }
+                                    if it.may_be_the_same_file() {
+                                        pick(ui, tr("Same file: check and carry on"), CtxCmd::SameFile);
+                                    }
                                     if it.status.is_stopped() {
                                         pick(ui, tr("Resume"), CtxCmd::Start);
                                     }
@@ -569,6 +572,11 @@ impl App {
                     Some(CtxCmd::Stop) => self.stop_selected(),
                     Some(CtxCmd::Start) => self.start_selected(),
                     Some(CtxCmd::Restart) => self.restart_selected(),
+                    Some(CtxCmd::SameFile) => {
+                        if let Some(id) = self.focus {
+                            self.same_file(id);
+                        }
+                    }
                     Some(CtxCmd::Play) => {
                         if let Some(id) = self.focus {
                             self.play(id);
@@ -642,6 +650,8 @@ pub(super) enum CtxCmd {
     Stop,
     Start,
     Restart,
+    /// The user's word that the file on the server is still the one it began with.
+    SameFile,
     Play,
     /// The finished file has gone: fetch it once more. Nothing is lost by it, so nothing is asked.
     Again,

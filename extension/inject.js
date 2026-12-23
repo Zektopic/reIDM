@@ -304,12 +304,14 @@
           try {
             const ct = this.getResponseHeader('content-type') || '';
             const isText = /mpegurl|dash\+xml|xml|json|text/i.test(ct);
-            const text = isText && (this.responseType === '' || this.responseType === 'text') ? this.responseText : null;
+            // Read only where it is wanted: for a large answer the browser makes a copy each time.
+            const readText = () => (isText && (this.responseType === '' || this.responseType === 'text') ? this.responseText : null);
             if (MANIFEST.test(url) || /mpegurl|dash\+xml/i.test(ct)) {
               REPORT([{ url, kind: 'stream' }]);
+              const text = readText();
               if (text) noteManifestBody(url, text);
-            } else if (YT_PLAYER.test(url) && text) {
-              notePlayer(JSON.parse(text));
+            } else if (YT_PLAYER.test(url) && readText()) {
+              notePlayer(JSON.parse(readText()));
             } else if (MEDIA.test(url)) {
               REPORT([{ url, kind: 'media' }]);
             }

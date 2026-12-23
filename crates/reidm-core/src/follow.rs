@@ -16,6 +16,7 @@ use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{redirect, Client, Response};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
 /// How many times a server may send a request on.
@@ -72,7 +73,13 @@ pub(crate) struct Asker {
     pub(crate) url: String,
     headers: HeaderMap,
     jar: Jar,
+    /// Whether reIDM's name was left to it, and whether it says its own now.
+    free_name: bool,
+    own_name: AtomicBool,
 }
+
+/// What reIDM calls itself to a server that doesn't believe it to be a browser.
+pub(crate) const OWN_NAME: &str = concat!("reIDM/", env!("CARGO_PKG_VERSION"));
 
 fn same_place(a: &Url, b: &Url) -> bool {
     a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
@@ -90,7 +97,21 @@ impl Asker {
                 jar.add_cookie_str(&format!("{}={}; Domain={}; Path={path}{}", c.name, c.value, c.domain, if c.secure { "; Secure" } else { "" }), &u);
             }
         }
-        Asker { url: req.url.trim().to_string(), headers, jar }
+        Asker { url: req.url.trim().to_string(), headers, jar, free_name: false, own_name: AtomicBool::new(false) }
+    }
+
+    /// Nobody chose what reIDM calls itself for this: it may try another name.
+    pub(crate) fn with_free_name(mut self, free: bool) -> Self {
+        self.free_name = free && !self.headers.contains_key(header::USER_AGENT);
+        self
+    }
+
+    pub(crate) fn may_change_name(&self) -> bool {
+        self.free_name && !self.own_name.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn use_own_name(&self, yes: bool) {
+        self.own_name.store(yes, Ordering::Relaxed);
     }
 
     /// The `Cookie` header for `to`, when `first` was asked first.
@@ -113,6 +134,9 @@ impl Asker {
     fn headers_for(&self, first: &Url, to: &Url, steps: usize, home: bool) -> HeaderMap {
         let mut h = self.headers.clone();
         h.remove(header::COOKIE);
+        if self.own_name.load(Ordering::Relaxed) {
+            h.insert(header::USER_AGENT, HeaderValue::from_static(OWN_NAME));
+        }
         if let Some(c) = self.cookies(first, to) {
             h.insert(header::COOKIE, c);
         }

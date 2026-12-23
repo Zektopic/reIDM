@@ -357,7 +357,7 @@ impl App {
     pub(super) fn import_path(&mut self, path: &std::path::Path) {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
+                let text = reidm_core::text::decode(&bytes);
                 // A whole list (File › Export the whole list): back as it was.
                 if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
                     let body = serde_json::to_value(&list).unwrap_or_default();
@@ -597,6 +597,16 @@ impl App {
             // The service may have to ask the server first how large the file is.
             let r = c.with_timeout(Duration::from_secs(30)).post(&format!("/api/downloads/{id}/play"), serde_json::json!({ "open": true }));
             r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not play it: {e}"))))
+        });
+    }
+
+    /// The user knows that a file which *changed on the server* is the same one, on another of the
+    /// site's servers: the service compares, and carries on.
+    pub(super) fn same_file(&mut self, id: u64) {
+        self.toast("Comparing what is here with what the server has…");
+        self.cmd.run(move |c| {
+            let r = c.with_timeout(Duration::from_secs(120)).post(&format!("/api/downloads/{id}/same-file"), serde_json::json!({}));
+            r.err().and_then(|e| reply(move |app: &mut App| app.toast(e)))
         });
     }
 

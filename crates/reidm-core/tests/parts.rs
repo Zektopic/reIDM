@@ -234,3 +234,43 @@ async fn a_download_with_data_is_not_thrown_away_for_a_server_that_stopped_givin
     assert!(matches!(&it.status, Status::Failed(e) if e.contains("only whole")), "{:?}", it.status);
     assert_eq!(it.downloaded, had);
 }
+
+/// The server that a download began with is gone for good, and the site's others name the file
+/// differently. Resume stayed stuck; with the user's word, and pieces that are alike, it goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_file_from_another_server_goes_on_with_the_users_word_only() {
+    let data = body(SIZE, 1);
+    let mut near = data.clone();
+    // As long, and of the same beginning but for one byte.
+    near[1000] ^= 1;
+    let now = Arc::new(std::sync::Mutex::new((data.clone(), "\"a\"")));
+    let seen = now.clone();
+    let srv = http(move |a, _, s| {
+        let (data, etag) = seen.lock().unwrap().clone();
+        named(a, s, &data, etag)
+    });
+    let (m, _d) = manager("same-file");
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    until(&m, id, "a good part of it", |i| i.downloaded > SIZE as u64 / 3).await;
+    m.pause(id);
+    until(&m, id, "the pause", |i| i.status == Status::Paused).await;
+
+    *now.lock().unwrap() = (near, "\"b\"");
+    m.resume(id).unwrap();
+    let it = ended(&m, id).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("Same file: check and carry on")), "{:?}", it.status);
+    let e = m.same_file_after_all(id).await.unwrap_err().to_string();
+    assert!(e.contains("another file"), "{e}");
+    assert_eq!(m.get(id).unwrap().downloaded, it.downloaded, "what is here is kept");
+
+    now.lock().unwrap().0 = data.clone();
+    m.resume(id).unwrap();
+    assert!(matches!(ended(&m, id).await.status, Status::Failed(_)), "never by itself");
+    let before = srv.count();
+    m.same_file_after_all(id).await.unwrap();
+    let it = ended(&m, id).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(std::fs::read(&it.path).unwrap() == data);
+    let first = srv.asked.lock().unwrap()[before + 4..].iter().filter_map(|a| a.range()).map(|r| r.0).min();
+    assert!(first > Some(0), "it went on from where it was");
+}

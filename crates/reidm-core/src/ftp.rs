@@ -207,7 +207,7 @@ impl Manager {
         // The first run records what the file is; a later one checks it is still that file.
         let begun = item.downloaded > 0;
         if begun && (item.size != size || (item.last_modified.is_some() && modified.is_some() && item.last_modified != modified)) {
-            return Err(ChangedOnServer(format!("its size or date is not what it was: {} bytes, {}", size.map(|s| s.to_string()).unwrap_or("?".into()), modified.clone().unwrap_or("?".into()))).into());
+            return Err(ChangedOnServer::new(format!("its size or date is not what it was: {} bytes, {}", size.map(|s| s.to_string()).unwrap_or("?".into()), modified.clone().unwrap_or("?".into()))).into());
         }
         if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
             slot.size = size;

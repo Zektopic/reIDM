@@ -247,3 +247,111 @@ async fn connections_refused_at_the_same_moment_do_not_all_leave() {
     assert!(failed.is_empty(), "{} of 40 gave up at once: {}", failed.len(), failed[0]);
     assert!(m.host_limits().is_empty(), "both were refused, so it wasn't their number: {:?}", m.host_limits());
 }
+
+/// Asked for as the browser, a server that finds out it isn't one hangs up or answers 403; under
+/// reIDM's own name it gives the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_refuses_browsers_is_asked_under_reidms_own_name() {
+    for hangs_up in [true, false] {
+        let data = vec![8; 3 << 20];
+        let sent = data.clone();
+        let srv = http(move |a, _, s| match a.header("user-agent") {
+            Some(n) if n.starts_with("reIDM/") => ranged(a, s, &sent),
+            _ if hangs_up => {}
+            _ => reply(s, "403 Forbidden", "", b""),
+        });
+        let (m, _d) = manager(if hangs_up { "hangs-up" } else { "forbids" });
+        let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+        let it = ended(&m, id).await;
+        assert_eq!(it.status, Status::Done, "hangs up: {hangs_up}");
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        assert!(it.request.user_agent.unwrap().starts_with("reIDM/"), "kept, for its next start");
+        // A name somebody chose is not changed behind their back.
+        let n = srv.count();
+        let id = m.add(Request { url: srv.url("/g.bin"), user_agent: Some("Mozilla/5.0 mine".into()), ..Default::default() }).unwrap();
+        assert!(matches!(ended(&m, id).await.status, Status::Failed(_)));
+        assert!(srv.asked.lock().unwrap()[n..].iter().all(|a| a.header("user-agent") == Some("Mozilla/5.0 mine")));
+    }
+}
+
+/// An answer that doesn't say how long it is, cut off half way by the server or a proxy, ends as
+/// a whole one does: the half was called finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_unknown_size_cut_short_is_not_called_finished() {
+
+    let data: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+    let sent = data.clone();
+    let cut = Arc::new(AtomicBool::new(true));
+    let first = cut.clone();
+    let srv = http(move |a, _, s| match a.range() {
+        Some((from, _)) if from > 0 && from < sent.len() => reply(s, "206 Partial Content", &format!("Content-Range: bytes {from}-{}/{}\r\n", sent.len() - 1, sent.len()), &sent[from..]),
+        Some((from, _)) if from > 0 => reply(s, "416 Range Not Satisfiable", "", b""),
+        Some(_) => {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+        }
+        None => {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+            let _ = s.write_all(if first.swap(false, Ordering::SeqCst) { &sent[..150_000] } else { &sent });
+        }
+    });
+    let (m, _d) = manager("cut-short");
+    let id = m.add(Request { url: srv.url("/f.bin"), ..Default::default() }).unwrap();
+    let it = ended(&m, id).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(std::fs::read(&it.path).unwrap() == data, "whole");
+}
+
+/// Some servers pack what nobody asked them to pack, and the installer saved was a gzip file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_packed_for_the_way_is_unpacked() {
+
+    let plain: Vec<u8> = (0..5_000_000u32).map(|i| ((i.wrapping_mul(2_654_435_761) >> 13) as u8) & 0x3f).collect();
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&plain).unwrap();
+    let gz = z.finish().unwrap();
+    for ranges in [true, false] {
+        let sent = gz.clone();
+        let srv = http(move |a, _, s| match a.range().filter(|_| ranges) {
+            Some((from, to)) => {
+                let to = to.unwrap_or(usize::MAX).min(sent.len() - 1);
+                reply(s, "206 Partial Content", &format!("Content-Encoding: gzip\r\nContent-Range: bytes {from}-{to}/{}\r\n", sent.len()), &sent[from..=to]);
+            }
+            None => reply(s, "200 OK", "Content-Encoding: gzip\r\n", &sent),
+        });
+        let (m, _d) = manager("packed");
+        let get = |f: &str| m.add(Request { url: srv.url(f), ..Default::default() }).unwrap();
+        let it = ended(&m, get("/setup.exe")).await;
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == plain, "ranges: {ranges}");
+        assert_eq!((it.size, it.downloaded), (Some(plain.len() as u64), plain.len() as u64));
+        // A file that is packed by itself, with the same header, as servers often have it.
+        let it = ended(&m, get("/a.tar.gz")).await;
+        assert!(std::fs::read(&it.path).unwrap() == gz);
+    }
+    // The header alone doesn't make it so.
+    let srv = http(|_, _, s| reply(s, "200 OK", "Content-Encoding: gzip\r\n", b"MZ not packed at all"));
+    let (m, _d) = manager("not-packed");
+    let it = ended(&m, m.add(Request { url: srv.url("/setup.exe"), ..Default::default() }).unwrap()).await;
+    assert_eq!((it.status, std::fs::read(&it.path).unwrap()), (Status::Done, b"MZ not packed at all".to_vec()));
+}
+
+/// "The connection broke off, try again" said nothing to somebody whose server is too old, and
+/// reIDM tried again for two hours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_no_encryption_in_common_is_named_as_such() {
+    use std::io::Read;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let _ = s.read(&mut [0; 4096]);
+            // A TLS alert, fatal: handshake_failure.
+            let _ = s.write_all(&[0x15, 3, 3, 0, 2, 2, 40]);
+        }
+    });
+    let (m, _d) = manager("old-tls");
+    let id = m.add(Request { url: format!("https://127.0.0.1:{port}/f.bin"), ..Default::default() }).unwrap();
+    let it = ended(&m, id).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("with the browser")), "{:?}", it.status);
+    assert_eq!(it.retry_at(), None);
+}

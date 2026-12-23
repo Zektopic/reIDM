@@ -279,6 +279,7 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 |---|---|
 | `POST /api/downloads/{id}/pause` | stop it, keeping what has arrived |
 | `POST /api/downloads/{id}/resume` | carry on from where it stopped |
+| `POST /api/downloads/{id}/same-file` | the user's word that a file which *changed on the server* is the same one, on another of the site's servers: three pieces of what is here are fetched again and compared, and if they are alike the download carries on; `400` says what differs (from 0.32) |
 | `POST /api/downloads/{id}/restart` | discard what has arrived and start from the first byte |
 | `POST /api/downloads/{id}/schedule` | put it in the scheduled queue (not a finished one) |
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |

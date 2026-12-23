@@ -107,6 +107,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             }
             self.clip_offers.push_back(link);
+            self.attention = true;
         }
     }
 
