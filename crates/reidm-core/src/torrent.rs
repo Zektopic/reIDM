@@ -41,6 +41,11 @@ const METADATA_WAIT: Duration = Duration::from_secs(30 * 60);
 /// download waiting for as long as they are in the list.
 const STEPS_ASIDE_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 * 60 });
 
+/// A torrent that has brought nothing for this long is fetched from its web seeds, if it has any.
+const WEB_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+/// When web seeds that had nothing are asked again.
+const WEB_AGAIN: Duration = Duration::from_secs(10 * 60);
+
 /// What to download of a torrent; on [`Request::torrent`]. The request's URL is the magnet link,
 /// or the address of the `.torrent` file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -119,7 +124,7 @@ impl Engine {
     }
 }
 
-fn is_magnet(url: &str) -> bool {
+pub(crate) fn is_magnet(url: &str) -> bool {
     url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
 
@@ -539,7 +544,7 @@ impl Manager {
         }
 
         let known = item.torrent.as_ref().and_then(|t| Self::handle(&s, &t.info_hash));
-        let handle = match known {
+        let mut handle = match known {
             // One that failed (its disk filled, say) is added again over its files: the engine
             // would otherwise reopen them under the rules it was first added with.
             Some(h) if matches!(h.stats().state, librqbit::TorrentStatsState::Error) => {
@@ -564,6 +569,11 @@ impl Manager {
         let mut last_save = Instant::now();
         let mut last_space = Instant::now();
         let mut last_moved = (Instant::now(), 0);
+        // Its copies on web sites, for when nobody shares it: fetched on the side, while peers may
+        // still turn up. Dropped with this run, which stops it.
+        let seeds = handle.with_metadata(|m| crate::webseed::seeds_of(&m.torrent_bytes, &item.request.url)).unwrap_or_default();
+        let (mut web, got) = (tokio::task::JoinSet::new(), Arc::new(AtomicU64::new(0)));
+        let mut web_from = Instant::now();
         loop {
             // reIDM doesn't see the torrent engine's writes, so it looks at the space now and then.
             if last_space.elapsed() >= crate::SPACE_CHECK_EVERY {
@@ -593,14 +603,46 @@ impl Manager {
                 bounded(s.unpause(&handle)).await?;
             }
             self.record(id, &st);
-            live.progress.store(st.progress_bytes, Ordering::Relaxed);
+            match web.try_join_next() {
+                Some(Ok(Ok(n))) if n > 0 => {
+                    tracing::info!("download {id}: {n} piece(s) came from its web site; checking them");
+                    // The engine takes nothing on trust, and looks at what is there when it is
+                    // given the torrent.
+                    let _ = bounded(s.delete(librqbit::api::TorrentIdOrHash::Id(handle.id()), false)).await;
+                    let now = self.get(id).context("the download was removed")?;
+                    match self.add_to_session(id, &live, &s, &now).await? {
+                        Some(h) => handle = h,
+                        None => return Ok(false),
+                    }
+                    got.store(0, Ordering::Relaxed);
+                    last_moved.0 = Instant::now();
+                    continue;
+                }
+                Some(r) => {
+                    if let Ok(Err(e)) = r {
+                        tracing::info!("download {id}: no copy on the web to be had: {e:#}");
+                    }
+                    got.store(0, Ordering::Relaxed);
+                    web_from = Instant::now() + WEB_AGAIN;
+                }
+                None => {}
+            }
+            if web.is_empty() && !seeds.is_empty() && !st.finished && last_moved.0.elapsed() >= WEB_AFTER && Instant::now() >= web_from {
+                if let Some(work) = crate::webseed::Work::of(&s, &handle, seeds.clone()) {
+                    let (me, live, got) = (self.clone(), live.clone(), got.clone());
+                    web.spawn(async move { me.fetch_from_web_seeds(id, &live, work, &got).await });
+                }
+            }
+            let moved = st.progress_bytes + got.load(Ordering::Relaxed);
+            live.progress.store(moved.min(st.total_bytes), Ordering::Relaxed);
             // Checking what is on disk is work too, and ends by itself.
-            if st.progress_bytes != last_moved.1 || matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }) {
-                last_moved = (Instant::now(), st.progress_bytes);
+            if moved != last_moved.1 || matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }) {
+                last_moved = (Instant::now(), moved);
             }
             self.step_aside(id, &live, last_moved.0.elapsed() >= STEPS_ASIDE_AFTER);
             let note = match &st.state {
                 librqbit::TorrentStatsState::Initializing { .. } => Some("checking what is already on disk"),
+                _ if got.load(Ordering::Relaxed) > 0 => Some("nobody is sharing it: fetching it from the web site that has a copy"),
                 _ if st.progress_bytes == 0 && peers_of(&st) == 0 => Some("looking for peers"),
                 _ => None,
             };

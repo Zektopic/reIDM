@@ -461,6 +461,7 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/ftp.rs` | FTP and FTPS downloads: several sessions, one range each (`REST`), or one connection for small files and servers without `REST`; size and date checked on resume |
 | `crates/reidm-core/src/extract.rs` | extracting finished archives (ZIP, tar.gz; 7-Zip for the rest and for those with a password, which it is told on its standard input) |
 | `crates/reidm-core/src/mirrors.rs`, `metalink.rs` | one file on several servers: the next takes over, joined only under a checksum; Metalink files |
+| `crates/reidm-core/src/webseed.rs` | web seeds: the pieces of a torrent nobody shares from its web site, each checked before it is written and all again by the engine |
 | `crates/reidm-core/src/relocate.rs` | moving downloads to another folder: a rename, or to another drive a copy that is compared before the original goes |
 | `crates/reidm/src/aria2.rs`, `cnl.rs`, `listeners.rs` | aria2 RPC, Click'n'Load, and starting/stopping them with their settings |
 | `crates/reidm-gui` | the desktop window |

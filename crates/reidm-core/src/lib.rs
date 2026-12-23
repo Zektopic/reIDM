@@ -42,6 +42,7 @@ mod store;
 pub mod torrent;
 mod trouble;
 pub mod update;
+mod webseed;
 
 pub use again::Retry;
 pub use category::Category;
@@ -1161,6 +1162,10 @@ fn redirects() -> reqwest::redirect::Policy {
 
 /// The client every request reIDM makes goes through, built from the settings.
 fn http_client(s: &Settings) -> Result<reqwest::Client> {
+    Ok(http_builder(s)?.build()?)
+}
+
+pub(crate) fn http_builder(s: &Settings) -> Result<reqwest::ClientBuilder> {
     let b = reqwest::Client::builder()
         // A request that says who sent the link, or a service's own, keeps its own.
         .user_agent(s.agent())
@@ -1176,7 +1181,7 @@ fn http_client(s: &Settings) -> Result<reqwest::Client> {
         // compressed response to a range request cannot be decoded at all.
         .no_gzip()
         .no_brotli();
-    Ok(s.proxy.configure(b)?.build()?)
+    s.proxy.configure(b)
 }
 
 /// A size as people read it: `1.5 GiB`.

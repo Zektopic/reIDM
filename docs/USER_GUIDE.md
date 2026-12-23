@@ -430,6 +430,12 @@ port and the DHT are under *Advanced settings*):
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
 | Use the DHT to find peers (Advanced) | needed for most magnet links |
 
+**Torrents nobody shares, from the web.** Many torrents, all of the Internet Archive's among them, name a web
+site that has the same files (a *web seed*). When a torrent has brought nothing for a minute, reIDM fetches
+what is missing from there. Each piece is compared with the torrent before it is written, and all of them
+are checked again when it is done, so a wrong or changed file on the site can't get in. Peers that turn up
+meanwhile are used as well. Only public web sites are asked, whatever the torrent says.
+
 **Without torrents.** Where using torrents is risky, or simply unwanted, untick *Use torrents and magnet
 links* at the top of Options › Torrents (or `reidm options torrents off`). The torrent engine then doesn't
 run: no port is open, no tracker or DHT is asked, nothing is shared, and the watched folder rests. Torrents
