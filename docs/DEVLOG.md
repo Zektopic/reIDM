@@ -9,6 +9,346 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-23 — What IDM's users miss: the right drive, playing early, rules, backup (0.31.0, #62)
+
+**Context.** The owner collected 50 complaints about IDM from Reddit; each was checked against the code, and these are the gaps that were left.
+
+**The drive a download is for (A).** `Manager::unfinished_dir` decides, when a download first runs, and
+`begin_part` makes the file there and then: whether a folder can be written to is known only by doing it, and
+then `parts/` is still possible. One `.reidm-parts` in the download folder serves the whole drive; a download to a
+drive the download folder isn't on has it in its own folder. Two reIDMs (two users, a portable copy) can meet in
+one download folder with the same numbers and names, so a part that is there already is never taken nor
+deleted: the next one is `1.1-name.reidm`. Removing looks only at what the download recorded (`begun`), for the
+same reason. The place is recorded for videos too, so changing the temporary folder no longer loses a video's
+pieces; their cookies stay in the data folder, since another drive may be readable by all.
+FAT and exFAT have no sparse files: the last of eight connections would wait for gigabytes of zeros while the
+server gives up on it, so those drives get the finished file from `parts/` as before (`disk::fills_with_zeros`).
+Another download can take the empty folder away between making it and opening a file in it: that is tried again.
+Not tried on a real exFAT stick, a NAS or Windows (compiled for it only).
+
+**Which rule kept it (C).** `keepReason` returns the reason in the user's words, the setting's id and whether to
+stay silent: a page's own files, other extensions' downloads and incognito windows are not listed.
+
+**Quitting (46).** `POST /api/shutdown {"until_opened": true}` leaves `not-until-opened` in the data folder. The
+native host starts nothing while it is there, except for `by_hand`; any start of the service removes it. The
+popup's button must not share an automatic start that was just refused (the browser suite found that).
+
+**Names that are ids (29).** Decided by how often the kind of letter changes: random letters do at every other
+step, words written together at each word. The title is that of the tab in front, only if it is of the site the
+download names as its referrer.
+
+**Shared links (E).** `shared::direct`, called in `Manager::pasted` only, so never for a download the browser
+started. Drive's address is the one its own *Download anyway* leads to; `uc?export=download` answers large files
+with a web page. Cookies are dropped when the host changes. Tried live: Google Drive (a 500 MB public file, with
+ranges) and GitHub. **Not tried: Dropbox and SharePoint** (no public link at hand; the forms are their makers' own).
+Personal OneDrive (1drv.ms, onedrive.live.com), Google Docs and shared folders are left as they were.
+
+**The server's date (F).** 1970 and dates to come are taken for a server without a clock. yt-dlp gets `--mtime`.
+Writing Windows' mark of the web changes a file's date, so the mark puts it back.
+
+**File missing (H).** `presence.rs` in the window: rows on screen, every 30 s (10 s in the first minute), on one
+thread that a dead network drive can hold up without anybody noticing. With the folder gone too nothing is said:
+the drive may be unplugged.
+
+**Rules (D).** Matched in `prepare` and again when the server names the file, there for the folder only: a download
+that runs isn't put back into a queue. A rule with neither folder nor queue is an exception. The same matching is in
+the extension, for the folder its dialog shows. `hf::glob` tried every `*` again and took for ever on names made
+for it; it goes back to the last one only now.
+
+**Backup (G).** Built on the list export. Options go by a list of those that may (`backup::OPTIONS`): a file from
+outside must not open remote control, set a proxy or turn the mark of the web off. Part data is the finished
+ranges only, one after the other; ranges must cover the file without gaps or overlaps, and the data has to be
+exactly as long as they say. Restored feeds don't take what is in the feed already.
+
+**Playing while downloading (B).** `play.rs` in core and in the service. The part file is as long as the finished
+one and zero where nothing was written, so a read counts only if the plan says before *and after* that those bytes
+were written; a download that started over in between is caught by the second look. The place a player waits at is
+`Plan::wanted`: one connection leaves its range as one too many would (`Shed`) and claims from there, so no more
+connections are opened than set. Within 1 MiB before that place, its owner gets there by itself. The address has
+a random code per download, kept in memory; Host is checked, any Origin refused, and the type is never one a
+browser would show as a page, since reIDM's own web view has the same address. Opened through an `.m3u` in the data
+folder, private and removed at the next start. A waiting player no longer than the service: stopping ends the
+stream. Tried with ffmpeg on an MP4 with its index at the end, jumping to 90 of 120 seconds with a sixth of the
+file there: the same picture. **Not tried: the players people have** (VLC, mpv, Windows' own), nor which of them
+opens `.m3u` on each system.
+
+## 2026-12-23 — Downloads that look after themselves (0.31.0, #61)
+
+**Context.** The most-asked things in Prism's and Mister's trackers about downloads that stop.
+
+**Carrying on after a restart.** Downloads that were running or queued came back as Paused, so a big download
+cut short by a Windows update at night waited for somebody to press Resume. The service now puts them back in
+line when it starts (`carry_on.rs`). Opening a list still pauses them: `reidm get` and the tests open lists too,
+and start only what they are asked for. They start after the first look at the connection and the quota, so a
+metered line isn't used for the seconds before it is noticed. Nothing is saved in between, so a service stopped
+again at once still knows them.
+
+A download that makes the service crash must not do so for ever. A file `starts` counts the starts that ended
+within five minutes without a shutdown; after three in a row the downloads stay paused and a warning says why.
+Counting needs no clock and no reading of the last run's log. A crash after more than five minutes isn't
+counted: each run then adds to the file, so it gets there in the end.
+
+**What went wrong, in one place.** `trouble.rs` has the errors between reIDM and a server as a type: a refusal
+with its status, no answer, an answer that broke off. The type says whether trying again may help and how to
+put it to the user; the library's text is only searched where it has no type (a name that isn't found, a proxy's
+refusal). It holds the server's name, never the address: a signed link in a screenshot gives the file away.
+
+**Failed downloads are tried again after all.** The entry on magnet links (November) decided against it, because
+of traffic nobody asked for, and since web downloads weren't retried either. What changed: with downloads that
+carry on after a restart, they now start at sign-in, often before the Wi-Fi is up, and *When done* and the
+scheduler make the night the time they run, when nobody is there to press Resume. The objection is met by
+limits: five tries in two hours and never again; only for causes that pass by themselves (408, 425, 429, 5xx, no
+answer), never where the server said no; a server's own `Retry-After` is followed, up to six hours; a switch.
+Torrents and videos are left out: their engines have their own retries, and a magnet nobody shares is what the
+old entry was about.
+
+The state is `Paused` with a time (`Item::retry`), like *waiting for space*, not a new status: other managers'
+extensions, aria2's clients and older windows know what *Paused* is. Only the service, which looks for due ones,
+hands out such times; `reidm get` fails as before. Getting further starts the count again only where the server
+can resume; elsewhere every try starts at the beginning and a flaky server would be asked for ever. The computer
+isn't kept awake for a wait, but *When done* waits for it.
+
+Not done: holding back a host's other queued downloads when it answers 429 (each has its own few tries), and
+retrying videos that fail for want of a network (yt-dlp says so only in words).
+
+**The computer's certificates.** reqwest's `rustls-tls-native-roots` beside the built-in ones; the crate behind it
+was in the lock file already. The built-in ones stay, for systems whose store is missing or old. It costs about
+13 ms for each client built in a debug build, and one is built at the start and when the proxy changes. A
+certificate installed while the service runs is seen after a restart. Tested with an authority of the test's own
+through `SSL_CERT_FILE`; not tried behind a real product.
+
+**A name for links that come without one.** The HTTP client's default, so whatever has a name of its own (a link
+the browser sent, a debrid service, GitHub) keeps it. The browser's is taken from the extension's own check-in,
+which carries it anyway, and is kept in `settings.json` but isn't an option. yt-dlp isn't given it: it knows
+which name each site wants. The Site Grabber still says it is reIDM.
+
+**Two versions in one file.** A test with two machines, one of which ignores `If-Range` and serves another file of
+the same size, produced a file put together from both on the old code: only `200` and the total size were looked
+at. RFC 9110 (15.3.7.3) forbids combining parts with different strong validators, so every `206` is checked now.
+
+**Several machines, one file.** The design in the report compared samples of 64 KiB and then accepted the other
+machine's name. That is evidence, not proof, so it isn't done: reIDM asks up to 8 times, 200 ms apart, until an
+answer has the name it began with. The server's own word is the proof. Seeing that name again after another one
+shows that both exist, and then a miss only costs a try instead of ending the download. With the machine gone
+for good it fails, as before. Also refused: the same date and size under another ETag.
+
+**Starting over by itself** happens only in a run that began with nothing, when no part from further on has come
+and at most half the file is here, all from its start: then there is nothing a later Resume could use. One plain
+request follows, whose one answer is one version. Everywhere else what is here is kept and the download says that
+the server sends the file only whole. The stop between a run's own connections (`Cancel::halt`) is kept apart
+from the user's (`set`), so that a Pause arriving at that moment isn't lost.
+
+**Names in archives.** An entry's full path is dropped to a relative one, as 7-Zip does; `..` is still refused, and
+on Windows a name is only a name (`a:b` would write a hidden stream of `a`, `CON` a device). A model hub's list goes
+through the same function but may not name full paths: no hub does, and its test says so.
+
+**Types.** Only media types that say what a file is, never `text/plain` or `octet-stream`, which servers say of
+anything, and never a program's. A name somebody chose is left alone, so the extension's downloads change only once
+it stops sending the address's last part as a chosen name (its half of the entry).
+
+**Passwords in exported lists.** An hour before, the guides were changed to say that they are kept; now they aren't.
+The user name stays, so that the import says whose password to put back. The import knows such a download as the
+same one, because an address's key never had the sign-in in it. *Copy address* still copies the whole address.
+The open-files limit was not seen to be hit; the number is what macOS accepts at most.
+
+**librqbit 9.1.0, and no uTP on Windows.** On Windows a datagram sent to a closed port makes the next receive fail
+(10054). librqbit-dht ended at that; 9.1.0 goes on (read in its source: `is_datagram_error`, with a test). Its
+uTP crate, 0.7.0 and still the newest, ends in the same way (`socket.rs:370`), so `LISTENER` is TCP only on
+Windows. Look again at each librqbit-utp release. No API change; only librqbit's own crates moved in the lock
+file. Not tried on Windows: the torrent tests ran on Linux, and the Windows target was only linted.
+
+**Site logins.** Kept as the proxy's password is: in `settings.json`, readable by the user only, never sent back, so
+the window and the command line send the list without passwords and the service puts back the ones it has, for the
+same site *and* user only. (Matching by position or by site alone would hand a password to whatever was typed over
+it.) A site is scheme, host and port; `https://nas` and `http://nas` are two. The header is made when a run
+starts and not copied into the list, exports or *Refresh address*.
+
+The HTTP library drops a sign-in on a redirect to another host or port, which covers https to http except where
+both are on one port. A test server that speaks both on one port got the password in the open, so such a redirect is
+refused. Only HTTP Basic: with Digest the message says to sign in with the browser. A redirect *to* a site with a
+saved login doesn't use it, and neither do yt-dlp, RSS feeds and the Site Grabber.
+
+**The last two connections.** Refused at the same moment, each saw the other still at work and left its part to it;
+the second one out then ended the download. The existing test for a busy server failed from it about once in a
+hundred runs. Leaving is now an error type of its own (`Yielded`), and whoever turns out to be the last stays. The
+note "this many connections worked" is cleared then, or a moment of "busy for everybody" would have been learnt
+as a limit of one connection for two weeks. Provoked with forty downloads whose two connections are answered 503
+together.
+
+**Two browsers.** The first browser that checks in after a start gives its name, and another only takes its place
+after an hour of silence; otherwise they would take turns, each time with a new client and a write of the settings.
+
+## 2026-12-23 — Videos by their page, and extension 1.12.0 (0.31.0, #60)
+
+**Context.** Three trackers asked for the same: paste or click a video anywhere and get it whole, and be able to get rid of the
+button. Streams came silent or as XML.
+
+**Decision.**
+- *A stream's quality is asked for by its manifest*, never by its own address: `bv*[height<=H][vcodec^=C][tbr<=R]+ba/b[...]`, then the
+  height alone, then the best. The bitrate is `AVERAGE-BANDWIDTH` where there is one, as in yt-dlp.
+- *What counts as a video's page* is one list of whole address shapes (`reidm-core/src/pages.rs`), not of sites: a profile or a
+  playlist isn't one video. The extension has a copy, and a test compares the two. Each shape was checked against the patterns of
+  yt-dlp 2026.12.12's extractors, offline. Short links (fb.watch, v.redd.it, on.soundcloud.com, Facebook's /share/) match none
+  and rely on yt-dlp following the redirect. Threads is not in yt-dlp.
+- *Only links given by hand* go through it (`Manager::pasted`): never `/ext/add` with `verify` or `refresh_id`, which is a file the
+  browser is getting.
+- *A page can't name another site's video.* The worker takes an address from a content script only if it is a video's page on that
+  page's own site, and otherwise uses the one the browser has for the tab or frame.
+- *In a feed* the link comes from the post (`article`), else from the nearest ancestor holding only this one video. With several
+  videos and no own link, the page itself is used, not a neighbour's post.
+- *Covers must not cost the file.* yt-dlp ends with an error when a file can't hold one, after the download; reIDM then runs it
+  once more without them.
+- *A folder is a number or a category, never a path*, since any local program can call `/ext/add`. "Remember for this type" was
+  left out for the same reason: it would change a setting without the token.
+- *Partitioned cookies* are asked for under the page's site and the file's own, never with an empty key, which returns those the host
+  has under other sites.
+
+**Checks.** `capture-test.mjs` has groups 17 (`REIDM_ONLY_VIDEO=1`) and 18 (`REIDM_ONLY_LINKS=1`), and a stand-in yt-dlp, so
+nothing in it reaches the internet. The last full run: 201 of 201; with `REIDM_PROMPT=1`, 48 of 48. Also run: all four crates'
+tests, clippy for Linux and Windows, `mcp-test.mjs` (14), `api-test.mjs`. Not run: `other-extensions-test.mjs` (no copies of those
+extensions here, though Prism's and Mister's hand-offs now leave an unchosen quality to Options), CI's newest Rust. By hand: the real yt-dlp 2026.12.12 against an HLS and a DASH film made with ffmpeg and served
+locally. The new selectors gave picture and sound at the height asked for; the old one gave a silent file; the embed options worked,
+without a cover, since those files have none.
+
+## 2026-12-23 — The window: what users ask for most (0.31.0, #58)
+
+**Context.** Requests in the trackers of Prism and Mister, and wishes of IDM's users.
+
+**Columns.** Titles are painted, not laid out, so the table couldn't widen a column for them; `col_specs` now measures them. Dates are `Today 14:05`, `Yesterday 09:12`, then `2026-12-20`, which means the same in every country and needs no month names in thirteen languages. What an unfinished download doesn't have (completed, time, average) sorts last both ways. A column's name that a version doesn't know no longer costs the whole `gui.json`. In the tests every thread has its own language, so `app/headless.rs` looks at the header in all thirteen.
+
+**Copying files.** `arboard`'s file list, set on the window's thread and kept alive while the window is open (X11 serves every paste from the program that copied); whether the files exist is looked up on the command thread, since a network drive can stall. A window on Wayland copies through XWayland, which the desktops pass on; where there is no XWayland the message says so.
+
+**Opening by itself.** `opens.rs` holds a list of what may open rather than of what may not: a web page can start a download unasked, and no list of every kind of script on three systems is complete. So the types are those of the Documents, Images, Music and Video categories, less `chm` and `svg`, which run scripts. `setup.pdf.exe` is an `exe`, and `report.pdf ` (with a space) no PDF.
+
+**Links from outside.** Any web page can point at a `reidm://` or `magnet:` link, so `opened.rs` treats an argument as hostile: http, https, ftp and magnet only, no blanks, control letters or letters that turn text around, 16 KiB at most, one bad address refuses the whole link, and nothing but `url` is read from it (no folder, no file name). `outside_logic` puts it in a dialog of its own, never into one the user is filling in, and that dialog's buttons do nothing for its first 0.8 s, since it can come up under a click meant for something else. A second `reidm-gui` leaves its arguments in `open/` in the data folder (0600, renamed into place) and asks for the window as before; no new service call. A window in the background asks the service every 3 to 5 s, so it takes that long to come forward, as opening reIDM twice already did.
+
+**Registering.** `links.rs`, for the current user only. Linux: an entry of its own (`reidm-links.desktop`) put first in `mimeapps.list`, with the program from before kept second, so taking ours out restores it; checked with `gio mime`, `xdg-mime` and `desktop-file-validate` in a throw-away home. The packaged `reidm.desktop` takes `%U` but claims no type: that would be for every user, and could change who opens magnet links without being asked. Windows: `RegisteredApplications` and its classes under HKCU, written by the program itself for both Options and the installer; not tried on a real Windows (it compiles and lints). macOS sends links as Apple events, which eframe doesn't pass on.
+
+**The taskbar.** One number for the title and the button: bytes done of bytes wanted, over the running downloads with a known size. Linux: `com.canonical.Unity.LauncherEntry.Update` from a thread that keeps its connection, so a dock drops the progress when the window goes; seen on a private bus with `dbus-monitor`. Windows: `ITaskbarList3`, said again with every new list rather than on changes only, because a window back from the notification area has a new button; not tried on a real Windows. No red for a failed download: the notification says that.
+
+**Room before it starts.** `room.rs` asks the drive itself (on a thread, five seconds good), since the service only reports the download and temporary folders. It counts what the settings keep free. It does not count what other running downloads still have to write, nor the temporary folder's drive when that is another one.
+
+**Long lists.** Seven windows had their own loop of tick boxes; the range, the filter and the buttons are `ticks.rs` for all of them. The rows a filter shows are worked out once per filter (50,000 files in a test), and a tick is always kept by the file's number, so the order sent to the service stays the torrent's. Folders in torrents are left out, as asked. The box carries the file's name for screen readers (audit L16), where four windows had boxes read out as "checkbox".
+
+**Languages and keyboard (audit L15, L16).** About fifty strings more in twelve catalogs. "Move to {name}" and the like are filled in through `trf`; "1 peer" and "{n} peers" are two strings, and languages with more plurals than two write "peers: {n}". The icon's menu is made anew when the language changes, since its entries are made once. The row menu takes the arrows and Enter for itself while it is open: `shortcuts` gave them to the list under it. Still English, on purpose: messages, tooltips, captions and the longer dialogs.
+
+## 2026-12-23 — The extension audited (extension 1.11.0, #57)
+
+**Context.** The extension and the native host were read as a whole for the ways a download can end
+up with nobody, and for what other sites' pages can make them do.
+
+**Decision.**
+- *One way back.* Every download the extension lets go of goes through `giveBack()`, which reads the
+  outcome off the download rather than trust `resume`: Firefox settles that promise only when the
+  whole file has arrived. A pause in Firefox is a cancel; with nothing on disk it can't be resumed,
+  so the file is started again. When nobody has it the user is told that, not "the browser kept it".
+- *Firefox still pauses.* In Firefox 162 the pause nearly always lands before the first bytes, so what
+  reIDM refuses is fetched again from the start. A link that works only once doesn't survive that.
+  Not pausing until reIDM has said yes would save it, but then most files would be finished in
+  Firefox while the user reads the dialog. Left as it is, and documented: Alt+click.
+- *A reload isn't Cancel.* When the extension is reloaded its dialog closes before its worker stops,
+  and that looked like the user closing it. Cancel by closing now takes effect a second later.
+- *What the browser knows is sent along*: `refuse_html` unless the browser itself says HTML, and
+  `expect_size`. Chrome reports no size for a compressed answer, so the two sizes are comparable.
+- *Manifests* are read when the page's own answer has come (`onResponseStarted`, which also sees
+  answers from the cache), not when it asks. Cookies go only to the page's own site. "Same site" is
+  guessed without a public-suffix list, so people who share `github.io` count as one site.
+- *Forms* are remembered for 30 minutes by address, in session storage. Following each request to its
+  end would be exact, but wakes the worker twice more for every page and frame loaded.
+- *Referer* is what `strict-origin-when-cross-origin` gives, the browsers' default.
+
+**Checks.** `capture-test.mjs` has a sixteenth group (`REIDM_ONLY_SAFETY=1` runs it alone); each check
+in it failed on 1.10.0. What only Firefox does is tested by running the real background script
+against a fake Firefox (`build-firefox-extension.mjs --self-test`). Once, by hand, the built
+extension also ran in a headless Firefox 162 over WebDriver BiDi: of three downloads reIDM refused
+or was given a web page for, 1.10.0 left nobody with any, 1.11.0 left Firefox with all three. The suite now refuses busy ports
+before it starts anything: before, its clean-up stopped the very reIDM it had refused to test
+against. A test profile needs `extensions.ui.developer_mode`, or Chrome keeps an unpacked extension
+off after `runtime.reload()`.
+
+## 2026-12-23 — The engine audited (0.31.0, #56)
+
+**Context.** The engine was read from end to end for ways to lose a file, wait for ever or be led astray.
+
+**FTP.** The library waits for ever for an answer, so every exchange goes through one helper that ends
+with the download's Pause or after the time a server has to answer. The several-connection path kept its
+own ranges and recorded them its own way; it now uses the web path's plan and checkpoint. Two gains: the
+order (read the ranges, flush, record what was read) can't differ again, and the flush runs beside the
+connections, which used to stand still during it. The window's segment map shows FTP ranges as they move.
+A failed session is retried by the last connection standing only; the others leave their ranges to it.
+
+**Whose file is it.** An item now records `placed`: its finished file is at its path. Removing deletes only
+a file known to be the download's own (Done, placed, failed its checksum, or an earlier copy being replaced),
+and a run that finds it set only checks the checksum. It is set under the list's lock, so a Remove arriving
+at that moment either finds it or is handled where the file was put. Lists from before don't have it, which
+is safe: at worst a file is kept.
+
+**Names yt-dlp chooses.** yt-dlp takes any file already at its target for its own finished download. Its
+first line says the name; if another download claims it, or the folder held it before yt-dlp started, it is
+stopped and run again with `[%(id)s %(format_id)s]` in the name. The folder is listed before the start, since
+a short clip can be finished before that first line is read. The type it will be converted to counts too.
+
+**Debrid.** What was learnt of the address on adding is about the host's own page, so with an account for it
+(or a service that can't be asked) the address is looked at again before the first byte. Before, a link added
+with a check on a host's page began with that page's size.
+
+`feeds.json` has a new `primed` per feed: it was read once, so what isn't known is new. Files without it are
+read as primed when anything was seen or the last check went well. An entry counts as seen when it was added
+or refused for good, not when it was read. The check runs in a task of its own; a guard frees the feed.
+
+**Server limits.** A refusal alone says little: when a server is too busy for anyone, the connections leave in
+turn and "taught" 7, 6, … 1. The number left is now only noted, and learnt when the next bytes arrive; the last
+connection being refused too clears it. A limit is raised when, at a top-up (every 30 s), every connection
+is being served. Not at each accepted request: a server is done with a small range before reIDM has read
+it, so for a moment more seem to be served than it allows.
+
+**The silence timer** starts when reIDM is ready for the next bytes, not when it got the last ones: waiting
+for the speed limit or the disk is not the server's silence.
+
+**Torrents** that bring nothing for 3 minutes (or are not described yet) stay running but aren't counted in
+`pump`. When one comes alive again there may be one more running than the setting says; stopping another
+download for it would be worse.
+
+**Refreshed addresses.** "Another site" is another host, or https changed to http. The referer stays: it names
+the page the link was on, which is where it was, and many servers refuse without it.
+
+**Same address, same file?** For a finished download reIDM needs a sign that the file is the same: ETag, else
+date, else size. With none of them it downloads again beside the old file; a second copy is better than last
+week's. For an unfinished one it only must not be known to differ. A download being fetched at that moment
+isn't checked: it shows that the address works. Only `add_checked` does this; pasting a link again still
+resumes it by its address alone.
+
+**Time limit.** `within_ms` moved from the web handler into `add_checked`, which times the check only. Around
+the whole call it could run out while the download was being put into the list, and then both had it.
+
+Note for the version: docs/API.md says `expect_size` is "from 0.31"; change it if the next version is another.
+The extension's half (sending `expect_size` and `refuse_html`) is not in this branch.
+
+## 2026-12-23 — The guides checked against the code (0.31.0, #55)
+
+**The guides, checked against the code (2026-12-23).** An audit compared every guide with the source. The worst
+were promises, not typos: the privacy page described a design the extension never had, and three texts said
+that removing a download keeps its file, when an unfinished one's data goes (`purge_files`). Links, headings,
+commands and API addresses are now checked in CI, because those go stale without anybody noticing. Option names and
+defaults are still checked by hand. The README's comparison with others states only what the review of 21 December
+recorded. A name and password in an `https://` address was tried against a local server that demands them: the file
+arrived byte for byte. The pictures come from the real window under Xvfb with a made-up list.
+
+## 2026-12-23 — The window froze, and nothing noticed (0.31.0, #54)
+
+**Context.** An audit of the window, and the move to egui 0.38.
+
+**The freeze.** `ctx.memory_mut(|m| … ctx.input(…) …)`: egui has one lock, and a closure given to one accessor must never call another. It had been in the right-click handler since the window's first version; nobody reported it, and 413 tests passed, because none ran the window. Confirmed in the released 0.24.0 (`futex_do_wait`). `app/headless.rs` now runs the whole window without a screen: every dialog opens and closes in both themes, rows are clicked and right-clicked. egui's debug builds panic when the lock isn't free in ten seconds, so the next one fails a test. Two of its seven tests fail with the old line put back.
+**Fonts.** eframe 0.38's `system_fonts` finds a font for a missing letter on demand, which replaced our list of CJK font files. It also shapes text (harfrust), so Arabic and Indic names read properly; the layout is still left to right.
+**One window.** `window.lock` in the data folder, held while a window is open; a second start asks the service to bring the first forward. Not the service's "is a window open", which stays true for 15 s after one closed.
+
+## 2026-12-23 — The web view, dead for a month (0.31.0, #53, #59)
+
+**Context.** An apostrophe in the page's script had stopped all of it since 0.24, and its token was handed to anybody on the computer.
+
+**The web view.** Its token went into the page because a browser can't read the token file. A redirect file, as Jupyter uses, is unreadable to browsers packaged as snaps. So a one-time code: made with the token, traded for it once. It travels in the address, which other users can see in a process list for a moment; that is why it isn't the token.
+**JavaScript has no compiler.** tools/check-scripts.mjs parses every script and page, in CI.
+
 ## 2026-12-22 — What an audit of 0.25–0.30 found (0.30.1)
 
 **Context.** Six versions went in within a day, each with its tests green. They were then read

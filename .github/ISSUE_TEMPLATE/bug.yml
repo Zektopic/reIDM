@@ -43,7 +43,7 @@ body:
     attributes:
       label: reIDM's version
       description: Help › About reIDM, or `reidm --version`.
-      placeholder: 0.30.1
+      placeholder: 0.31.0
     validations:
       required: true
   - type: dropdown

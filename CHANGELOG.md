@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.31.0
+
+**If you use 0.24.0 or older, update now:** a right-click on a download froze the window for good, and
+in 0.24 the web view (`reidm ui`) did nothing.
+
+### Security
+
+* **Other users of a shared computer could take reIDM's API token** from the web view's page, and with
+  it do everything the window can. `reidm ui` now opens an address that lets one browser tab in, once.
+* **Browser extension: a page could use it to make requests as you**, with all your cookies, or keep it
+  busy so that every download waited. Other sites also saw the full address of the page a link was on.
+* The token and your downloads' cookies went through `HTTP_PROXY` when one was set.
+* Refreshing a download's address sent the old site's cookies and sign-in to the new one. A redirect
+  from https to http on the same port repeated a sign-in in the open.
+* A hostile mirror of an AI model hub could write files outside the model's folder.
+* Exported lists leave out the passwords in addresses (`reidm export --with-passwords` keeps them).
+
+### Added
+
+* **Downloads carry on after a restart**, an update or a crash, and **a failed one is tried again by
+  itself** when the reason may pass. Both can be turned off in Options › Advanced.
+* **Paste a video's page and get the video**: YouTube, Vimeo, TikTok, Instagram, Facebook, X, Reddit,
+  Twitch, SoundCloud and more. The video button works on every site yt-dlp knows; it can be closed,
+  kept off a site or made small. Quality, codec and container by default; titles, chapters and covers.
+* **Play a film or song while it downloads**, in your own player.
+* **Rules by site and file name** for the folder and queue (Options › Folders, `reidm rule`).
+* **Back up and restore** the list, options, queues, rules, feeds and unfinished data in one file.
+* **Magnet links, `.torrent` files and `reidm://` links open in reIDM** from any program, if you want.
+* **Pasted links to shared files** on Google Drive, Dropbox, SharePoint and GitHub get the file.
+* **Site logins** for servers that ask for a name and password (Options › Network, `reidm sign-in`).
+* A YouTube channel or playlist as a feed. *Download the selected links* in the browser, and a choice of
+  folder and queue there. An option to take only what you Alt+click.
+* The extension's popup says which rule left a download to the browser.
+* *Copy file*; open a file when it finishes, by type; recent folders; free space before a download starts;
+  columns for folder, dates, time and speed; progress in the title, on the taskbar and in the dock;
+  ranges and a filter in long lists of files.
+* Theme *Like the system*, *Size of everything in the window*, a plain tray icon, *File missing* for a
+  finished file that has gone, the server's date for files, and a switch for the update check.
+* A new README, [common questions](docs/FAQ.md) and [how to contribute](CONTRIBUTING.md).
+
+### Changed
+
+* **A download is written on the drive it is for**, not on the system's drive first and copied at the end.
+* Errors say what happened and what to do, without the address.
+* reIDM trusts the certificates installed on the computer, so HTTPS works where an antivirus or a company
+  checks it.
+* *Remove from list* says how much of an unfinished download will be deleted, and asks.
+
+### Fixed
+
+* **A right-click froze the window.** It opens the menu, anywhere on a row.
+* **Names in Chinese, Japanese, Korean, Thai, Arabic, Hindi or Sinhala, and most of the Vietnamese window,
+  showed as boxes.**
+* **Two versions of a file could be joined** when a server ignored which one was asked for.
+* **An address already in the list** was "already downloaded" though its file had changed.
+* A web page could be taken in place of the file, and the browser's real download cancelled. In Firefox a
+  download reIDM didn't take was lost.
+* FTP over several connections could finish a file with zeros in it, or try for ever.
+* Removing an unfinished download could delete another program's file of that name.
+* A server "too busy" for a moment could fail a download, or hold its site to one connection for two weeks.
+* Picked qualities of HLS videos came without sound, and of DASH videos as a small XML file.
+* Torrents nobody shares held up all other downloads. On Windows, torrents stopped finding peers.
+* A feed that was empty when added never downloaded its first entry.
+* The window forgot its size, place and column widths, opened twice, and on Wayland couldn't be closed.
+* Many smaller ones: see the [development log](docs/DEVLOG.md).
+
 ## 0.30.1
 
 ### Security
