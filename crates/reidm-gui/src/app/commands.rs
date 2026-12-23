@@ -1,6 +1,9 @@
 //! What the window asks the service to do, and the bookkeeping around it.
 
 use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 impl App {
     // ── update checking ──────────────────────────────────────────────────
@@ -16,9 +19,9 @@ impl App {
         } else {
             self.update = Some(UpdateOffer {
                 version: String::new(),
-                url: String::new(),
-                asset: None,
-                notes: String::new(),
+                release: None,
+                way: reidm_core::update::way(),
+                installer: Installer::NotAsked,
                 dismissed: false,
                 checking: true,
                 error: None,
@@ -35,17 +38,25 @@ impl App {
     }
 
     pub(super) fn poll_update(&mut self) {
+        if let Some(u) = &mut self.update {
+            if let Installer::Coming { done, .. } = &u.installer {
+                if let Ok(r) = done.try_recv() {
+                    u.installer = r.map_or_else(Installer::Failed, Installer::Ready);
+                }
+            }
+        }
         let Some(rx) = &self.update_rx else { return };
         let Ok(result) = rx.try_recv() else { return };
         self.update_rx = None;
         match result {
             Ok(Some(rel)) => {
-                let asset = rel.asset_for(std::env::consts::OS).map(|a| (a.name.clone(), a.browser_download_url.clone()));
                 if let Some(u) = &mut self.update {
+                    // Another version than the one fetched: that one is no use any more.
+                    if u.version != rel.version() {
+                        u.installer = Installer::NotAsked;
+                    }
                     u.version = rel.version().to_string();
-                    u.url = rel.html_url.clone();
-                    u.asset = asset;
-                    u.notes = rel.body.clone();
+                    u.release = Some(rel);
                     u.checking = false;
                     u.dismissed = false;
                 }
@@ -61,6 +72,47 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Fetch the new version's installer, on a thread of its own.
+    pub(super) fn fetch_update(&mut self) {
+        let Some(u) = &mut self.update else { return };
+        let Some(rel) = u.release.clone() else { return };
+        let data = crate::prefs::data_dir();
+        let os = std::env::consts::OS;
+        let part = match reidm_core::update::place(&rel, os, &data) {
+            Ok(p) => PathBuf::from(format!("{}.part", p.display())),
+            Err(e) => {
+                u.installer = Installer::Failed(format!("{e:#}"));
+                return;
+            }
+        };
+        let (tx, done) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        u.installer = Installer::Coming { done, stop: stop.clone(), part };
+        std::thread::spawn(move || {
+            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop).map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    /// Open the installer that was fetched, if it is still what it was: as a double click on it would, so
+    /// that the system's own installer asks for whatever rights it needs. reIDM never does.
+    pub(super) fn open_installer(&mut self) {
+        let Some(u) = &mut self.update else { return };
+        let Installer::Ready(path) = &u.installer else { return };
+        let sum = u.release.as_ref().and_then(|r| r.asset_for(std::env::consts::OS)).and_then(|a| a.sha256());
+        if !sum.is_some_and(|s| reidm_core::update::matches(path, &s)) {
+            u.installer = Installer::Failed("the installer has changed since it was downloaded, so it isn't opened; download it again".into());
+            return;
+        }
+        // Run directly on Windows: it is a program, and handing one to the shell's file handler can end
+        // in the browser.
+        #[cfg(windows)]
+        if let Err(e) = std::process::Command::new(path).spawn() {
+            u.installer = Installer::Failed(format!("Windows would not start the installer: {e}"));
+        }
+        #[cfg(not(windows))]
+        open_external(&path.to_string_lossy());
     }
 
     // ── commands ─────────────────────────────────────────────────────────

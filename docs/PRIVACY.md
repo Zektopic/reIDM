@@ -18,7 +18,7 @@ Besides that, and only when used:
 
 - **Updates:** when the window opens, it asks GitHub once for the newest reIDM release — a single
   request that says which version asks, and nothing about you (if a GitHub token is set in the
-  environment, as `GH_TOKEN`, it is used). A new version is never downloaded or installed by itself.
+  environment, as `GH_TOKEN`, it is used). A new version is downloaded from GitHub only when you press *Download*, and never installed by itself.
 - **Videos and galleries:** the first time they are needed, it fetches yt-dlp, Deno, ffmpeg (Windows
   only) and gallery-dl from GitHub, and checks each against its published SHA-256. It looks for a
   newer yt-dlp and gallery-dl at most once a day and a newer Deno and ffmpeg once a month, when you use them,

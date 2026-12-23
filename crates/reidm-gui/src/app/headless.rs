@@ -640,6 +640,44 @@ fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
 }
 
 #[test]
+fn a_new_version_is_fetched_and_opened_only_when_asked_and_only_when_it_can_be_checked() {
+    use reidm_core::update::Way;
+    let mut w = Window::new(four());
+    // One file for whichever system this runs on.
+    let name = if cfg!(windows) { "reIDM-setup-99.0.0.exe" } else if cfg!(target_os = "macos") { "reIDM-99.0.0-universal.dmg" } else { "reidm_99.0.0_amd64.deb" };
+    let found = |digest: Option<String>| -> reidm_core::update::Release {
+        serde_json::from_value(serde_json::json!({ "tag_name": "v99.0.0", "html_url": "https://example.invalid/r", "assets": [
+            { "name": name, "browser_download_url": format!("https://example.invalid/{name}"), "size": 1000, "digest": digest } ] })).unwrap()
+    };
+    let offer = |way, digest: Option<String>, installer| UpdateOffer { version: "99.0.0".into(), release: Some(found(digest)), way, installer, dismissed: false, checking: false, error: None };
+    let sum = || Some(format!("sha256:{}", "0".repeat(64)));
+
+    w.app.update = Some(offer(Way::Installer, None, Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("reIDM 99.0.0 is available") && w.shows("can't check this release's installer") && !w.shows("Download ("));
+    w.app.update = Some(offer(Way::ByHand("Do it so."), sum(), Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("Do it so.") && !w.shows("Download (") && w.shows("Release notes"));
+
+    // The button fetches: from an address that isn't this project's, which is refused, and said.
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::NotAsked));
+    w.settle();
+    w.click(w.at("Download (1.0 KB)"));
+    w.wait_for("not where this project's releases are");
+
+    // Fetched, and changed since: not opened.
+    let path = std::env::temp_dir().join(format!("reidm-installer-{}", std::process::id()));
+    std::fs::write(&path, "something else").unwrap();
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::Ready(path.clone())));
+    w.settle();
+    assert!(w.shows("Downloaded and checked."));
+    w.app.open_installer();
+    w.settle();
+    assert!(w.shows("has changed since"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn options_shows_the_video_tools_and_updates_them() {
     let mut w = Window::new(four());
     w.app.open_options();

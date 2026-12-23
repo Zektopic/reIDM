@@ -690,6 +690,24 @@ Docker — is in [Server and remote control](SERVER.md).
 separate reIDM app for phones — the phone is the remote control, and the downloads happen on the
 computer or server running reIDM.
 
+## New versions
+
+When reIDM's window opens it asks GitHub whether there is a newer release (Options › General turns that off; *Help › About
+reIDM › Check for updates* asks at any time), and a bar at the top says so. From there:
+
+1. **Download** fetches the installer for your system from reIDM's releases into reIDM's own folder and checks it against the
+   SHA-256 that GitHub gives for it. A file that doesn't match is deleted. Nothing is installed yet.
+2. The button then says what comes next. **Windows:** *Close reIDM and install* starts the installer, which closes reIDM,
+   replaces it and starts it again. **macOS:** *Open the disk image*; quit reIDM and drag the new one to Applications.
+   **Debian, Ubuntu:** *Open in the system's installer*, which asks for your password; reIDM itself never does.
+
+A portable copy, one from the plain Linux archive, the RPM or your distribution's packages is told how to update by hand
+instead. So is a release whose file has no SHA-256 at GitHub.
+
+**What the check is worth.** It catches a file that was damaged or swapped on its way to you. It can't tell a release that
+somebody published after breaking into the project's GitHub account, because the SHA-256 comes from the same place: only
+signed installers could, and reIDM's aren't signed.
+
 ## Portable reIDM
 
 A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps
@@ -926,6 +944,7 @@ In the data folder:
 | `torrents/` | the torrent engine's records: what each torrent has, so a restart doesn't check every piece again, the peers it knows (`dht.json`), and the `.torrent` files added from disk (`files/`) |
 | `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
 | `parts/` | unfinished downloads (below) |
+| `update/` | a new version's installer, from *Download* in the bar at the top until it is installed |
 
 An unfinished download is written to the temporary folder set in Options › Advanced, as
 `<id>-<name>.reidm`, and moved to its folder when it completes; a video's pieces wait in

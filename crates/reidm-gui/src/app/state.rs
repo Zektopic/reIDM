@@ -1,18 +1,41 @@
 //! The state each dialog keeps between frames.
 
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Instant;
+use reidm_core::update::{Release, Way};
 use crate::model::{Detail, Found};
 
 /// A release the updater found, plus whether the user has dismissed the banner.
 pub(super) struct UpdateOffer {
     pub(super) version: String,
-    pub(super) url: String,
-    pub(super) asset: Option<(String, String)>, // (name, download url)
-    pub(super) notes: String,
+    /// The release itself, once one is found.
+    pub(super) release: Option<Release>,
+    /// Whether reIDM can fetch and open its installer, or how else this copy is updated.
+    pub(super) way: Way,
+    pub(super) installer: Installer,
     pub(super) dismissed: bool,
     pub(super) checking: bool,
     pub(super) error: Option<String>,
+}
+
+/// How far the new version's installer has got. It is fetched when the user asks, and opened when they
+/// ask again.
+#[derive(Default)]
+pub(super) enum Installer {
+    #[default]
+    NotAsked,
+    Coming {
+        done: Receiver<Result<PathBuf, String>>,
+        stop: Arc<AtomicBool>,
+        /// Where it arrives; as long as what has come so far.
+        part: PathBuf,
+    },
+    /// In reIDM's own folder, checked.
+    Ready(PathBuf),
+    Failed(String),
 }
 
 /// What a file or folder picker was opened for.

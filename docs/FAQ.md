@@ -221,7 +221,10 @@ a program runs. Your antivirus sees the files as usual.
 
 ### How do I update?
 
-Install the new version over the old one. Your list, settings and unfinished downloads stay.
+When there is a new version, a bar at the top of reIDM's window says so. **Download** there fetches the
+installer and checks it, and a second button opens it; nothing is installed before you press that one. Or get it from the
+[releases page](https://github.com/Zektopic/reIDM/releases) yourself and install it over the old one. Your list, settings
+and unfinished downloads stay.
 
 - **Windows:** run the new setup.
 - **macOS:** choose *File › Quit reIDM completely*, then drag the new app onto Applications and replace

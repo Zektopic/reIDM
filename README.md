@@ -144,8 +144,9 @@ where that program isn't installed.
 
 ## Updating and removing
 
-reIDM looks for a new version when its window opens, and tells you; it never installs one by itself. (It
-does fetch yt-dlp and the other helpers for videos and galleries, and keeps them current.) Install a new
+reIDM looks for a new version when its window opens, and tells you. It can download the installer, check it and
+open it, each when you press the button; it never installs one by itself. (It
+does fetch yt-dlp and the other helpers for videos and galleries, and keeps them current.) Or install a new
 version over the old one: your list and settings stay, and the extension is updated too.
 [Removing reIDM](docs/FAQ.md#how-do-i-remove-reidm).
 

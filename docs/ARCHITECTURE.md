@@ -413,8 +413,13 @@ What this does and doesn't protect against:
 - **Downloads go where you said.** Server-supplied file names are sanitised — path separators,
   `..`, reserved Windows names and control characters are removed — so a server can't place a
   file outside the download folder.
-- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs
-  anything by itself.
+- **Updates.** reIDM checks GitHub for a newer release and tells you; it never downloads or runs one by itself.
+  When asked (`update.rs`), the window fetches the installer over HTTPS from `Zektopic/reIDM`'s releases only, into
+  `update/` in the data folder (readable by the user alone), and checks it against the SHA-256 that GitHub's API gives
+  for the file. A second press checks it once more and opens it: Setup on Windows, the disk image on macOS, the system's own
+  package installer for the `.deb`; reIDM never asks for administrator rights itself. This guards against a file damaged or
+  swapped on its way, or changed on the disk. It doesn't guard against somebody who can publish releases of the
+  repository, since the digest comes from the same place as the file: that needs signed installers, which reIDM hasn't.
 
 ## Source map
 
