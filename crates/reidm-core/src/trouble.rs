@@ -312,7 +312,8 @@ mod tests {
 
     /// What asking `url` through `proxy` comes to.
     async fn ask(url: &str, proxy: &Proxy) -> Trouble {
-        let c = proxy.configure(reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_millis(400))).unwrap().build().unwrap();
+        // Windows tries a refused connection again for two seconds before it says so.
+        let c = proxy.configure(reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10))).unwrap().build().unwrap();
         Trouble::broken(url, c.get(url).send().await.unwrap_err())
     }
 
