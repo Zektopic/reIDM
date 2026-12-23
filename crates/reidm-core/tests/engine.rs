@@ -1321,3 +1321,47 @@ async fn retries_follow_the_settings() {
     wait_until("gives up", || matches!(state(&m, id), Status::Failed(_)));
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_link_is_asked_for_with_a_name() {
+    use std::sync::mpsc;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/f.bin", l.local_addr().unwrap());
+    let (tx, names) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut name = None;
+            for h in BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|h| !h.is_empty()) {
+                if let Some((_, v)) = h.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+                    name = Some(v.to_string());
+                }
+            }
+            tx.send(name).unwrap();
+            let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let (m, _dl, dir) = manager("agent", 1);
+    let asked = |m: &Manager, from_browser: Option<&str>| {
+        let id = m.add(Request { url: format!("{url}?{}", unused()), user_agent: from_browser.map(str::to_string), ..Default::default() }).unwrap();
+        wait_until("it is refused", || matches!(state(m, id), Status::Failed(_)));
+        names.recv().unwrap().unwrap_or_default()
+    };
+    assert_eq!(asked(&m, None), format!("Mozilla/5.0 (compatible; reIDM/{})", env!("CARGO_PKG_VERSION")));
+    // As the browser that uses reIDM's extension, once it is known; also after a restart.
+    m.browser_agent("Mozilla/5.0 (X11) Chrome/150").unwrap();
+    m.browser_agent("curl/8").unwrap();
+    assert_eq!(asked(&m, None), "Mozilla/5.0 (X11) Chrome/150");
+    let m = Manager::open(&dir.join("data"), dir.join("dl"), 1).unwrap();
+    assert_eq!(asked(&m, None), "Mozilla/5.0 (X11) Chrome/150");
+    // The user's choice, and before it the one a link came with.
+    m.update_settings(SettingsPatch { user_agent: Some(" Wget/1.25 ".into()), ..Default::default() }).unwrap();
+    assert_eq!(asked(&m, None), "Wget/1.25");
+    assert_eq!(asked(&m, Some("Mozilla/5.0 (Other)")), "Mozilla/5.0 (Other)");
+    assert!(m.update_settings(SettingsPatch { user_agent: Some("two\nlines".into()), ..Default::default() }).is_err());
+}
+
+/// A number not given out before.
+fn unused() -> usize {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    N.fetch_add(1, Ordering::SeqCst)
+}

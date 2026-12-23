@@ -121,9 +121,9 @@ Choose **Restart** (right-click) to fetch the new one from the start.
 minutes or hours. Use **Refresh download address…** and either paste a fresh
 link or click the download link in the browser again; reIDM continues where it stopped.
 
-**The browser can download it, but "the site refuses this link (HTTP 403)".** The site wants something the browser sends:
-cookies, a referrer, or a particular user agent. Downloads handed over by the extension carry all
-three. From the command line, pass `--cookie` and `--referer` to `reidm get`, or add the link
+**The browser can download it, but "the site refuses this link (HTTP 403)".** The site wants
+something the browser sends: cookies, a referrer, or a particular user agent. Downloads handed over by the
+extension carry all three; a pasted link has only the user agent. From the command line, pass `--cookie` and `--referer` to `reidm get`, or add the link
 through the browser (right-click › *Download with reIDM*).
 
 **reIDM can't connect, although the browser can.** The message says what it met; the service's log has

@@ -206,6 +206,7 @@ pub struct OptionsForm {
     pub idle_timeout: Option<u32>,
     pub connect_timeout: Option<u32>,
     pub min_free_mib: Option<u64>,
+    pub user_agent: Option<String>,
     pub retry_failed: Option<bool>,
     pub continue_at_start: Option<bool>,
     pub keep_awake: Option<bool>,
@@ -273,6 +274,7 @@ impl OptionsForm {
             idle_timeout: s.idle_timeout_secs,
             connect_timeout: s.connect_timeout_secs,
             min_free_mib: s.min_free_space_mib,
+            user_agent: s.user_agent.clone(),
             retry_failed: s.retry_failed,
             continue_at_start: s.continue_at_start,
             keep_awake: s.keep_awake,
@@ -382,6 +384,7 @@ impl OptionsForm {
         put("min_free_space_mib", opt(self.min_free_mib, base.min_free_mib), self.min_free_mib.into());
         put("continue_at_start", self.continue_at_start.is_some() && self.continue_at_start != base.continue_at_start, self.continue_at_start.into());
         put("retry_failed", self.retry_failed.is_some() && self.retry_failed != base.retry_failed, self.retry_failed.into());
+        put("user_agent", self.user_agent.is_some() && trim(&self.user_agent) != trim(&base.user_agent), trim(&self.user_agent).unwrap_or_default().into());
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
         put("keep_awake_seeding", self.keep_awake_seeding.is_some() && self.keep_awake_seeding != base.keep_awake_seeding, self.keep_awake_seeding.into());
         put("other_extensions", self.other_extensions.is_some() && self.other_extensions != base.other_extensions, self.other_extensions.into());
@@ -700,6 +703,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.cookie_sites.as_deref().is_some_and(|s| !s.trim().is_empty()),
     },
     Advanced {
+        key: "user_agent",
+        label: "Introduce reIDM to sites as (User-Agent)",
+        unit: "",
+        hint: "For links that don't come from the browser. Empty: as the browser with reIDM's extension introduces itself, so that a pasted link works as a clicked one does. For videos, yt-dlp's own unless you set one.",
+        kind: Kind::Text { default: "", hint: "as your browser" },
+        get: |f| f.user_agent.clone().map(AdvValue::Text),
+        set: |f, v| f.user_agent = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
         key: "extract_archives",
         label: "Extract archives when they finish",
         unit: "",
@@ -897,7 +910,7 @@ pub(crate) mod tests {
             "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true,
             "performance": "balanced", "write_buffer_kib": 256, "retries": 5, "retry_wait_secs": 3,
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
-            "min_free_space_mib": 200, "continue_at_start": true, "retry_failed": true, "other_extensions": true,
+            "min_free_space_mib": 200, "user_agent": "", "continue_at_start": true, "retry_failed": true, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
             "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,

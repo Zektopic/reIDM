@@ -758,6 +758,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Remote control from the local network · Remote control's port | off · 61080 | see [Remote control from a phone](#remote-control-from-a-phone) |
 | Wait while the connection is metered | off | see [Statistics, data quota and metered connections](#statistics-data-quota-and-metered-connections), as for the next two rows |
 | Data quota · Count the quota per month | 0 (none) · off | in MiB |
+| Introduce reIDM to sites as (User-Agent) | as your browser | for links that don't come from the browser, since many sites refuse a program they don't know. *As your browser* once reIDM's extension has been in touch; before that, by its own name. Videos: yt-dlp's own, unless you set one |
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
 | Extract archives when they finish | off | see [Archives](#archives) |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |

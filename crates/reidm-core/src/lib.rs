@@ -1000,6 +1000,8 @@ fn scheduler_mark(prev: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> ch
 /// The client every request reIDM makes goes through, built from the settings.
 fn http_client(s: &Settings) -> Result<reqwest::Client> {
     let b = reqwest::Client::builder()
+        // A request that says who sent the link, or a service's own, keeps its own.
+        .user_agent(s.agent())
         .connect_timeout(s.connect_timeout())
         // Per read, so it limits how long a server may go quiet, not how long a file may take.
         .read_timeout(s.idle_timeout())
@@ -1334,6 +1336,23 @@ impl Manager {
         // Raising the limit should let waiting downloads start now, not at the next completion.
         self.pump();
         self.save_settings().context("the new options apply now, but could not be saved for next time")
+    }
+
+    /// The browser with reIDM's extension calls itself `agent`: so does reIDM from now on, for
+    /// links that come without a name of their own.
+    pub fn browser_agent(&self, agent: &str) -> Result<()> {
+        if !agent.starts_with("Mozilla/") || !settings::is_header(agent) {
+            return Ok(());
+        }
+        {
+            let mut s = self.0.settings.lock().unwrap();
+            if s.browser_agent == agent {
+                return Ok(());
+            }
+            s.browser_agent = agent.to_string();
+            *self.0.http.write().unwrap() = http_client(&s)?;
+        }
+        self.save_settings()
     }
 
     /// The HTTP client as the settings have it now. Cheap: clients share their insides.
@@ -2784,6 +2803,8 @@ impl Manager {
             return Ok(false);
         }
         if item.request.media.is_some() {
+            // yt-dlp has names of its own that sites know: only the user's choice replaces them.
+            item.request.user_agent = item.request.user_agent.or(Some(self.settings().user_agent).filter(|a| !a.is_empty()));
             return self.run_media(id, live, item).await;
         }
         if item.request.torrent.is_some() {

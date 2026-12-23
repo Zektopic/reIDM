@@ -1195,12 +1195,17 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
     // Chrome attaches `Origin` to an extension's POSTs but not to its GETs, so the version
     // parameter, which only reIDM's extension sends, is what identifies the ping.
     if (q.v.is_some() || is_extension_origin(&h)) && may_check_in(&h) {
-        let browser = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(browser_name).unwrap_or_default();
+        let agent = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let browser = browser_name(&agent);
         *app.ext.lock().unwrap_or_else(|p| p.into_inner()) = Some(ExtSeen {
             at: std::time::SystemTime::now(),
             version: q.v.unwrap_or_default().chars().take(32).collect(),
             browser,
         });
+        let mgr = app.mgr.clone();
+        if let Err(e) = blocking(move || mgr.browser_agent(&agent)).await {
+            tracing::warn!("the browser's name was not taken: {e:#}");
+        }
     }
     let s = app.mgr.settings();
     // A download waiting for its new address, for the extension to say which one a click
@@ -1635,6 +1640,8 @@ struct SettingsBody {
     continue_at_start: Option<bool>,
     #[serde(default)]
     retry_failed: Option<bool>,
+    #[serde(default)]
+    user_agent: Option<String>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -1869,6 +1876,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
+    out["user_agent"] = s.user_agent.clone().into();
     out["retry_failed"] = s.retry_failed.into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
@@ -1941,6 +1949,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         continue_at_start: b.continue_at_start,
         retry_failed: b.retry_failed,
         proxy: b.proxy,
+        user_agent: b.user_agent,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,

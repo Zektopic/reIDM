@@ -472,6 +472,8 @@ pub struct Settings {
     #[serde(default)]
     pub min_free_space_mib: Option<u64>,
     #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
     pub retry_failed: Option<bool>,
     #[serde(default)]
     pub continue_at_start: Option<bool>,
