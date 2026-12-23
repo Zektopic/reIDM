@@ -306,7 +306,7 @@ impl PlaylistWindow {
                 });
                 // What every video gets, whatever its choice above.
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.mkv, "Save as MKV").on_hover_text("MKV holds every codec, with subtitles inside; MP4 plays in more places. Needs ffmpeg, which reIDM fetches.");
+                    ui.checkbox(&mut self.mkv, "Save as MKV").on_hover_text("MKV holds every codec, with subtitles inside; MP4 plays in more places. Needs ffmpeg, which reIDM fetches on Windows; elsewhere, install it.");
                     ui.separator();
                     ui.label("Subtitles");
                     ui.add(egui::TextEdit::singleline(&mut self.subtitles).hint_text("as in Options").desired_width(110.0))

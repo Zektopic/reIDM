@@ -30,6 +30,12 @@ reidm <command> [options]
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
 | [`extension`](#extension) | no | print the browser extension's folder |
 | [`ui`](#ui) | starts it | open the web view |
+| [`model`](#model) | yes | download an AI model from Hugging Face |
+| [`extract`](#extract) | yes | extract a finished archive |
+| [`hosts`](#hosts) | yes | the servers' connection limits reIDM has learnt |
+| [`remote`](#remote) | yes | remote control from a phone |
+| [`aria2`](#aria2), [`click-n-load`](#click-n-load) | yes | answer aria2 programs, and Click'n'Load |
+| [`mcp`](#mcp) | starts it | serve reIDM to an AI agent |
 | [`update-check`](#update-check) | no | look for a newer release |
 | [`install-host`, `uninstall-host`](#install-host-uninstall-host) | no | register the browser helper |
 
@@ -43,8 +49,8 @@ On Windows the installer starts the service at login. Elsewhere — or to run it
 `reidm daemon`. Opening the desktop window (`reidm-gui`), running `reidm ui`, or a download in
 the browser (through the extension's helper) also start it when it isn't running. Only one
 service runs at a time for a data folder: a second one says the first is running and exits
-before touching the download list. If another program holds port 61002, the service
-says which and exits rather than run without them.
+before touching the download list. If another program holds port 61002, the service says so and
+exits.
 
 ### `daemon`
 
@@ -67,15 +73,16 @@ The service listens on `127.0.0.1` only:
 | 61002 | the HTTP API, the web view, and reIDM's browser extension |
 
 At start-up it also refreshes the browser-extension folder and re-registers the native-messaging
-helper with every Chromium-based browser it finds; both only write what changed.
+helper with every Chromium-based browser it finds and with Firefox (a portable copy registers
+nothing); both only write what changed.
 
 Stop it with Ctrl+C, by ending the process (`SIGTERM` is handled the same way), or with *Quit
 reIDM completely* in the window. Downloads that were running are listed as paused the next time;
 *Resume* (or `reidm resume`) continues each from where it stopped.
 
-`REIDM_UI_PORT` and `REIDM_LOCAL_PORT` move the two ports, with `REIDM_DATA_DIR` for the data
-folder, to run a second, throw-away service beside the real one — for tests. The commands below
-follow the same variables; the browser extension does not.
+`REIDM_UI_PORT` moves the port and `REIDM_DATA_DIR` the data folder, to run a second, throw-away
+service beside the real one — for tests. The commands below follow the same variables; the browser
+extension doesn't, but has a *reIDM port* in its own Options.
 
 ## Adding downloads
 
@@ -97,13 +104,15 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ### `add`
 
 ```text
-reidm add URL... [--referer URL] [-o NAME] [--later] [--video [FORMAT]] [--checksum ALGO:HEX]
+reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE] [--video [FORMAT]]
+                 [--checksum ALGO:HEX]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them, and `--queue NAME` puts them in one of [your queues](#queue).
+them, and `--queue NAME` puts them in one of [your queues](#queue) (a `.torrent` file always goes to
+*Download Later*; `reidm queue move` moves it on).
 
 `--video` says the addresses are pages with a video — YouTube, and the
 [many other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
@@ -166,10 +175,11 @@ reidm import FILE [-d DIR] [--later]
 Queues every address in `FILE` (`-` reads standard input): one address per line, blank lines and
 `#` comments ignored.
 
-A whole list from `reidm export --full` (or the window's *File › Export the whole list*) comes back
-as it was: a finished download whose file is where the list says is listed as finished, without
-downloading it again; the others are added paused. Downloads already in the list are left as they
-are. It says how many of each:
+A whole list from `reidm export --full` (or the window's *Tasks › Export the whole list (.json)…*)
+comes back as it was: a finished download whose file is where the list says is listed as finished,
+without downloading it again; the others are added paused. Downloads already in the list are left as
+they are. `--dir` and `--later` are for lists of addresses, and change nothing here. It says how many
+of each:
 
 ```text
 12 finished, 3 paused to download, 2 already in the list
@@ -215,7 +225,8 @@ Writes every download's address to `FILE` (default `-`, standard output), one pe
 `--full`, the whole list as JSON instead: each download's address, where it was saved, whether it
 finished, its size, queue, own speed limit and connections — to keep, or to take to another
 computer and `reidm import` there (an unfinished download starts again from the beginning
-there). `--full` needs the service running. Exports never include cookies or passwords.
+there). `--full` needs the service running. Exports never include cookies or the
+passwords in reIDM's settings; a password that is part of an address (`ftp://me:password@…`) stays in it.
 
 ```sh
 reidm export backup.txt
@@ -233,8 +244,9 @@ reidm rm ID [--purge [--for-good]]
 ```
 
 `resume` continues a paused or failed download from where it stopped. `rm` takes it off the
-list; `--purge` also deletes the file — a finished one to the Trash (the Recycle Bin), the
-partial `.reidm` file outright; `--purge --for-good` deletes the finished file outright too. Each says what it
+list and deletes what an unfinished download has so far (its `.reidm` file). A finished file stays,
+unless you add `--purge`, which moves it to the Trash (the Recycle Bin), or `--purge --for-good`, which
+deletes it outright. Each says what it
 did, and fails with the reason (`there is no download #12`) when it couldn't.
 
 ### `restart`
@@ -574,8 +586,8 @@ reidm uninstall-host
 ```
 
 Registers — or removes — the native-messaging helper `com.zektopic.reidm` with Chrome,
-Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user. reIDM's extension uses
-it to start the service.
+Chromium, Edge, Brave, Vivaldi, Opera and Firefox for the current user (on Windows, Opera uses
+Chrome's registration). reIDM's extension uses it to start the service.
 
 It also registers the helper under the names of Prism's, Mister Download Manager's and Awesome
 Downloader's hosts (`dev.prism.host`, `com.misterdownloadmanager.host`,
@@ -623,9 +635,13 @@ It downloads and installs nothing. Exit status 1 if the check itself failed.
 
 | Variable | |
 |---|---|
-| `RUST_LOG` | log detail of `reidm daemon`, e.g. `RUST_LOG=reidm=debug,reidm_core=debug` (default `info`) |
+| `RUST_LOG` | log detail of `reidm daemon`, e.g. `RUST_LOG=reidm=debug,reidm_core=debug` (by default reIDM's own messages at `info`, the torrent library's at `warn`) |
 | `REIDM_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | a GitHub token for `update-check`, only needed against rate limits or a private fork |
-| `REIDM_DATA_DIR` | uses this folder as the data folder, on any system — for a second, separate instance or a test (it still needs port 61002 free) |
+| `REIDM_DATA_DIR` | uses this folder as the data folder, on any system — for a second, separate instance or a test (which needs a port of its own too) |
+| `REIDM_UI_PORT` | the service's port instead of 61002, for the service, the window and the commands alike |
+| `REIDM_REMOTE`, `REIDM_REMOTE_PORT`, `REIDM_REMOTE_PASSWORD` | remote control, set at each start of `reidm daemon` ([Server](SERVER.md)); `reidm remote password` takes the password from the last one too |
+| `REIDM_DEBRID_TOKEN` | the token for `reidm debrid set` |
+| `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`), `HF_ENDPOINT` | the Hugging Face token and mirror, for `reidm model`, `reidm mcp` and the window |
 | `XDG_DATA_HOME` | (Linux) moves the data folder, `$XDG_DATA_HOME/reidm` |
 
 ## Exit status

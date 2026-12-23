@@ -38,12 +38,14 @@ flowchart LR
 | Component | What it is |
 |---|---|
 | **`reidm daemon`** | The service: the download engine, the HTTP API and web view on port 61002. Everything else is a client of it. |
-| **`reidm-gui`** | The desktop window (egui). It polls `/api/downloads` about three times a second and renders it; every button is an API call. Starts the service if it isn't running. |
+| **`reidm-gui`** | The desktop window (egui). It polls `/api/downloads/rows` twice a second while something downloads, less often otherwise, and renders it; every button is an API call. Starts the service if it isn't running. |
 | **`reidm` CLI** | The same binary as the service, with commands that call the API ([CLI.md](CLI.md)). `reidm mcp` is the same calls as an MCP server for AI agents ([AI_AGENTS.md](AI_AGENTS.md)). |
 | **`reidm-host`** | The native-messaging helper the browser runs. For reIDM's extension (`com.zektopic.reidm`) it does one thing — start the service. Registered under Prism's, Mister Download Manager's and Awesome Downloader's host names (where those apps aren't installed), it translates their extensions' messages into the service's `/ext/add` and `/api/*` requests ([below](#other-download-managers-extensions)). |
-| **reIDM's extension** | `extension/`, a Manifest V3 extension for Chromium browsers ([BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md)). |
+| **reIDM's extension** | `extension/`, a Manifest V3 extension for Chromium browsers and, through a build of its own, Firefox ([BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md)). |
 
-All four programs run as the user, not as a system service, and talk over `127.0.0.1` only.
+All four programs run as the user, not as a system service, and talk to each other over `127.0.0.1`
+only. Remote control, when it is on, also answers the local network, and torrents have a port of their
+own.
 
 ## How a browser download reaches reIDM
 
@@ -97,8 +99,8 @@ Downloads that stay with the browser on purpose — form submissions, `blob:`/`d
 extensions' downloads, Alt+click, excluded sites, incognito — are listed in
 [BROWSER_INTEGRATION.md](BROWSER_INTEGRATION.md#what-always-stays-with-the-browser).
 
-**Media and the resource grabber.** `content.js` injects `inject.js` into the page's own
-JavaScript context, where it can see the page's `fetch`/XHR responses — player data, HLS and
+**Media and the resource grabber.** The service worker registers `inject.js` as a content script in
+the page's own JavaScript context, where it can see the page's `fetch`/XHR responses — player data, HLS and
 DASH manifests — which `chrome.webRequest` can't read. It reports what it sees and never changes
 a request. The grabber page asks every frame's content script for links, images, media and the
 page's `performance` resource entries, merges in what the service worker saw on the network, and
@@ -295,7 +297,13 @@ inhibitor and the actions are traits, faked in the tests.
 | `settings.json` | on every settings change (mode 0600, with a `.bak` as well) |
 | `api-token` | at service start (mode 0600); removed at shutdown |
 | `browser-extension/` | synced from the bundled extension at service start |
-| `gui.json` | the window's preferences |
+| `gui.json`, `window.ron` | the window's preferences; its size, place and columns |
+| `stats.json`, `feeds.json` | the statistics; what each feed has seen and taken (mode 0600) |
+| `hosts.json` | each server's connection limit, as learnt |
+| `other-extensions.json` | choices made in other managers' extensions |
+| `reidm.log`, `reidm.log.1` | the service's log (mode 0600), 5 MB each at most |
+| `daemon.lock` | held while the service runs, so that a second one for this folder exits |
+| `get/` | the list and part file of each `reidm get` that hasn't finished |
 
 The list lives in memory behind one lock (`store.rs`), its items copy-on-write. Whatever changes
 it through that lock moves the revision (`Manager::revision`, for clients polling for changes) on
@@ -348,7 +356,7 @@ to `127.0.0.1`, so each entry point says how it tells the two apart.
 | `/ext/*` (port 61002) | reIDM's browser extension | the same `Host` rule as `/api/*`, and an `Origin` that is a browser extension, or no `Origin` at all. Browsers set `Origin` themselves; a page can't claim an extension's origin, and can't leave its own off. CORS preflights are answered only for extension origins, so a page can't even send the JSON request. A ping a browser marks `Sec-Fetch-Site: cross-site` (an `<img>` on a page) is answered but not counted as the extension checking in. |
 | `reidm-host` | reIDM's extension | the native-messaging manifest lists exactly one extension ID in `allowed_origins`; the browser refuses every other caller, and the host itself refuses to start the service for any caller but that one. It can start the service and answer a ping, nothing else. |
 | aria2 RPC (off by default) | programs, aria2 add-ons, AriaNg | a secret (32 hex digits, made when turned on; ≥ 16 characters) in every call, compared in constant time; `Host` must be the loopback name and port (DNS rebinding); an `Origin` other than an extension's is refused unless *Let web pages use it* is on. Off, the port is closed and open connections are refused. |
-| Remote control (off by default) | devices on the local network | the peer's address must be loopback, private, link-local or CGNAT (checked per request, so port forwarding can't bring the internet in); a password kept as a salted PBKDF2-SHA256 hash, checked in constant time, five wrong ones a minute per address; a random session cookie, `HttpOnly`, `SameSite=Strict`; every change needs `X-Reidm-Remote` (a preflighted header never answered) and a same-page `Origin`. It can add, pause, resume, restart and remove (files kept) — nothing that opens or deletes files, changes settings or stops the service. |
+| Remote control (off by default) | devices on the local network | the peer's address must be loopback, private, link-local or CGNAT (checked per request, so a router's port forwarding can't bring the internet in; a proxy or tunnel on the same machine does look local); a password kept as a salted PBKDF2-SHA256 hash, checked in constant time, five wrong ones a minute per address; a random session cookie, `HttpOnly`, `SameSite=Strict`; every change needs `X-Reidm-Remote` (a preflighted header never answered) and a same-page `Origin`. It can add, pause, resume, restart and remove (finished files kept) — nothing that opens or deletes files, changes settings or stops the service. |
 | Click'n'Load (off by default) | any web page, by design | none: what it can do is put links in *Links from the browser*, which download nothing until the user picks them; lists are bounded (20 × 5,000, an hour). The encrypted form's key function is parsed for a literal, never run. |
 | `reidm-host` under another app's name | that app's extension | each manifest lists only that extension's IDs (for Awesome Downloader's unpacked build, the IDs found to be it in the browsers' profiles). The host decides the protocol from the caller the browser names and refuses anyone else; what it may ask of the service is what the extension endpoints allow anyway, plus listing qualities, offering links (which download nothing until the user picks them in the window) and bringing the window up — the last three with the token, which it reads as the window does. Links offered keep their cookies in the service, never in the window. |
 
