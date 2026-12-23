@@ -62,7 +62,8 @@
 //      the button can be closed for a video and for a site, is an icon on a small video or by choice,
 //      goes in full screen, and can be off.
 //  18. links: one whose file type has a long name is taken on click; the server's name for a file is
-//      the one it gets, unless the user or the page gave it another.
+//      the one it gets, unless the user or the page gave it another; the links in a selection go to
+//      reIDM, one at once, several through the grabber.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -230,6 +231,10 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:block;margin:4px;font:14px sans-serif}</style></head><body>
 <a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
 <a id="titled" href="/get/titled.zip">titled.zip (the server calls it something else)</a>
+<p id="before">Ten links: <a href="/files/n0.zip">n0</a> <a href="/files/n1.zip">n1</a></p>
+<p id="some"><a href="/files/n2.zip">n2</a>, <a href="/about">a page</a>, and http://127.0.0.1:${SITE_PORT}/files/n4.zip as text.</p>
+<p id="one">Only <a href="/get?id=9" download="nine.pdf">the ninth</a>.</p><p id="none">No link at all.</p>
+<p id="after">${[5, 6, 7, 8].map((n) => `<a href="/files/n${n}.zip">n${n}</a>`).join(' ')}</p>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -1647,6 +1652,43 @@ async function linkChecks() {
   await deleteItem(got);
   await inWorker(`chrome.storage.sync.set({ fileTypes: '${types}' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
   await nameChecks();
+  await selectionChecks();
+}
+
+/** *Download the selected links with reIDM*. */
+async function selectionChecks() {
+  await closeTestPages(); // there is another of these, without a selection
+  await openPage(`${onRoot()}/links`);
+  const choose = async (sel) => {
+    const text = await evalPage(`(() => { const s = getSelection(); s.selectAllChildren(document.querySelector('${sel}')); return s.toString(); })()`);
+    await inWorker(`chrome.tabs.query({}).then((t) => (reidm.onMenu({ menuItemId: 'reidm-selection', selectionText: ${JSON.stringify(text)}, frameId: 0 }, t.find((x) => x.url.endsWith('/links'))), true))`);
+  };
+  const grabbers = async () => (await cdp.send('Target.getTargets')).targetInfos.filter((t) => t.url.includes('grabber.html'));
+  let before = await ids();
+  await choose('#one');
+  const one = await added(before);
+  check('one link in the selection goes straight to reIDM, under the page’s name for it', (await nameOf(one)) === 'nine.pdf' && !(await grabbers()).length);
+
+  before = await ids();
+  await choose('#none');
+  await sleep(1000);
+  const said = await inWorker('chrome.notifications.getAll().then((n) => Object.keys(n).length)');
+  check('none: nothing is downloaded, and it says so', (await ids()).size === before.size && !(await grabbers()).length && said > 0);
+
+  await choose('#some');
+  const t = await waitFor('the grabber', async () => (await grabbers())[0], 8000);
+  if (!t) return check('several links in the selection: the grabber lists them', false);
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: t.targetId, flatten: true });
+  await sleep(1500);
+  const run = async (expression) => (await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
+  const rows = await run(`[...document.querySelectorAll('#rows tr')].map((r) => [r.className === 'sel', new URL(r.querySelector('.url').textContent).pathname]).sort()`);
+  check('several: the grabber lists those and no others, ticked, a page and an address written as text among them', JSON.stringify(rows) === '[[true,"/about"],[true,"/files/n2.zip"],[true,"/files/n4.zip"]]', JSON.stringify(rows));
+  before = await ids();
+  await run(`document.getElementById('later').click(), true`);
+  const msg = await waitFor('the answer', async () => { const m = await run(`document.getElementById('msg').textContent`); return /added|refused/.test(m || '') ? m : null; });
+  check('and hands them over', /^3 added for later/.test(msg || ''), msg);
+  for (const i of (await reidmItems()).filter((x) => !before.has(x.id))) await deleteItem(i);
+  await cdp.send('Target.closeTarget', { targetId: t.targetId });
 }
 
 const ask = (on) => inWorker(`chrome.storage.sync.set({ askBeforeDownload: ${on} }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);

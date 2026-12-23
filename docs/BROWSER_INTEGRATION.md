@@ -196,7 +196,7 @@ kept one.
 |---|---|
 | a link | **Download with reIDM** — a link to a video's page (YouTube, Vimeo, TikTok, X, …) gives the video |
 | an image, video or audio | **Download this media with reIDM** |
-| selected text that is a URL | **Download the selected link with reIDM** |
+| selected text | **Download the selected links with reIDM** — the links in it, and addresses written as text. One goes to reIDM at once; several open in the grabber, ticked, to look over first |
 | the page, a frame or a video | **Download this page's video with reIDM** — through yt-dlp, in the best quality |
 | the page | **Download all links on this page with reIDM…** — opens the grabber with the links to files (video, audio, documents, archives, programs) ticked; press *Download* to hand them over |
 | the page or a frame | **Grab resources from this page with reIDM…** |

@@ -2057,14 +2057,39 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({ id: MENU.video, title: "Download this page's video with reIDM", contexts: ['page', 'frame', 'video'] });
     chrome.contextMenus.create({ id: MENU.page, title: 'Download all links on this page with reIDM…', contexts: ['page'] });
     chrome.contextMenus.create({ id: MENU.grab, title: 'Grab resources from this page with reIDM…', contexts: ['page', 'frame'] });
-    chrome.contextMenus.create({ id: MENU.selection, title: 'Download the selected link with reIDM', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU.selection, title: 'Download the selected links with reIDM', contexts: ['selection'] });
   });
   ping();
 });
 
+/** Runs in the frame the selection is in: its links, and the addresses written out in its text. Keep it
+ *  self-contained. */
+function linksInSelection(max) {
+  const found = new Map();
+  const add = (link, text, download) => {
+    if (/^https?:/i.test(link) && !found.has(link) && found.size < max) found.set(link, { url: link, text, download });
+  };
+  const sel = getSelection();
+  for (let i = 0; sel && i < sel.rangeCount; i++) {
+    const range = sel.getRangeAt(i);
+    const at = range.commonAncestorContainer;
+    const el = at.nodeType === 1 ? at : at.parentElement;
+    if (!el) continue;
+    // Part of one link's words is a selection inside that link.
+    for (const a of [el.closest('a[href]'), ...el.querySelectorAll('a[href]')]) {
+      if (a && range.intersectsNode(a)) add(a.href, a.textContent.trim().slice(0, 200), a.getAttribute('download') || null);
+    }
+  }
+  for (const [m] of String(sel).matchAll(/https?:\/\/[^\s<>"'“”«»]+/gi)) add(m.replace(/[).,;:!?\]]+$/, ''), null, null);
+  return [...found.values()];
+}
+/** The most links taken from one selection. */
+const MAX_PICKED = 1000;
+
 /** The grabber, for a tab. `select: 'files'` ticks the links to files, so "all links" is one
- *  look and one press rather than hundreds of pages queued blind. */
-async function openGrabber(tabId, select, incognito = false) {
+ *  look and one press rather than hundreds of pages queued blind. `picked` are links to show instead
+ *  of the page's, all of them ticked. */
+async function openGrabber(tabId, select, incognito = false, picked = null) {
   if (!Number.isInteger(tabId)) return { ok: false, error: 'there is no page to look at' };
   await settingsReady;
   if (incognito && !settings.captureIncognito) return { ok: false, error: INCOGNITO_OFF };
@@ -2073,6 +2098,11 @@ async function openGrabber(tabId, select, incognito = false) {
   // The source tab may be closed before the grabber hands anything over; carry its window's
   // incognito state along so the cookies still come from the right store.
   if (incognito) q.set('inc', '1');
+  if (picked) {
+    const key = `picked:${crypto.randomUUID()}`;
+    await chrome.storage.session.set({ [key]: picked });
+    q.set('picked', key);
+  }
   await chrome.tabs.create({ url: chrome.runtime.getURL(`grabber.html?${q}`) });
   return { ok: true };
 }
@@ -2085,8 +2115,22 @@ async function onMenu(info, tab) {
     tellResult(okUrl(page) ? await downloadVideoPage(page, null, { ytdlp: BEST }, ctx) : { ok: false, error: 'there is no video on this page to look for' });
     return;
   }
+  if (info.menuItemId === MENU.selection && !isHttp((info.selectionText || '').trim())) {
+    const at = { tabId: tab.id, frameIds: [info.frameId || 0] };
+    const [seen] = await chrome.scripting.executeScript({ target: at, func: linksInSelection, args: [MAX_PICKED] }).catch((e) => (console.warn('reIDM: could not read the selection', e), []));
+    const links = (seen && seen.result) || [];
+    if (!links.length) return notify('no link in the selection', 'Select a part of the page that has links in it.');
+    if (links.length === 1) {
+      const [{ url, download }] = links;
+      tellResult(await addLink(url, ctx, { from: info.frameUrl || ctx.url, filename: download || undefined }), nameFromUrl(url));
+      return;
+    }
+    const r = await openGrabber(tab.id, undefined, ctx.incognito, links);
+    if (!r.ok) notify('the grabber did not open', r.error);
+    return;
+  }
   if (info.menuItemId === MENU.link || info.menuItemId === MENU.media || info.menuItemId === MENU.selection) {
-    const url = info.menuItemId === MENU.selection ? (info.selectionText || '').trim() : info.linkUrl || info.srcUrl;
+    const url = info.menuItemId === MENU.selection ? info.selectionText.trim() : info.linkUrl || info.srcUrl;
     if (!url) return;
     tellResult(await addLink(url, ctx, { from: ctx.url }), nameFromUrl(url));
     return;
