@@ -11,7 +11,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// What became of extracting a download.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,24 +94,40 @@ pub fn folder_for(archive: &Path) -> PathBuf {
     (2..).map(|n| dir.join(format!("{stem} ({n})"))).find(|p| !p.exists()).unwrap_or(first)
 }
 
-/// Where an entry called `name` goes under `root`, if it stays under it.
+/// Where an entry called `name` goes under `root`, if it stays under it. One stored with its full
+/// path (`/home/me/a.txt`, `C:\Users\me\a.txt`) keeps the path's folders, as in other archivers; one
+/// that climbs out (`..`) goes nowhere.
 pub fn safe_path(root: &Path, name: &str) -> Option<PathBuf> {
-    let name = name.replace('\\', "/");
-    let rel = Path::new(&name);
+    let mut parts = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").peekable();
+    parts.next_if(|p| matches!(p.as_bytes(), [d, b':'] if d.is_ascii_alphabetic()));
     let mut out = root.to_path_buf();
     let mut any = false;
-    for c in rel.components() {
-        match c {
-            Component::Normal(p) => {
-                out.push(p);
-                any = true;
-            }
-            Component::CurDir => {}
-            // `..`, `/`, `C:` — never.
-            _ => return None,
+    for p in parts {
+        if p == ".." {
+            return None;
         }
+        // Each is one name in its folder, whatever a system reads into it.
+        out.push(if cfg!(windows) { windows_name(p) } else { p.to_string() });
+        any = true;
     }
     any.then_some(out)
+}
+
+/// `name` as Windows can store it: `a:b` is a hidden stream of `a` there, `CON` a device, and a dot
+/// or space at the end disappears.
+fn windows_name(name: &str) -> String {
+    let n: String = name.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let n = n.trim_end_matches(['.', ' ']);
+    let device = crate::is_reserved_device(n.split('.').next().unwrap_or("").trim_end());
+    if n.is_empty() || device { format!("_{n}") } else { n.to_string() }
+}
+
+/// What to say of an archive none of whose files could be put into its folder.
+fn some_or_say(files: usize, outside: usize) -> Result<usize> {
+    if files == 0 && outside > 0 {
+        bail!("its {outside} file(s) would all land outside the archive's folder, so none was extracted");
+    }
+    Ok(files)
 }
 
 /// Extract `archive` into a new folder beside it. `free` is the space the folder's drive may use
@@ -153,7 +169,7 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
     let total: u64 = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|e| e.size())).sum();
     room(total, free)?;
     std::fs::create_dir_all(dest)?;
-    let mut files = 0;
+    let (mut files, mut outside) = (0, 0);
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
         // Names come from the archive's directory, as other programs read them, and must stay
@@ -161,6 +177,7 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
         let name = e.name().context("the archive is damaged: an entry's name can't be read")?.into_owned();
         let Some(out) = safe_path(dest, &name) else {
             tracing::warn!("{}: skipped {:?}, which would land outside its folder", archive.display(), name);
+            outside += 1;
             continue;
         };
         if e.is_dir() {
@@ -185,7 +202,7 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
         }
         files += 1;
     }
-    Ok(files)
+    some_or_say(files, outside)
 }
 
 use std::io::Read;
@@ -202,12 +219,13 @@ fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize
     room(total, free)?;
     std::fs::create_dir_all(dest)?;
     let mut a = open()?;
-    let mut files = 0;
+    let (mut files, mut outside) = (0, 0);
     for e in a.entries()? {
         let mut e = e?;
         let name = e.path()?.to_string_lossy().into_owned();
         let Some(out) = safe_path(dest, &name) else {
             tracing::warn!("{}: skipped {name:?}, which would land outside its folder", archive.display());
+            outside += 1;
             continue;
         };
         match e.header().entry_type() {
@@ -224,7 +242,7 @@ fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize
             _ => {}
         }
     }
-    Ok(files)
+    some_or_say(files, outside)
 }
 
 /// 7-Zip on this computer: `7zz`, `7z` or `7za` on the PATH, or where its Windows installer
@@ -399,9 +417,55 @@ mod tests {
         let root = Path::new("/out");
         assert_eq!(safe_path(root, "a/b.txt"), Some(PathBuf::from("/out/a/b.txt")));
         assert_eq!(safe_path(root, "./a.txt"), Some(PathBuf::from("/out/a.txt")));
-        for bad in ["../x", "a/../../x", "/etc/passwd", "..\\x", ""] {
+        // Stored with its full path: inside the folder all the same.
+        assert_eq!(safe_path(root, "/etc/passwd"), Some(PathBuf::from("/out/etc/passwd")));
+        assert_eq!(safe_path(root, "C:\\x\\b.txt"), Some(PathBuf::from("/out/x/b.txt")));
+        assert_eq!(safe_path(root, "\\\\server\\share\\b.txt"), Some(PathBuf::from("/out/server/share/b.txt")));
+        assert_eq!(safe_path(root, "src/.gitignore"), Some(PathBuf::from("/out/src/.gitignore")));
+        for bad in ["../x", "a/../../x", "a/..", "..\\x", "/../x", "C:\\..\\x", "C:", "/", ".", ""] {
             assert_eq!(safe_path(root, bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_name_windows_reads_something_into_is_only_a_name() {
+        for (name, is) in [("a:b", "a_b"), ("CON", "_CON"), ("nul.txt", "_nul.txt"), ("end. ", "end"), ("...", "_"), ("C:x", "C_x"), (".gitignore", ".gitignore"), ("très bien.txt", "très bien.txt")] {
+            assert_eq!(windows_name(name), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_archive_of_full_paths_is_extracted_into_its_folder() {
+        let d = dir("full");
+        let a = d.join("backup.zip");
+        make_zip(&a, &[("/abs/a.txt", b"1"), ("C:\\x\\b.txt", b"22"), ("../evil", b"x")]);
+        let (folder, n) = extract(&a, None, None).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read(folder.join("abs/a.txt")).unwrap(), b"1");
+        assert_eq!(std::fs::read(folder.join("x/b.txt")).unwrap(), b"22");
+
+        let a = d.join("etc.tar");
+        {
+            let mut t = ::tar::Builder::new(std::fs::File::create(&a).unwrap());
+            let mut h = ::tar::Header::new_gnu();
+            h.as_gnu_mut().unwrap().name[..6].copy_from_slice(b"/etc/x");
+            h.set_size(3);
+            h.set_mode(0o644);
+            h.set_entry_type(::tar::EntryType::Regular);
+            h.set_cksum();
+            t.append(&h, &b"tar"[..]).unwrap();
+            t.finish().unwrap();
+        }
+        let (folder, n) = extract(&a, None, None).unwrap();
+        assert_eq!((n, std::fs::read(folder.join("etc/x")).unwrap()), (1, b"tar".to_vec()));
+
+        // Nothing but entries that climb out: that is not "extracted 0 files".
+        let a = d.join("evil.zip");
+        make_zip(&a, &[("../one", b"x"), ("..\\two", b"x")]);
+        let e = extract(&a, None, None).unwrap_err().to_string();
+        assert!(e.contains("2 file(s)") && e.contains("outside"), "{e}");
+        assert!(!d.join("one").exists() && !d.join("two").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {

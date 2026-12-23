@@ -4,7 +4,8 @@
 //! the others come back paused, to start when the user says.
 //!
 //! Cookies, passwords and the browser's identity are left out: the file is meant to be copied
-//! around, and they would be stale on another computer anyway. An unfinished download starts
+//! around, and they would be stale on another computer anyway. So is the password in an address
+//! (`ftp://me:secret@…`), unless the user asks for it. An unfinished download starts
 //! again from the beginning there, since its part file stays behind.
 
 use super::*;
@@ -18,7 +19,36 @@ pub struct ListFile {
     pub version: u32,
     /// When it was written, in seconds since 1970.
     pub exported: u64,
+    /// How many addresses had a password that isn't in this file.
+    #[serde(default, skip_serializing_if = "is_none_left_out")]
+    pub passwords_left_out: usize,
     pub downloads: Vec<Entry>,
+}
+
+fn is_none_left_out(n: &usize) -> bool {
+    *n == 0
+}
+
+/// `url` without the password in it; `None` when it has none. The user name stays, to say whose
+/// password is to be put back.
+pub fn without_password(url: &str) -> Option<String> {
+    let mut u = url::Url::parse(url).ok().filter(|u| u.password().is_some())?;
+    u.set_password(None).ok()?;
+    Some(u.to_string())
+}
+
+/// `urls`, each without its password, and how many had one.
+pub fn without_passwords(urls: Vec<String>) -> (Vec<String>, usize) {
+    let mut n = 0;
+    let urls = urls
+        .into_iter()
+        .map(|u| {
+            let bare = without_password(&u);
+            n += usize::from(bare.is_some());
+            bare.unwrap_or(u)
+        })
+        .collect();
+    (urls, n)
 }
 
 /// One download as the file keeps it.
@@ -75,12 +105,25 @@ fn name_of(p: &Path) -> Option<String> {
 }
 
 impl Manager {
-    /// The whole list, as [`ListFile`].
-    pub fn export_list(&self) -> ListFile {
+    /// The whole list, as [`ListFile`]; with the passwords that are part of addresses only when
+    /// asked for.
+    pub fn export_list(&self, passwords: bool) -> ListFile {
         let s = self.settings();
         let queue_name = |id: Option<u32>| id.and_then(|q| s.queues.iter().find(|d| d.id == q).map(|d| d.name.clone()));
         let mut items = self.list();
         items.sort_by_key(|i| i.id);
+        let mut passwords_left_out = 0;
+        if !passwords {
+            for r in items.iter_mut().map(|i| &mut i.request) {
+                if let Some(bare) = without_password(&r.url) {
+                    r.url = bare;
+                    passwords_left_out += 1;
+                }
+                if let Some(bare) = r.referer.as_deref().and_then(without_password) {
+                    r.referer = Some(bare);
+                }
+            }
+        }
         let downloads = items
             .iter()
             .map(|i| Entry {
@@ -100,7 +143,7 @@ impl Manager {
                 max_connections: i.max_connections,
             })
             .collect();
-        ListFile { format: FORMAT.into(), version: 1, exported: now_secs(), downloads }
+        ListFile { format: FORMAT.into(), version: 1, exported: now_secs(), passwords_left_out, downloads }
     }
 
     /// Add a [`ListFile`]'s downloads to the list, each once.

@@ -4,7 +4,7 @@
 //! Everything added after 0.7 has a serde default, so a settings file from any earlier version
 //! loads unchanged and gets the defaults for what it doesn't mention.
 
-use crate::{category::Category, schedule, yes};
+use crate::{category::Category, schedule, yes, SignIn};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -191,6 +191,12 @@ impl Proxy {
         Some(format!("{scheme}://{auth}{host}:{}", self.port))
     }
 
+    /// Whether `host` is one of the names reached directly. Networks in the list are not looked
+    /// at: this is for saying what went wrong, and the client does its own matching.
+    pub(crate) fn passes_by(&self, host: &str) -> bool {
+        self.bypass.iter().map(|b| b.trim().trim_start_matches('*').trim_start_matches('.')).any(|b| !b.is_empty() && (host == b || host.strip_suffix(b).is_some_and(|h| h.ends_with('.'))))
+    }
+
     /// The address reIDM's own connections use.
     pub fn url(&self) -> Option<String> {
         self.address(if self.remote_dns { "socks5h" } else { "socks5" })
@@ -346,8 +352,24 @@ pub struct Settings {
     /// Give up on a server that doesn't answer within this long.
     #[serde(default = "default_connect_timeout")]
     pub connect_timeout_secs: u64,
+    /// Carry on at the start with what was running or waiting when reIDM last stopped.
+    #[serde(default = "yes")]
+    pub continue_at_start: bool,
+    /// Start a download that failed for a passing reason again by itself, a few times.
+    #[serde(default = "yes")]
+    pub retry_failed: bool,
     #[serde(default)]
     pub proxy: Proxy,
+    /// User names and passwords for sites that ask for them.
+    #[serde(default)]
+    pub sign_ins: Vec<SignIn>,
+    /// What reIDM calls itself to servers (`User-Agent`) where whoever handed over the link didn't
+    /// say; empty for [`Settings::agent`]'s choice.
+    #[serde(default)]
+    pub user_agent: String,
+    /// What the browser with reIDM's extension calls itself, as last heard. Not an option.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) browser_agent: String,
     /// Keep the computer from sleeping while a download transfers.
     #[serde(default = "yes")]
     pub keep_awake: bool,
@@ -524,6 +546,11 @@ fn default_aria2_port() -> u16 {
     6800
 }
 
+/// Whether `v` can be sent as a header's value.
+pub(crate) fn is_header(v: &str) -> bool {
+    v.len() <= 512 && v.is_ascii() && reqwest::header::HeaderValue::from_str(v).is_ok()
+}
+
 impl Settings {
     /// A first run's settings.
     pub(crate) fn new(default_dir: PathBuf, connections: usize, max_concurrent: usize) -> Self {
@@ -551,7 +578,12 @@ impl Settings {
             retry_wait_secs: default_retry_wait(),
             idle_timeout_secs: default_idle_timeout(),
             connect_timeout_secs: default_connect_timeout(),
+            continue_at_start: true,
+            retry_failed: true,
             proxy: Proxy::default(),
+            sign_ins: Vec::new(),
+            user_agent: String::new(),
+            browser_agent: String::new(),
             keep_awake: true,
             keep_awake_seeding: false,
             min_free_space_mib: default_min_free_space(),
@@ -626,6 +658,13 @@ impl Settings {
         }
     }
 
+    /// What reIDM calls itself to servers: what the user chose, else what the user's browser does,
+    /// so that a link works pasted as it does clicked. Many servers refuse a request that has no
+    /// name, or one they have never heard of.
+    pub fn agent(&self) -> &str {
+        [&self.user_agent, &self.browser_agent].into_iter().find(|a| !a.is_empty()).map_or(concat!("Mozilla/5.0 (compatible; reIDM/", env!("CARGO_PKG_VERSION"), ")"), |a| a)
+    }
+
     /// How long a server may take to answer.
     pub fn connect_timeout(&self) -> Duration {
         Duration::from_secs(self.connect_timeout_secs)
@@ -651,7 +690,10 @@ impl Settings {
 
     /// Apply `patch`, after checking it. What the HTTP client is built from (the proxy and
     /// time limits) is compared, so the caller knows whether to build a new one.
-    pub(crate) fn apply(&mut self, patch: SettingsPatch) -> Result<Applied> {
+    pub(crate) fn apply(&mut self, mut patch: SettingsPatch) -> Result<Applied> {
+        if let Some(list) = &mut patch.sign_ins {
+            crate::signin::validate(list)?;
+        }
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
@@ -669,6 +711,9 @@ impl Settings {
         }
         if patch.remote_port.is_some_and(|p| p < 1024) {
             bail!("the remote control's port must be 1024 or above");
+        }
+        if patch.user_agent.as_deref().is_some_and(|a| !is_header(a.trim())) {
+            bail!("what reIDM calls itself (its User-Agent) is one line of plain letters, digits and signs");
         }
         if let Some(qs) = &patch.queues {
             let mut ids = std::collections::HashSet::new();
@@ -701,7 +746,8 @@ impl Settings {
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
-        let before = (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs);
+        let of_client = |s: &Settings| (s.proxy.clone(), s.connect_timeout_secs, s.idle_timeout_secs, s.agent().to_string());
+        let before = of_client(self);
         // The preset first: numbers given in the same change are the user's own and win.
         if let Some(p) = patch.performance {
             p.apply(self);
@@ -771,6 +817,12 @@ impl Settings {
         if let Some(v) = patch.connect_timeout_secs {
             self.connect_timeout_secs = v;
         }
+        if let Some(v) = patch.continue_at_start {
+            self.continue_at_start = v;
+        }
+        if let Some(v) = patch.retry_failed {
+            self.retry_failed = v;
+        }
         if let Some(mut p) = patch.proxy {
             p.password = match p.password {
                 None => self.proxy.password.take(),
@@ -779,6 +831,12 @@ impl Settings {
             };
             p.host = p.host.trim().to_string();
             self.proxy = p;
+        }
+        if let Some(v) = patch.sign_ins {
+            self.sign_ins = v;
+        }
+        if let Some(v) = patch.user_agent {
+            self.user_agent = v.trim().to_string();
         }
         if let Some(v) = patch.keep_awake {
             self.keep_awake = v;
@@ -865,14 +923,14 @@ impl Settings {
             }
         }
         self.normalize();
-        Ok(Applied { client: before != (self.proxy.clone(), self.connect_timeout_secs, self.idle_timeout_secs) })
+        Ok(Applied { client: before != of_client(self) })
     }
 }
 
 /// What applying a [`SettingsPatch`] changed that needs more than the new values.
 #[derive(Debug)]
 pub(crate) struct Applied {
-    /// The HTTP client has to be built again (the proxy, or a time limit, changed).
+    /// The HTTP client has to be built again (the proxy, a time limit or the name changed).
     pub(crate) client: bool,
 }
 
@@ -932,9 +990,19 @@ pub struct SettingsPatch {
     pub idle_timeout_secs: Option<u64>,
     #[serde(default)]
     pub connect_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub continue_at_start: Option<bool>,
+    #[serde(default)]
+    pub retry_failed: Option<bool>,
     /// The whole proxy; its `password` left out keeps the one there is.
     #[serde(default)]
     pub proxy: Option<Proxy>,
+    /// Every saved sign-in, all at once; one left out is forgotten.
+    #[serde(default)]
+    pub sign_ins: Option<Vec<SignIn>>,
+    /// What reIDM calls itself to servers; empty for its own choice.
+    #[serde(default)]
+    pub user_agent: Option<String>,
     #[serde(default)]
     pub keep_awake: Option<bool>,
     #[serde(default)]

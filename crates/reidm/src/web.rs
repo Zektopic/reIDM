@@ -1124,22 +1124,39 @@ struct ExportQuery {
     /// otherwise the addresses alone.
     #[serde(default)]
     format: Option<String>,
+    /// Keep the passwords that are part of addresses. Otherwise the file says how many it is
+    /// without.
+    #[serde(default)]
+    passwords: bool,
+}
+
+/// Addresses as a text file, each once; without the passwords in them unless they were asked for.
+pub fn plain_list(mut urls: Vec<String>, passwords: bool) -> String {
+    let mut left_out = 0;
+    if !passwords {
+        (urls, left_out) = reidm_core::listfile::without_passwords(urls);
+    }
+    urls.sort();
+    urls.dedup();
+    let list = reidm_core::grabber::url_list_text(&urls);
+    match left_out {
+        0 => list,
+        n => format!("# without the password in {n} address(es)\n{list}"),
+    }
 }
 
 async fn export(State(app): State<App>, h: HeaderMap, q: Option<Query<ExportQuery>>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    if q.is_some_and(|q| q.format.as_deref() == Some("reidm")) {
+    let q = q.map(|q| q.0).unwrap_or_default();
+    if q.format.as_deref() == Some("reidm") {
         let mgr = app.mgr.clone();
-        return Json(blocking(move || mgr.export_list()).await).into_response();
+        return Json(blocking(move || mgr.export_list(q.passwords)).await).into_response();
     }
     let mgr = app.mgr.clone();
     let items = blocking(move || mgr.list()).await;
-    let mut urls: Vec<String> = items.iter().map(|i| i.request.url.clone()).collect();
-    urls.sort();
-    urls.dedup();
-    let body = reidm_core::grabber::url_list_text(&urls);
+    let body = plain_list(items.iter().map(|i| i.request.url.clone()).collect(), q.passwords);
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
 }
 
@@ -1294,12 +1311,17 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
     // Chrome attaches `Origin` to an extension's POSTs but not to its GETs, so the version
     // parameter, which only reIDM's extension sends, is what identifies the ping.
     if (q.v.is_some() || is_extension_origin(&h)) && may_check_in(&h) {
-        let browser = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(browser_name).unwrap_or_default();
+        let agent = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let browser = browser_name(&agent);
         *app.ext.lock().unwrap_or_else(|p| p.into_inner()) = Some(ExtSeen {
             at: std::time::SystemTime::now(),
             version: q.v.unwrap_or_default().chars().take(32).collect(),
             browser,
         });
+        let mgr = app.mgr.clone();
+        if let Err(e) = blocking(move || mgr.browser_agent(&agent)).await {
+            tracing::warn!("the browser's name was not taken: {e:#}");
+        }
     }
     let s = app.mgr.settings();
     // A download waiting for its new address, for the extension to say which one a click
@@ -1771,6 +1793,16 @@ struct SettingsBody {
     idle_timeout_secs: Option<u64>,
     #[serde(default)]
     connect_timeout_secs: Option<u64>,
+    #[serde(default)]
+    continue_at_start: Option<bool>,
+    #[serde(default)]
+    retry_failed: Option<bool>,
+    #[serde(default)]
+    user_agent: Option<String>,
+    /// Every saved sign-in: one left out is forgotten. A `password` left out keeps the one saved for
+    /// that site and user, since passwords are never sent back.
+    #[serde(default)]
+    sign_ins: Option<Vec<SignInBody>>,
     /// The whole proxy. Without `password`, the one already set is kept; `""` removes it.
     #[serde(default)]
     proxy: Option<Proxy>,
@@ -1832,6 +1864,30 @@ struct SettingsBody {
     data_quota_mib: Option<u64>,
     #[serde(default)]
     data_quota_per: Option<reidm_core::QuotaPer>,
+}
+
+#[derive(Deserialize)]
+struct SignInBody {
+    site: String,
+    user: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// The sign-ins as sent, each without a password given the one saved for it. Site and user must
+/// be the same: a password never goes along to another.
+fn with_saved_passwords(list: Vec<SignInBody>, saved: &[reidm_core::SignIn]) -> Result<Vec<reidm_core::SignIn>, String> {
+    list.into_iter()
+        .map(|b| {
+            let site = reidm_core::signin::site(&b.site).map_err(|e| format!("{e:#}"))?;
+            let user = b.user.trim().to_string();
+            let password = match b.password.filter(|p| !p.is_empty()) {
+                Some(p) => p,
+                None => saved.iter().find(|s| s.site == site && s.user == user).map(|s| s.password.clone()).ok_or(format!("give the password of {user} at {site}"))?,
+            };
+            Ok(reidm_core::SignIn { site, user, password })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2010,6 +2066,11 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
     out["mark_downloads"] = s.mark_downloads.into();
+    out["user_agent"] = s.user_agent.clone().into();
+    // Never the passwords: a sign-in that is here has one.
+    out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
+    out["retry_failed"] = s.retry_failed.into();
+    out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
     out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
     out["video_cookie_file"] = s.video_cookie_file.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2054,6 +2115,10 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         }
         None => None,
     };
+    let sign_ins = match b.sign_ins.map(|l| with_saved_passwords(l, &app.mgr.settings().sign_ins)).transpose() {
+        Ok(l) => l,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
     let patch = SettingsPatch {
         default_dir: dir,
         connections: b.connections,
@@ -2078,7 +2143,11 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         retry_wait_secs: b.retry_wait_secs,
         idle_timeout_secs: b.idle_timeout_secs,
         connect_timeout_secs: b.connect_timeout_secs,
+        continue_at_start: b.continue_at_start,
+        retry_failed: b.retry_failed,
         proxy: b.proxy,
+        user_agent: b.user_agent,
+        sign_ins,
         keep_awake: b.keep_awake,
         keep_awake_seeding: b.keep_awake_seeding,
         min_free_space_mib: b.min_free_space_mib,
@@ -3017,6 +3086,17 @@ mod tests {
         reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&body)
     }
 
+    #[test]
+    fn a_saved_password_stays_with_its_site_and_user() {
+        let saved = [reidm_core::SignIn { site: "https://nas.lan".into(), user: "me".into(), password: "s3cret".into() }];
+        let one = |site: &str, user: &str, password: Option<&str>| with_saved_passwords(vec![SignInBody { site: site.into(), user: user.into(), password: password.map(str::to_string) }], &saved).map(|l| l[0].password.clone());
+        assert_eq!(one("nas.lan/", "me", None).as_deref(), Ok("s3cret"));
+        assert_eq!(one("nas.lan", "me", Some("new")).as_deref(), Ok("new"));
+        for (site, user) in [("http://nas.lan", "me"), ("https://evil.example", "me"), ("https://nas.lan:444", "me"), ("nas.lan", "other")] {
+            assert!(one(site, user, None).is_err_and(|e| e.contains("give the password") && !e.contains("s3cret")), "{user} at {site}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_proxy_password_is_kept_but_never_shown() {
         let s = server("proxy", 0).await;
@@ -3538,11 +3618,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn exit_when_done_tells_the_window_then_stops() {
-        let s = server("exit", 0).await;
+        let mut s = server("exit", 0).await;
+        // Time for one question on a busy machine: making the client reads the system's certificates.
+        s.app.exit_grace = Duration::from_secs(3);
         s.app.begin_exit();
         let st: serde_json::Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
         assert_eq!(st["exiting"], true);
-        for _ in 0..100 {
+        for _ in 0..500 {
             if !s.dir.join("api-token").exists() {
                 return;
             }

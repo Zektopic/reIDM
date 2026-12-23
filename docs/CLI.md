@@ -22,6 +22,7 @@ reidm <command> [options]
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`sign-in`](#sign-in) | yes | user names and passwords for sites that ask for them |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
 | [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
 | [`feed`](#feed) | yes | watch RSS and Atom feeds: add, change, remove, check, preview |
@@ -77,8 +78,9 @@ helper with every Chromium-based browser it finds and with Firefox (a portable c
 nothing); both only write what changed.
 
 Stop it with Ctrl+C, by ending the process (`SIGTERM` is handled the same way), or with *Quit
-reIDM completely* in the window. Downloads that were running are listed as paused the next time;
-*Resume* (or `reidm resume`) continues each from where it stopped.
+reIDM completely* in the window. Downloads that were running or waiting carry on the next time the
+service starts, from where they stopped (Options › Advanced can turn that off; `reidm resume`
+then continues them).
 
 `REIDM_UI_PORT` moves the port and `REIDM_DATA_DIR` the data folder, to run a second, throw-away
 service beside the real one — for tests. The commands below follow the same variables; the browser
@@ -207,7 +209,7 @@ Prints each download's number, state, progress and file, and under a failed one,
    3  Paused        4.0 MiB/?           /home/me/Downloads/stream.mp4
    4  Scheduled       0.0 B/?           /home/me/Downloads/backup.7z
    5  Failed          0.0 B/?           /home/me/Downloads/old.zip
-      HTTP status client error (404 Not Found) for url (https://example.com/old.zip)
+      the file is not there any more (HTTP 404): look for a new link on the page it came from
 ```
 
 The states are *Queued* (waiting for a free slot), *Running*, *Paused*, *Scheduled* (in the
@@ -219,7 +221,7 @@ reads the list as last saved instead.
 ### `export`
 
 ```text
-reidm export [FILE] [--full]
+reidm export [FILE] [--full] [--with-passwords]
 ```
 
 Writes every download's address to `FILE` (default `-`, standard output), one per line. With
@@ -227,7 +229,9 @@ Writes every download's address to `FILE` (default `-`, standard output), one pe
 finished, its size, queue, own speed limit and connections — to keep, or to take to another
 computer and `reidm import` there (an unfinished download starts again from the beginning
 there). `--full` needs the service running. Exports never include cookies or the
-passwords in reIDM's settings; a password that is part of an address (`ftp://me:password@…`) stays in it.
+passwords in reIDM's settings. A password that is part of an address (`ftp://me:password@…`) is left out
+as well, and the file says of how many; the user name stays. `--with-passwords` keeps them: such a file is
+for yourself, not to share.
 
 ```sh
 reidm export backup.txt
@@ -323,6 +327,27 @@ reidm cookies                   # which sites get the browser's sign-in cookies
 reidm cookies only example.com example.org
 reidm cookies except tracker.example
 reidm cookies all|none
+```
+
+### `sign-in`
+
+```text
+reidm sign-in                       # the sites, and the user name for each
+reidm sign-in set SITE USER         # the password is read from standard input (or REIDM_SIGN_IN_PASSWORD)
+reidm sign-in remove SITE
+```
+
+For a server that asks for a user name and password (HTTP Basic, as a NAS or a course's server does) or
+an FTP server. `SITE` is `https://nas.example.com`, `http://192.168.1.5:8080` or `ftp://files.example.com`:
+scheme, name and port together, and a name alone means `https://`. The password goes to that very site
+and nowhere else, not to where it sends a download on, and one given for `https://` never over `http://`. An
+address with a password of its own keeps it. Passwords are never shown again. A sign-in page on a web
+site is something else: hand such downloads over from the browser.
+
+```text
+$ reidm sign-in set https://nas.example.com me
+password of me at https://nas.example.com: ••••••••
+https://nas.example.com: saved for me
 ```
 
 ### `debrid`

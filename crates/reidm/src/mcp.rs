@@ -245,7 +245,7 @@ fn line(d: &Value, speed: Option<f64>) -> String {
             s.push_str(&format!(", about {} s left", ((t - done) as f64 / v).ceil() as u64));
         }
     }
-    if let Some(e) = d["status"]["error"].as_str() {
+    if let Some(e) = d["status"]["error"].as_str().or(d["note"].as_str()) {
         s.push_str(&format!(" ({e})"));
     }
     s
@@ -256,7 +256,7 @@ fn summary(d: &Value, speed: Option<f64>) -> Value {
     json!({
         "id": d["id"],
         "name": name(d),
-        "url": d["request"]["url"],
+        "url": d["request"]["url"].as_str().map(|u| reidm_core::listfile::without_password(u).unwrap_or_else(|| u.to_string())),
         "state": state(d),
         "error": d["status"]["error"],
         "size": d["size"],
@@ -442,7 +442,7 @@ impl<A: Api> Server<A> {
                 let mut ids = Self::ids(args);
                 if args["all"].as_bool() == Some(true) {
                     let all = self.downloads().await.map_err(e)?;
-                    ids = all.iter().filter(|d| if pause { matches!(state(d), "Running" | "Queued") } else { matches!(state(d), "Paused" | "Failed") }).filter_map(|d| d["id"].as_u64()).collect();
+                    ids = all.iter().filter(|d| if pause { matches!(state(d), "Running" | "Queued") || d["retry"].is_object() || d["waiting_for_space"] == true } else { matches!(state(d), "Paused" | "Failed") }).filter_map(|d| d["id"].as_u64()).collect();
                 }
                 if ids.is_empty() {
                     return Ok((format!("Nothing to {}.", if pause { "pause" } else { "resume" }), json!({ "ids": [] })));

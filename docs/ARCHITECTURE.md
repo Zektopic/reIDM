@@ -207,9 +207,16 @@ connections, downloads at once and this buffer together.
 
 **Network.** Every request goes through one `reqwest` client built from the settings: the proxy
 (`system`, `none` or a manual HTTP/HTTPS/SOCKS5 one with a bypass list) and the two time limits.
-A change builds a new client; a running download takes it at its next connection. yt-dlp is
+A change builds a new client; a running download takes it at its next connection. It trusts the web's
+certificates, built in, and the system's own, read when a client is built (FTPS likewise). yt-dlp is
 given the proxy in a private options file (never on its command line), and torrents' peer
 connections go through a SOCKS5 proxy when asked, from the next torrent session.
+
+**Site logins** (`signin.rs`, setting `sign_ins`) belong to a site: scheme, host and port together. The
+header is made for each run from the address as it is then and isn't stored with the download, so a new
+address or a debrid service's link doesn't take it along. The client takes it off when a request is sent on
+to another host or port, and doesn't follow a redirect from `https` to `http` on the same port, which it
+would otherwise answer with the password.
 
 **Space.** Before a download starts, and with each checkpoint while it runs (every 10 s for videos
 and torrents, whose writes reIDM doesn't see), `space.rs` checks that what is still to be written
@@ -226,15 +233,32 @@ hashes the file again instead of downloading.
 
 **Correctness checks.** Range requests carry `If-Range` with the strong `ETag` from the probe,
 so a server whose file has changed answers with the whole new file (`200`) instead of the range.
-That, or a `Content-Range` reporting a different total size, stops the download with *the file
-changed on the server* rather than splicing two versions together. A response that starts at a
+Every answer's own ETag (its date, where there is none) is compared too, since not every server heeds
+`If-Range`. No byte of an answer that names another version is written. Several machines behind one
+address may each name the same file differently, so the connection asks again, up to 8 times: the
+machine whose name the download has will answer one of them. If it was seen again after another had
+answered, the others' answers only cost a try; if not, or if the total size differs, the download
+stops with *the file changed on the server*. Nothing is concluded from the bytes being alike.
+
+A server that answers a range with the whole file, or `416`, though it is the same version, doesn't
+serve that part: the range goes to the others, as for a refused connection. A run that began with
+nothing and has nothing from further on in the file (at most half of it, from the start) then starts
+over with one plain request (`Manager::fetch_whole`), whose one answer needs no other. A response that starts at a
 different byte than the one asked for is rejected before anything is written. Responses are
 never transparently decompressed: the bytes on disk are the bytes the server stores.
 
 **Failures.** A failed connection is retried `retries` times (5; 0 for ever), waiting
 `retry_wait_secs` (3) first and twice as long each time, up to a minute; a connection that
-delivers nothing for `idle_timeout_secs` counts as failed. Errors that retrying can't fix (a changed file,
-a disk error) stop the download at once.
+delivers nothing for `idle_timeout_secs` counts as failed. A run's first request is repeated the same
+way. `Retry-After` is followed, up to 5 minutes. Errors that retrying can't fix (a changed file, a
+disk error, a refusal) stop the download at once.
+
+What a server answered instead of the file, or that it didn't answer, is a `Trouble` (`trouble.rs`): a
+type that says whether the cause may pass, and the one place that puts it in words, with what to do
+and never with the address. A run that ends in one that may pass leaves the download `Paused` with
+`Item::retry`, the time it is started again (`again.rs`, five times in two hours, setting
+`retry_failed`); a task looks every 15 seconds. Only the service does this: elsewhere (`reidm get`)
+nobody would start it, so it fails.
 
 **Speed limits.** A token bucket (half a second of burst) shared by every connection of every
 download enforces the global limit; each download has its own bucket for its own limit; a named
@@ -300,6 +324,7 @@ inhibitor and the actions are traits, faked in the tests.
 | `gui.json`, `window.ron` | the window's preferences; its size, place and columns |
 | `stats.json`, `feeds.json` | the statistics; what each feed has seen and taken (mode 0600) |
 | `hosts.json` | each server's connection limit, as learnt |
+| `starts` | at service start, the starts in a row that ended in a crash; removed after 5 minutes, or at shutdown |
 | `other-extensions.json` | choices made in other managers' extensions |
 | `reidm.log`, `reidm.log.1` | the service's log (mode 0600), 5 MB each at most |
 | `daemon.lock` | held while the service runs, so that a second one for this folder exits |
@@ -336,7 +361,11 @@ its type's (`category.rs`: Compressed, Documents, Images, Music, Programs, Video
 download folder), chosen from the likely name when added and again from the server's name after
 the probe. A part file already beside its final file (from before 0.6) is used where it is.
 
-On start, downloads that were running are marked paused. Progress reaches the list only through a
+Opening a list marks what was running or queued as paused; the service then queues it again
+(`carry_on.rs`, setting `continue_at_start`), except in a queue whose hours it is not, and starts it
+after the first look at the connection and the data quota. A start that lasted under 5 minutes and
+ended without a shutdown counts as a crash; after three in a row nothing is queued, and a warning
+says why. Progress reaches the list only through a
 checkpoint (every 3 seconds, and when a run ends), which reads the ranges, flushes the part file to
 the disk, and only then records them: every byte the list counts was written before that flush.
 So a crash, a power cut or a full disk can cost the last few seconds, never a hole in the file.

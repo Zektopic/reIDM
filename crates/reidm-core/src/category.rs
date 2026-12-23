@@ -67,6 +67,70 @@ impl Category {
     }
 }
 
+/// The extension a file of this media type has. Only types that say what the file is (never
+/// `application/octet-stream`, nor `text/plain`, which servers say of anything), and never a
+/// program's: a server's word doesn't make a file one that runs.
+fn extension_of(media_type: &str) -> Option<&'static str> {
+    Some(match media_type {
+        "application/pdf" => "pdf",
+        "application/zip" | "application/x-zip-compressed" => "zip",
+        "application/gzip" | "application/x-gzip" => "gz",
+        "application/x-7z-compressed" => "7z",
+        "application/vnd.rar" | "application/x-rar-compressed" => "rar",
+        "application/x-tar" => "tar",
+        "application/epub+zip" => "epub",
+        "application/json" => "json",
+        "application/msword" => "doc",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/vnd.oasis.opendocument.text" => "odt",
+        "application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        "text/csv" => "csv",
+        "text/html" | "application/xhtml+xml" => "html",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/aac" => "aac",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "video/quicktime" => "mov",
+        "video/x-msvideo" => "avi",
+        "video/mpeg" => "mpg",
+        "video/mp2t" => "ts",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tif",
+        _ => return None,
+    })
+}
+
+/// `name` with the extension of its media type, when it has none: `latest`, a server says
+/// `audio/ogg`, is `latest.ogg`. In an address (`from_address`) the name may also be that of the
+/// script that answers, `download.php`, whose extension isn't the file's.
+pub(crate) fn typed_name(name: String, media_type: Option<&str>, from_address: bool) -> String {
+    const SCRIPTS: &[&str] = &["php", "asp", "aspx", "ashx", "jsp", "cgi", "do"];
+    let Some(ext) = media_type.and_then(extension_of) else { return name };
+    match name.rsplit_once('.') {
+        Some((stem, e)) if from_address && !stem.is_empty() && SCRIPTS.contains(&e.to_ascii_lowercase().as_str()) => format!("{stem}.{ext}"),
+        // `1.2` ends in a number, not in an extension.
+        Some((stem, e)) if !stem.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()) && e.chars().any(|c| c.is_ascii_alphabetic()) => name,
+        _ => format!("{name}.{ext}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +146,19 @@ mod tests {
         assert_eq!(Category::of("cat.webp"), Category::Images);
         assert_eq!(Category::of("README"), Category::General);
         assert_eq!(Category::of("data.json"), Category::General);
+    }
+
+    #[test]
+    fn a_name_gets_the_extension_of_its_type_only_when_it_has_none() {
+        let of = |n: &str, t: &str, addr| typed_name(n.into(), Some(t), addr);
+        assert_eq!(of("latest", "audio/ogg", true), "latest.ogg");
+        assert_eq!(of("report 1.2", "application/pdf", false), "report 1.2.pdf");
+        assert_eq!(of("download.php", "application/zip", true), "download.zip");
+        assert_eq!(of("source.php", "application/zip", false), "source.php", "the server gave that name");
+        assert_eq!(of("photo.jpeg", "image/png", true), "photo.jpeg");
+        assert_eq!(of("setup", "application/octet-stream", true), "setup");
+        assert_eq!(of("setup", "application/x-msdownload", true), "setup", "no server's word makes it a program");
+        assert_eq!(typed_name("x".into(), None, true), "x");
     }
 
     #[test]

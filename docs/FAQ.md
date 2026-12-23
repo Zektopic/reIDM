@@ -107,8 +107,10 @@ completely**.
 
 ### What happens when the computer restarts?
 
-Unfinished downloads are listed as paused: press **Resume**, or **Downloads › Resume all**. They carry on
-from where they were; at most the last few seconds are fetched again.
+Downloads carry on by themselves from where they were, a few seconds after you sign in; at most the last
+few seconds are fetched again. What you paused stays paused, and a queue with its own hours keeps to them.
+*Carry on with downloads when reIDM starts*, in Options › Advanced, turns this off; they are then listed as
+paused, for **Downloads › Resume all**.
 
 ### What do I lose when I remove a download?
 
@@ -145,8 +147,9 @@ There was already a `name.zip` that reIDM didn't make. It never replaces such a 
 ### The site needs a name and password
 
 If you sign in on a web page, sign in with the browser and start the download there: reIDM gets your
-sign-in for that site. If the browser itself asks for a name and password, put them in the address:
-`https://name:password@example.com/file.zip`. The address is kept in reIDM's list, password included.
+sign-in for that site. If the browser itself asks for a name and password (a NAS, a course's server), save
+them once in **Options › Network › Site logins**, or with [`reidm sign-in`](CLI.md#sign-in). They go to that
+site only, and are never shown again.
 
 ### Can I check that the file is right?
 

@@ -136,6 +136,10 @@ enum Cmd {
         /// `reidm import` on this computer or another; without it, the addresses alone.
         #[arg(long)]
         full: bool,
+        /// Keep the passwords that are part of addresses (`ftp://me:secret@…`), which are left out
+        /// otherwise. Don't share such a file.
+        #[arg(long)]
+        with_passwords: bool,
     },
     /// Show or set the global speed limit: `reidm limit 500K`, `reidm limit off`.
     Limit {
@@ -260,6 +264,17 @@ enum Cmd {
         action: Option<String>,
         /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
         target: Option<String>,
+    },
+    /// User names and passwords for sites that ask for them (HTTP Basic, FTP): list them, `set` a
+    /// site's (the password is read from standard input, or REIDM_SIGN_IN_PASSWORD), or `remove` it.
+    SignIn {
+        /// `list` (the default), `set` or `remove`.
+        action: Option<String>,
+        /// The site, scheme and port included: `https://nas.example.com`, `ftp://files.lan:2121`. A
+        /// name alone means `https://`.
+        site: Option<String>,
+        /// For `set`: the user name.
+        user: Option<String>,
     },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
@@ -476,6 +491,55 @@ async fn api_call(method: reqwest::Method, path: &str, body: Option<serde_json::
 async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
     let text = api_call(reqwest::Method::POST, path, Some(body), Duration::from_secs(120)).await?;
     serde_json::from_str(&text).context("decoding the daemon's reply")
+}
+
+async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    // As the settings take them back: the passwords left out are kept.
+    let mut list = v["sign_ins"].as_array().cloned().context("this service saves no sign-ins; restart it to use the one you have installed")?;
+    let site = || reidm_core::signin::site(site.context("which site? For example https://nas.example.com")?);
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no sign-ins saved: `reidm sign-in set https://nas.example.com USER`");
+            }
+            for s in &list {
+                println!("{:<40} {}", s["site"].as_str().unwrap_or(""), s["user"].as_str().unwrap_or(""));
+            }
+        }
+        "set" => {
+            let (site, user) = (site()?, user.context("the user name? reidm sign-in set SITE USER")?);
+            if site.starts_with("http://") || site.starts_with("ftp://") {
+                eprintln!("{site} is not encrypted: everybody on the way can read the password. On a network of your own that may be fine.");
+            }
+            // Never an argument: other users can read a command line.
+            let password = match std::env::var("REIDM_SIGN_IN_PASSWORD").ok().filter(|t| !t.is_empty()) {
+                Some(p) => p,
+                None => {
+                    eprint!("password of {user} at {site}: ");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            list.retain(|s| s["site"] != site.as_str());
+            list.push(serde_json::json!({ "site": site, "user": user, "password": password }));
+            api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
+            println!("{site}: saved for {user}");
+        }
+        "remove" | "delete" | "rm" => {
+            let site = site()?;
+            let had = list.len();
+            list.retain(|s| s["site"] != site.as_str());
+            if list.len() == had {
+                bail!("there is no sign-in for {site}; `reidm sign-in` lists them");
+            }
+            api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
+            println!("{site}: removed");
+        }
+        other => bail!("{other:?}: use list, set or remove"),
+    }
+    Ok(())
 }
 
 async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
@@ -1016,8 +1080,8 @@ fn print_list(mut items: Vec<serde_json::Value>) {
         if let Some(e) = it["status"]["error"].as_str() {
             println!("      {e}");
         }
-        if let Some(n) = it["note"].as_str().filter(|_| state == "Running") {
-            println!("      {n}…");
+        if let Some(n) = it["note"].as_str() {
+            println!("      {n}{}", if state == "Running" { "…" } else { "" });
         }
     }
 }
@@ -1077,6 +1141,7 @@ async fn terminated() {
 }
 
 async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
+    reidm_core::raise_open_files();
     let data = default_data_dir();
     std::fs::create_dir_all(&data).with_context(|| format!("cannot create reIDM's data folder {}", data.display()))?;
     let _lock = single_instance(&data)?;
@@ -1089,6 +1154,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     })?;
 
     let mgr = Manager::open(&data, dir.unwrap_or_else(default_download_dir), connections)?;
+    mgr.carry_on();
     mgr.spawn_scheduler();
     // Finished torrents go on sharing where they left off.
     {
@@ -1152,7 +1218,7 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     }
     tracing::info!("shutting down");
     // Stop serving and take the token file away; downloads carry on from their last checkpoint
-    // at the next start.
+    // at the next start (see `Manager::carry_on`).
     let _ = stop.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
     // The list is written a moment after each change; make sure the last ones are on disk.
@@ -1249,6 +1315,7 @@ async fn main() -> Result<()> {
                     }
                     Status::Failed(e) => bail!("failed: {e}"),
                     Status::Paused => bail!("paused"),
+                    _ if it.note.is_some() => eprint!("\r{}   ", it.note.unwrap_or_default()),
                     _ => {
                         let pct = it.size.filter(|s| *s > 0).map(|s| it.downloaded * 100 / s);
                         eprint!("\r{} / {} {}", human(it.downloaded), it.size.map(human).unwrap_or("?".into()), pct.map(|p| format!("({p}%)")).unwrap_or_default());
@@ -1391,8 +1458,8 @@ async fn main() -> Result<()> {
             let v = api_post("/api/downloads/batch", body).await?;
             report_batch(&v);
         }
-        Cmd::Export { file, full } => {
-            let text = match api_get(if full { "/api/export?format=reidm" } else { "/api/export" }).await {
+        Cmd::Export { file, full, with_passwords } => {
+            let text = match api_get(&format!("/api/export?format={}&passwords={with_passwords}", if full { "reidm" } else { "urls" })).await {
                 Ok(t) if full => serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&t)?)? + "\n",
                 Ok(t) => t,
                 // No daemon: read the list straight from disk. Any other failure (a refused
@@ -1402,12 +1469,13 @@ async fn main() -> Result<()> {
                 Err(_) => {
                     let path = default_data_dir().join("downloads.json");
                     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).with_context(|| format!("no downloads yet ({})", path.display()))?)?;
-                    let mut urls: Vec<String> = v["items"].as_object().into_iter().flatten().filter_map(|(_, it)| it["request"]["url"].as_str().map(str::to_string)).collect();
-                    urls.sort();
-                    urls.dedup();
-                    reidm_core::grabber::url_list_text(&urls)
+                    let urls: Vec<String> = v["items"].as_object().into_iter().flatten().filter_map(|(_, it)| it["request"]["url"].as_str().map(str::to_string)).collect();
+                    web::plain_list(urls, with_passwords)
                 }
             };
+            if text.starts_with("# without the password") || text.contains("\n  \"passwords_left_out\"") {
+                eprintln!("the passwords in addresses are left out; --with-passwords keeps them");
+            }
             match file.as_str() {
                 "-" => print!("{text}"),
                 f => {
@@ -1645,6 +1713,7 @@ async fn main() -> Result<()> {
                 println!("downloads are waiting: {h}");
             }
         }
+        Cmd::SignIn { action, site, user } => sign_in_command(action.as_deref().unwrap_or("list"), site.as_deref(), user.as_deref()).await?,
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
         Cmd::Gallery { url, list, only, later, queue, dir } => {
             let queue = queue_number(queue.as_deref()).await?;
