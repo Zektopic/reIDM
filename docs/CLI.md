@@ -275,6 +275,16 @@ unless you add `--purge`, which moves it to the Trash (the Recycle Bin), or `--p
 deletes it outright. Each says what it
 did, and fails with the reason (`there is no download #12`) when it couldn't.
 
+### `move`
+
+```text
+reidm move ID... --to FOLDER
+```
+
+Moves downloads to another folder: finished files as well, never over a file that is there (the name
+gets a number). To another drive the file is copied and compared before the original is deleted; the
+command waits until that is done. An unfinished download goes there when it is finished.
+
 ### `restart`
 
 ```text

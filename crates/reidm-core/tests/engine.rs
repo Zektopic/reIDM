@@ -1464,3 +1464,85 @@ async fn rules_by_site_and_name_come_before_the_type() {
     m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
     assert_eq!(m.settings().rules[2].queue, None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_move_to_another_folder_whatever_state_they_are_in() {
+    let srv = serve(Cfg::default());
+    let data = body(600_000, 7);
+    for n in ["/done.bin", "/later.bin", "/gone.bin", "/slow.bin"] {
+        srv.cfg.files.lock().unwrap().insert(n.into(), data.clone());
+    }
+    let (m, dl, dir) = manager("relocate", 2);
+    let to = dir.join("elsewhere");
+    let add = |n: &str| m.add(Request { url: srv.url(n), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+
+    // Finished: it moves, and keeps out of the way of a file that is there.
+    let done = add("/done.bin");
+    wait_until("done", || state(&m, done) == Status::Done);
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join("done.bin"), b"somebody else's").unwrap();
+    m.relocate(done, &to).unwrap();
+    assert_eq!(m.get(done).unwrap().path, to.join("done (1).bin"));
+    assert_eq!(std::fs::read(to.join("done (1).bin")).unwrap(), data);
+    assert_eq!(std::fs::read(to.join("done.bin")).unwrap(), b"somebody else's");
+    assert!(!dl.join("done.bin").exists());
+
+    // Waiting: only where it will go changes.
+    let later = m.add_with(Request { url: srv.url("/later.bin"), dir: Some(dl.clone()), ..Default::default() }, reidm_core::AddOptions { later: true, ..Default::default() }).unwrap().id;
+    m.relocate(later, &to).unwrap();
+    m.resume(later).unwrap();
+    wait_until("the one for later", || state(&m, later) == Status::Done);
+    assert_eq!(std::fs::read(to.join("later.bin")).unwrap(), data);
+    assert!(!dl.join("later.bin").exists());
+
+    // Running: it carries on, and lands there.
+    m.update_settings(SettingsPatch { speed_limit: Some(300 << 10), limit_enabled: Some(true), ..Default::default() }).unwrap();
+    let slow = add("/slow.bin");
+    wait_until("under way", || m.get(slow).unwrap().downloaded > 0 || state(&m, slow) == Status::Done);
+    assert_eq!(state(&m, slow), Status::Running);
+    m.relocate(slow, &to).unwrap();
+    wait_until("the running one", || state(&m, slow) == Status::Done);
+    assert_eq!(std::fs::read(to.join("slow.bin")).unwrap(), data);
+
+    // Gone: said, with the list as it was.
+    m.update_settings(SettingsPatch { limit_enabled: Some(false), ..Default::default() }).unwrap();
+    let gone = add("/gone.bin");
+    wait_until("done", || state(&m, gone) == Status::Done);
+    std::fs::remove_file(dl.join("gone.bin")).unwrap();
+    assert!(m.relocate(gone, &to).unwrap_err().to_string().contains("no longer there"));
+    assert_eq!(m.get(gone).unwrap().path, dl.join("gone.bin"));
+    assert!(m.relocate(gone, Path::new("relative")).is_err());
+}
+
+/// `/dev/shm` is another file system than the temporary folder on most Linux computers.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_file_is_copied_to_another_drive_and_only_then_deleted() {
+    use std::os::unix::fs::MetadataExt;
+    let srv = serve(Cfg::default());
+    let data = body(3 << 20, 9);
+    srv.cfg.files.lock().unwrap().insert("/big.bin".into(), data.clone());
+    let (m, dl, dir) = manager("otherdrive", 2);
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() || shm.metadata().unwrap().dev() == dir.metadata().unwrap().dev() {
+        return;
+    }
+    let to = shm.join(format!("reidm-move-{}", std::process::id()));
+    let id = m.add(Request { url: srv.url("/big.bin"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
+    wait_until("done", || state(&m, id) == Status::Done);
+    // A drive that has no room is refused before anything is written.
+    let floor = m.settings().min_free_space_mib;
+    m.update_settings(SettingsPatch { min_free_space_mib: Some(1 << 40), ..Default::default() }).unwrap();
+    assert!(m.relocate(id, &to).unwrap_err().to_string().contains("not enough space"));
+    assert!(!m.get(id).unwrap().is_moving());
+    m.update_settings(SettingsPatch { min_free_space_mib: Some(floor.min(1)), ..Default::default() }).unwrap();
+
+    m.relocate(id, &to).unwrap();
+    wait_until("moved", || !m.get(id).unwrap().is_moving());
+    let it = m.get(id).unwrap();
+    assert_eq!((it.path.clone(), it.moving), (to.join("big.bin"), None));
+    assert_eq!(std::fs::read(&it.path).unwrap(), data);
+    assert!(!dl.join("big.bin").exists());
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1, "no copy left half-made");
+    let _ = std::fs::remove_dir_all(&to);
+}

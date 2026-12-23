@@ -28,6 +28,7 @@ pub mod pages;
 pub mod play;
 pub mod power;
 pub mod queue;
+mod relocate;
 pub mod rules;
 pub mod schedule;
 pub mod shared;
@@ -46,6 +47,7 @@ pub use checksum::Checksum;
 pub use disk::raise_open_files;
 pub use power::WhenDone;
 pub use queue::Move;
+pub use relocate::Relocation;
 pub use limiter::Limiter;
 pub use media::{valid_format, Media};
 pub use signin::SignIn;
@@ -364,6 +366,9 @@ pub struct Item {
     /// A finished archive's extraction, when there has been one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extracted: Option<extract::Extraction>,
+    /// The finished file is on its way to another folder, or didn't get there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Relocation>,
     /// Where the unfinished data is, once there is some. Recorded rather than worked out again
     /// each time, so that changing the temporary folder (or losing the settings) does not start
     /// every unfinished download again from nothing and leave its old data behind. Lists from
@@ -745,6 +750,8 @@ struct Inner {
     watching: AtomicBool,
     /// Archives being extracted now.
     extracting: std::sync::atomic::AtomicUsize,
+    /// Finished files being copied to another drive.
+    moves: Mutex<relocate::Moves>,
     /// Built from the settings (proxy, time limits), and built again when they change. A
     /// running download takes the new one for its next connection.
     http: RwLock<reqwest::Client>,
@@ -1288,6 +1295,9 @@ impl Manager {
             if matches!(it.extracted, Some(extract::Extraction::Running)) {
                 it.extracted = Some(extract::Extraction::Failed { error: "reIDM was closed while extracting it; extract it again".into() });
             }
+            if it.is_moving() {
+                it.moving = Some(Relocation::cut_off());
+            }
             // Anything that was running when we last exited is now paused, and what it was busy
             // with is over. The service starts it again; whoever else opens a list (`reidm get`)
             // starts only what it was asked for.
@@ -1341,6 +1351,7 @@ impl Manager {
             agent_heard: Mutex::default(),
             watching: AtomicBool::default(),
             extracting: Default::default(),
+            moves: Mutex::default(),
             http: RwLock::new(http),
             when_done: Mutex::default(),
             limiter,
@@ -1400,6 +1411,9 @@ impl Manager {
             }
             if matches!(it.extracted, Some(extract::Extraction::Running)) {
                 bail!("it is being extracted already");
+            }
+            if it.is_moving() {
+                bail!("it is being moved to another folder: extract it when it is there");
             }
             if !it.path.is_file() {
                 bail!("{} is no longer there", it.path.display());
@@ -2012,6 +2026,7 @@ impl Manager {
             note: None,
             torrent: None,
             extracted: None,
+            moving: None,
             part: None,
             replace: false,
             placed: false,
@@ -2221,6 +2236,9 @@ impl Manager {
         {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get_mut(&id).ok_or_else(|| anyhow!("no such download {id}"))?;
+            if it.is_moving() {
+                bail!("its file is being moved to another folder: stop that first, or wait for it");
+            }
             self.reset_item(it, &mut fx);
         }
         self.apply(fx);
@@ -2237,6 +2255,7 @@ impl Manager {
         it.checksum_ok = None;
         it.waiting_for_space = false;
         it.retry = None;
+        it.moving = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;

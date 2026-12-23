@@ -201,6 +201,16 @@ enum Cmd {
         /// The download's number, as `reidm list` shows it.
         id: u64,
     },
+    /// Move downloads to another folder: finished files too, never over a file that is there. One
+    /// that isn't finished goes there when it is.
+    Move {
+        /// The downloads' numbers, as `reidm list` shows them.
+        #[arg(required = true)]
+        ids: Vec<u64>,
+        /// The folder to move them to. It is made if it isn't there.
+        #[arg(long, short)]
+        to: std::path::PathBuf,
+    },
     /// What reIDM has learnt about servers' connection limits: list, `forget <host>`, `forget-all`.
     Hosts {
         /// `forget` or `forget-all`; nothing to list.
@@ -1853,6 +1863,33 @@ async fn main() -> Result<()> {
         Cmd::Refresh { id, url } => {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");
+        }
+        Cmd::Move { ids, to } => {
+            let dir = std::path::absolute(&to)?;
+            let v = api_post("/api/downloads/bulk", serde_json::json!({ "ids": ids, "action": "relocate", "dir": dir })).await?;
+            let mut failed = 0;
+            for r in v["results"].as_array().into_iter().flatten() {
+                let (id, mut error) = (r["id"].as_u64().unwrap_or(0), r["error"].as_str().map(String::from));
+                // To another drive it is copied in the background: wait for it here.
+                while error.is_none() {
+                    let d: serde_json::Value = serde_json::from_str(&api_get(&format!("/api/downloads/{id}")).await?)?;
+                    match d["moving"]["state"].as_str() {
+                        Some("running") => tokio::time::sleep(Duration::from_millis(300)).await,
+                        Some(_) => error = Some(d["moving"]["error"].as_str().unwrap_or("not moved").to_string()),
+                        None => {
+                            println!("download #{id}: {}", d["path"].as_str().unwrap_or_default());
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = error {
+                    eprintln!("download #{id}: {e}");
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                bail!("{failed} of {} not moved", ids.len());
+            }
         }
         Cmd::Restart { id } => {
             api_post_empty(&format!("/api/downloads/{id}/restart"), serde_json::json!({})).await?;

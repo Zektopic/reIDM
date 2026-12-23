@@ -187,6 +187,25 @@ impl App {
         self.confirm = Some(Confirm::ClearCompleted(done));
     }
 
+    pub(super) fn pick_new_folder(&mut self) {
+        let start = self.selected_items().first().and_then(|i| i.path.parent()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        self.picker.open(&self.ctx, PickFor::MoveTo(self.selected_ids()), Ask::Folder { start });
+    }
+
+    fn move_to_folder(&mut self, ids: Vec<u64>, dir: String) {
+        self.cmd.run(move |c| {
+            let r = c.bulk_with(&ids, serde_json::json!({ "action": "relocate", "dir": dir }));
+            reply(move |app: &mut App| {
+                app.toast(match r {
+                    Ok((n, None)) => format!("Moving {n} download(s) to {dir}"),
+                    Ok((0, Some(e))) => format!("Not moved: {e}"),
+                    Ok((n, Some(e))) => format!("Moving {n} download(s) to {dir}. Not all of them: {e}"),
+                    Err(e) => format!("Not moved: {e}"),
+                })
+            })
+        });
+    }
+
     pub(super) fn ask_remove(&mut self) {
         let ids = self.selected_ids();
         if ids.is_empty() {
@@ -453,6 +472,7 @@ impl App {
                     r.folder = dir;
                 }
             }
+            PickFor::MoveTo(ids) => self.move_to_folder(ids, dir),
             PickFor::TempDir => self.options.form.temp = dir,
             PickFor::WatchDir => self.options.form.watch_dir = Some(dir),
             PickFor::WelcomeDir => self.save_settings(serde_json::json!({ "default_dir": dir }), |app, r| {

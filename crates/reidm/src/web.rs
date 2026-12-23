@@ -549,7 +549,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 11] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract"];
+const ACTIONS: [&str; 12] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -602,6 +602,11 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
         "refresh-capture" => blocking(move || m.arm_refresh(id)).await,
         // Extract a finished archive beside it, in the background.
         "extract" => m.extract(id),
+        // Its file stays where it is.
+        "stop-moving" => blocking(move || {
+            m.stop_moving(id);
+            Ok(())
+        }).await,
         other => return Err(format!("unknown action {other:?}")),
     };
     r.map_err(|e| format!("{e:#}"))
@@ -668,6 +673,9 @@ struct BulkBody {
     /// For `move`: where to.
     #[serde(default)]
     to: Option<String>,
+    /// For `relocate`: the folder, as a full path.
+    #[serde(default)]
+    dir: Option<std::path::PathBuf>,
 }
 
 /// One action on many downloads, in one request: *Delete completed*, *Start all*, a selection of
@@ -677,8 +685,8 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
         return c.into_response();
     }
     let action = b.action.as_str();
-    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "purge-for-good" | "move")) || matches!(action, "open" | "folder" | "refresh-capture") {
-        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, purge-for-good, schedule, unschedule, seed, stop-seeding or move")).into_response();
+    if !(ACTIONS.contains(&action) || matches!(action, "remove" | "purge" | "purge-for-good" | "move" | "relocate")) || matches!(action, "open" | "folder" | "refresh-capture") {
+        return (StatusCode::BAD_REQUEST, format!("unknown bulk action {action:?}: use pause, resume, restart, remove, purge, purge-for-good, schedule, unschedule, seed, stop-seeding, extract, move, relocate or stop-moving")).into_response();
     }
     if b.ids.len() > MAX_BATCH {
         return (StatusCode::BAD_REQUEST, format!("{} downloads is more than one request may name ({MAX_BATCH}); send them in parts", b.ids.len())).into_response();
@@ -707,9 +715,15 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
         let ok = results.iter().filter(|r| r.get("error").is_none()).count();
         return Json(serde_json::json!({ "ok": ok, "failed": results.len() - ok, "results": results })).into_response();
     }
+    if action == "relocate" && b.dir.is_none() {
+        return (StatusCode::BAD_REQUEST, "relocate needs \"dir\", the folder to move them to").into_response();
+    }
     let (mut ok, mut results) = (0usize, Vec::with_capacity(b.ids.len()));
     for id in b.ids {
-        let r = if known.contains(&id) { act_on(&app.mgr, id, action).await } else { Err(format!("there is no download #{id}")) };
+        let r = if let (Some(dir), "relocate", true) = (&b.dir, action, known.contains(&id)) {
+            let (mgr, dir) = (app.mgr.clone(), dir.clone());
+            blocking(move || mgr.relocate(id, &dir)).await.map_err(|e| format!("{e:#}"))
+        } else if known.contains(&id) { act_on(&app.mgr, id, action).await } else { Err(format!("there is no download #{id}")) };
         results.push(match r {
             Ok(()) => {
                 ok += 1;
@@ -3055,6 +3069,11 @@ mod tests {
         assert!(r.text().await.unwrap().contains("no download #999"));
         let r = reqwest::Client::new().delete(format!("{}/api/downloads/999", s.base)).header("X-Reidm-Token", &s.token).send().await.unwrap();
         assert_eq!(r.status(), 404);
+
+        let r = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1], "action": "relocate" })).send().await.unwrap();
+        assert_eq!(r.status(), 400, "relocate says where to");
+        let v: serde_json::Value = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1, 999], "action": "relocate", "dir": std::env::temp_dir() })).send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["failed"], 2, "neither is there: {v}");
 
         let v: serde_json::Value = s.post("/api/downloads/bulk", serde_json::json!({ "ids": [1, 2, 999], "action": "remove" })).send().await.unwrap().json().await.unwrap();
         assert_eq!(v["ok"], 2);

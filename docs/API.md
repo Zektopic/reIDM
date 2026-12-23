@@ -302,8 +302,13 @@ The same actions for many downloads in one request — *Delete completed*, *Star
 
 `action` is `pause`, `resume`, `restart`, `remove`, `purge` (remove, files to the Trash),
 `purge-for-good` (remove and delete the files),
-`schedule`, `unschedule`, `seed`, `stop-seeding` or `move` (with `"to"`, see
-[Queue order](#queue-order)). Up to 10,000 ids. The answer is per download:
+`schedule`, `unschedule`, `seed`, `stop-seeding`, `extract`, `move` (with `"to"`, see
+[Queue order](#queue-order)), or `relocate` and `stop-moving` (from 0.32). `relocate` moves them to the
+folder `"dir"`, a full path, never over a file that is there: an unfinished download only changes where
+it will go, a finished file is renamed, or to another drive copied in the background, compared and then
+deleted where it was. Meanwhile the download has `moving`: `{ "state": "running", "to", "percent" }`, or
+afterwards `{ "state": "failed", "error" }` with the file where it was. `stop-moving` gives such a copy
+up. Torrents, and videos while they are fetched, are refused. Up to 10,000 ids. The answer is per download:
 
 ```json
 { "ok": 2, "failed": 1, "results": [ { "id": 3 }, { "id": 4 }, { "id": 9, "error": "there is no download #9" } ] }

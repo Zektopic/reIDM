@@ -1,7 +1,7 @@
 //! Mirrors the daemon's JSON: the list's rows (`/api/downloads/rows`), settings and status.
 
 use serde::Deserialize;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -133,6 +133,8 @@ pub struct Item {
     pub retry_at: Option<u64>,
     /// A finished archive's extraction, when there has been one.
     pub extracted: Option<reidm_core::extract::Extraction>,
+    /// Its file is on its way to another folder, or didn't get there.
+    pub moving: Option<reidm_core::Relocation>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -195,6 +197,8 @@ struct RowWire {
     retry_at: Option<u64>,
     #[serde(default)]
     extracted: Option<reidm_core::extract::Extraction>,
+    #[serde(default)]
+    moving: Option<reidm_core::Relocation>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -240,6 +244,7 @@ impl From<RowWire> for Item {
             waiting_for_space: w.waiting_for_space,
             retry_at: w.retry_at,
             extracted: w.extracted,
+            moving: w.moving,
         }
     }
 }
@@ -322,6 +327,11 @@ impl Item {
     /// mismatch isn't a network error).
     pub fn state_text(&self) -> (String, String) {
         let note = self.note.clone().unwrap_or_default();
+        match &self.moving {
+            Some(reidm_core::Relocation::Running { to, percent }) => return (trf("Moving ({percent}%)", &[("percent", &percent.to_string())]), to.display().to_string()),
+            Some(reidm_core::Relocation::Failed { error }) if self.status == Status::Done => return (tr("Not moved").into(), error.clone()),
+            _ => {}
+        }
         match &self.status {
             Status::Paused if self.waiting_for_space => (tr("Waiting for disk space").into(), note),
             Status::Paused if self.retry_at.is_some() => (tr("Trying again later").into(), note),
@@ -333,6 +343,11 @@ impl Item {
             Status::Failed(e) => (self.status.label().to_string(), e.clone()),
             s => (s.label().to_string(), String::new()),
         }
+    }
+
+    /// Its file is being copied to another folder.
+    pub fn is_moving(&self) -> bool {
+        matches!(self.moving, Some(reidm_core::Relocation::Running { .. }))
     }
 
     /// Pause has something to stop: it runs, waits its turn, or would start by itself later.

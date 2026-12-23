@@ -337,6 +337,13 @@ that is there. If it stutters, the film needs more than your connection gives; p
 files from a web server; what yt-dlp or a torrent puts together can be played once it is finished. The address the
 player gets works for this one download, on this computer, until reIDM's service stops.
 
+**Moving downloads to another folder.** Select them, right-click › **Move to folder…** (or `reidm move 12 13
+--to FOLDER`). Finished files move there, and take a number if a file of that name is there already. To
+another drive a file is copied, the copy is read back and compared, and only then is the original deleted;
+the status says *Moving (40%)*, and *Stop moving* leaves it where it was. A download that isn't finished goes
+to the new folder when it is. Torrents stay where they are, since they are shared from there, and a video has
+to be paused first. Subtitles saved beside a video and what was extracted from an archive don't move along.
+
 ## Expired links: refreshing the address
 
 Many download links stop working after a while — signed CDN links, session links. The download then

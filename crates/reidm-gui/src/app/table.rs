@@ -510,6 +510,11 @@ impl App {
                                     if it.torrent.as_ref().is_some_and(|t| t.files > 1) {
                                         pick(ui, tr("Choose files…"), CtxCmd::Props);
                                     }
+                                    if it.is_moving() {
+                                        pick(ui, tr("Stop moving"), CtxCmd::StopMoving);
+                                    } else if it.torrent.is_none() {
+                                        pick(ui, tr("Move to folder…"), CtxCmd::ToFolder);
+                                    }
                                     pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
                                     if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() && !it.address_expired() {
                                         pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
@@ -588,6 +593,11 @@ impl App {
                         let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.status == Status::Done && i.torrent.is_some()).map(|i| i.id).collect();
                         self.bulk(ids, if on { "seed" } else { "stop-seeding" }, move |n| if on { format!("Sharing {n} torrent(s) again") } else { format!("Stopped sharing {n} torrent(s)") });
                     }
+                    Some(CtxCmd::ToFolder) => self.pick_new_folder(),
+                    Some(CtxCmd::StopMoving) => {
+                        let ids = self.selected_items().iter().filter(|i| i.is_moving()).map(|i| i.id).collect();
+                        self.bulk(ids, "stop-moving", |_| "They stay where they are".into());
+                    }
                     Some(CtxCmd::Queue) => self.set_queued(true),
                     Some(CtxCmd::Unqueue) => self.set_queued(false),
                     Some(CtxCmd::ToQueue(q, name)) => self.move_to_queue(q, name),
@@ -659,6 +669,9 @@ pub(super) enum CtxCmd {
     /// Start (`true`) or stop sharing finished torrents.
     Seed(bool),
     Move(To),
+    /// The selection, to another folder.
+    ToFolder,
+    StopMoving,
 }
 
 /// Beside a column's title: the space before it, and the triangle that shows the sorting.

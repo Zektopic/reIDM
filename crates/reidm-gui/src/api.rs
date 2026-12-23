@@ -431,6 +431,11 @@ impl Client {
     /// The same action on many downloads, in one request. Answers how many it applied to, and
     /// the first refusal.
     pub fn bulk(&self, ids: &[u64], action: &str) -> Result<(usize, Option<String>), String> {
+        self.bulk_with(ids, serde_json::json!({ "action": action }))
+    }
+
+    /// [`Client::bulk`] for an action that needs more than its name.
+    pub fn bulk_with(&self, ids: &[u64], mut body: serde_json::Value) -> Result<(usize, Option<String>), String> {
         let mut done = 0;
         let mut first_error = None;
         // A bulk action is applied one download at a time; 10,000 of them take much longer than
@@ -438,7 +443,8 @@ impl Client {
         let client = self.with_timeout(Duration::from_secs(300));
         // The service takes at most 10,000 per request.
         for chunk in ids.chunks(10_000) {
-            let v: serde_json::Value = client.post_json("/api/downloads/bulk", serde_json::json!({ "ids": chunk, "action": action }))?;
+            body["ids"] = chunk.into();
+            let v: serde_json::Value = client.post_json("/api/downloads/bulk", body.clone())?;
             done += v["ok"].as_u64().unwrap_or(0) as usize;
             if first_error.is_none() {
                 first_error = v["results"].as_array().into_iter().flatten().find_map(|r| r["error"].as_str().map(str::to_string));
