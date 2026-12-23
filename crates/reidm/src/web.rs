@@ -564,6 +564,11 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             let reveal = what == "folder";
             blocking(move || {
                 if let Some(it) = m.get(id) {
+                    // An archive that went to the Trash once it was extracted: what came out of it.
+                    if let Some(reidm_core::extract::Extraction::Done { folder, trashed: true, .. }) = &it.extracted {
+                        crate::launch::open_path(folder, false);
+                        return Ok(());
+                    }
                     // Said here: the system's own words for it, if any, would come from another program.
                     if !reveal && it.status == reidm_core::Status::Done && !it.path.exists() {
                         anyhow::bail!("{} isn't there any more: it was moved, renamed or deleted. Restart downloads it again", it.path.display());
@@ -773,6 +778,39 @@ async fn refresh(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json
     }
     let req = Request { url: b.url, referer: b.referer, cookie: b.cookie, ..Default::default() };
     match app.mgr.refresh_address(id, req).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ExtractBody {
+    /// The archive's own password, tried before the saved ones.
+    #[serde(default)]
+    password: Option<String>,
+    /// Save it for other archives, if it fits.
+    #[serde(default)]
+    remember: bool,
+}
+
+/// Extract a finished archive beside it, in the background.
+async fn extract(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, body: axum::body::Bytes) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // Without a body too, as before there was anything to say. What was wrong with one is not
+    // repeated: it may hold the password.
+    let b: ExtractBody = if body.is_empty() {
+        ExtractBody::default()
+    } else if let Ok(b) = serde_json::from_slice(&body) {
+        b
+    } else {
+        return (StatusCode::BAD_REQUEST, "extract takes {\"password\": \"…\", \"remember\": true}, or nothing").into_response();
+    };
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    match app.mgr.extract_with(id, b.password, b.remember) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -1953,6 +1991,14 @@ struct SettingsBody {
     #[serde(default)]
     extract_archives: Option<bool>,
     #[serde(default)]
+    extract_then_trash: Option<bool>,
+    /// Passwords for archives, to those there are; they are never sent back.
+    #[serde(default)]
+    archive_passwords_add: Vec<String>,
+    /// Forget the ones there are (before adding).
+    #[serde(default)]
+    archive_passwords_forget: bool,
+    #[serde(default)]
     remote_access: Option<bool>,
     #[serde(default)]
     remote_port: Option<u16>,
@@ -2189,6 +2235,9 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     // Never the passwords: a sign-in that is here has one.
     out["sign_ins"] = s.sign_ins.iter().map(|a| serde_json::json!({ "site": a.site, "user": a.user })).collect();
     out["retry_failed"] = s.retry_failed.into();
+    out["extract_then_trash"] = s.extract_then_trash.into();
+    // How many, never which.
+    out["archive_passwords"] = s.archive_passwords.len().into();
     out["continue_at_start"] = s.continue_at_start.into();
     out["keep_statistics"] = s.keep_statistics.into();
     out["video_default"] = serde_json::to_value(&s.video_default).unwrap_or_default();
@@ -2238,7 +2287,12 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         Ok(l) => l,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    let archive_passwords = (b.archive_passwords_forget || !b.archive_passwords_add.is_empty()).then(|| {
+        let had = if b.archive_passwords_forget { Vec::new() } else { app.mgr.settings().archive_passwords };
+        had.into_iter().chain(b.archive_passwords_add).collect()
+    });
     let patch = SettingsPatch {
+        archive_passwords,
         default_dir: dir,
         connections: b.connections,
         max_concurrent: b.max_concurrent,
@@ -2284,6 +2338,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_metadata: b.video_metadata,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
+        extract_then_trash: b.extract_then_trash,
         remote_access: b.remote_access,
         remote_port: b.remote_port,
         remote_password_hash,
@@ -2688,6 +2743,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/move", post(move_one))
         .route("/api/downloads/:id/verify", post(verify))
         .route("/api/downloads/:id/limit", post(set_limit))
+        .route("/api/downloads/:id/extract", post(extract))
         .route("/api/downloads/:id/files", post(set_files))
         .route("/api/downloads/:id/connections", post(set_connections))
         .route("/api/downloads/:id/:what", post(act))
@@ -3059,6 +3115,26 @@ mod tests {
         assert_eq!(one["segments"].as_array().unwrap().len(), 8);
         assert!(one["request"]["cookie"].is_null());
         assert_eq!(s.get("/api/downloads/9").send().await.unwrap().status(), 404);
+    }
+
+    #[tokio::test]
+    async fn archive_passwords_are_counted_and_never_shown() {
+        let s = server("archive-passwords", 1).await;
+        let set = |v: serde_json::Value| s.post("/api/settings", v).send();
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["hush one", "hush two"] })).await.unwrap().status(), 204);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["hush one", "hush three"] })).await.unwrap().status(), 204);
+        let text = s.get("/api/settings").send().await.unwrap().text().await.unwrap();
+        assert!(!text.contains("hush"), "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["archive_passwords"], 3);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_add": ["two\nlines"] })).await.unwrap().status(), 400);
+        assert_eq!(set(serde_json::json!({ "archive_passwords_forget": true, "archive_passwords_add": ["hush"] })).await.unwrap().status(), 204);
+        let v: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["archive_passwords"], 1);
+        // Extracting takes a password or nothing, and doesn't repeat a body it can't read.
+        let r = s.post("/api/downloads/1/extract", serde_json::json!({ "password": ["hush"] })).send().await.unwrap();
+        let (code, said) = (r.status(), r.text().await.unwrap());
+        assert!(code == 400 && !said.contains("hush"), "{said}");
     }
 
     #[tokio::test]

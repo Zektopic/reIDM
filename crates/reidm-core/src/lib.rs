@@ -1397,6 +1397,21 @@ impl Manager {
     /// Extract a finished archive into a folder beside it, in the background; its progress and
     /// outcome are the item's [`Item::extracted`]. Refused for what isn't a finished archive.
     pub fn extract(&self, id: u64) -> Result<()> {
+        self.extract_with(id, None, false)
+    }
+
+    /// [`Manager::extract`] with this archive's own password, tried before the saved ones;
+    /// `remember` saves it with them if it fits.
+    pub fn extract_with(&self, id: u64, password: Option<String>, remember: bool) -> Result<()> {
+        self.begin_extracting(id, password, remember, false)
+    }
+
+    /// `auto`: because it has finished, not because somebody asked.
+    fn begin_extracting(&self, id: u64, password: Option<String>, remember: bool, auto: bool) -> Result<()> {
+        let given = password.filter(|p| !p.is_empty());
+        if let Some(p) = &given {
+            settings::check_archive_password(p)?;
+        }
         let (path, url, referer) = {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
@@ -1430,15 +1445,20 @@ impl Manager {
             let _under_way = under_way;
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
-            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref()) {
-                Ok((folder, files)) => {
+            let passwords: Vec<String> = given.iter().cloned().chain(me.settings().archive_passwords).collect();
+            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref(), &passwords) {
+                Ok(extract::Extracted { folder, files, password, whole }) => {
+                    if let Some(p) = given.filter(|_| remember && password == Some(0)) {
+                        me.remember_archive_password(p);
+                    }
                     // What came out of a download came from the internet as much as the
                     // archive did. Without its mark, a program inside would run unwarned.
                     if me.settings().mark_downloads {
                         disk::mark_tree(&folder, &url, referer.as_deref());
                     }
                     tracing::info!("download {id}: extracted {files} file(s) into {}", folder.display());
-                    extract::Extraction::Done { folder, files }
+                    let trashed = auto && whole && files > 0 && me.settings().extract_then_trash && me.trash_archive(id, &path, &folder, files);
+                    extract::Extraction::Done { folder, files, trashed }
                 }
                 Err(e) => {
                     tracing::warn!("download {id}: extraction failed: {e:#}");
@@ -1451,6 +1471,49 @@ impl Manager {
             me.save();
         });
         Ok(())
+    }
+
+    /// Everything in the archive at `path` came out into `folder`: move it to the Trash, all its
+    /// volumes. Other downloads of the list may be volumes, and get to know where their files went.
+    /// False when the archive itself is still there.
+    fn trash_archive(&self, id: u64, path: &Path, folder: &Path, files: usize) -> bool {
+        let volumes = extract::volumes(path);
+        // The first last: while it is there, nothing says that the archive is gone.
+        for v in volumes.iter().rev() {
+            // On Windows an antivirus may be looking at a file just written.
+            let waits = [0, 2, 5, 15];
+            let r = waits.iter().find_map(|s| {
+                std::thread::sleep(Duration::from_secs(*s));
+                match disk::to_trash(v) {
+                    Err(_) if cfg!(windows) && *s != 15 => None,
+                    r => Some(r),
+                }
+            });
+            if let Some(Err(e)) = r {
+                tracing::warn!("download {id}: {} could not be moved to the Trash ({e}); it is left where it is", v.display());
+                return false;
+            }
+        }
+        let mut db = self.0.db.lock().unwrap();
+        let others: Vec<u64> = db.items.values().filter(|i| i.id != id && i.status == Status::Done && volumes.contains(&i.path)).map(|i| i.id).collect();
+        for o in others {
+            if let Some(it) = db.items.get_mut(&o) {
+                it.extracted = Some(extract::Extraction::Done { folder: folder.to_path_buf(), files, trashed: true });
+            }
+        }
+        true
+    }
+
+    fn remember_archive_password(&self, p: String) {
+        {
+            let mut s = self.0.settings.lock().unwrap();
+            // The one used last is the likeliest next time.
+            s.archive_passwords.retain(|q| *q != p);
+            s.archive_passwords.insert(0, p);
+        }
+        if let Err(e) = self.save_settings() {
+            tracing::warn!("the archive password could not be saved: {e:#}");
+        }
     }
 
     /// What has been learnt about servers' connection limits, host by host.
@@ -2256,6 +2319,7 @@ impl Manager {
         it.waiting_for_space = false;
         it.retry = None;
         it.moving = None;
+        it.extracted = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;
@@ -2975,7 +3039,7 @@ impl Manager {
             if done && me.settings().extract_archives {
                 let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
                 if auto {
-                    if let Err(e) = me.extract(id) {
+                    if let Err(e) = me.begin_extracting(id, None, false, true) {
                         tracing::warn!("download {id}: not extracted: {e:#}");
                     }
                 }

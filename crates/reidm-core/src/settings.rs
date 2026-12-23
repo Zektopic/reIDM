@@ -427,6 +427,13 @@ pub struct Settings {
     /// Extract a downloaded archive into a folder beside it when it is done.
     #[serde(default)]
     pub extract_archives: bool,
+    /// With `extract_archives`: the archive goes to the Trash once everything in it came out.
+    #[serde(default)]
+    pub extract_then_trash: bool,
+    /// Passwords to try on archives that want one, in this order. Kept like the proxy's, and like
+    /// it never sent back over the API.
+    #[serde(default)]
+    pub archive_passwords: Vec<String>,
     /// Answer devices on the local network (a phone) on `remote_port`, after a password.
     #[serde(default)]
     pub remote_access: bool,
@@ -557,6 +564,14 @@ pub(crate) fn is_header(v: &str) -> bool {
     v.len() <= 512 && v.is_ascii() && reqwest::header::HeaderValue::from_str(v).is_ok()
 }
 
+/// 7-Zip is told a password as one line.
+pub(crate) fn check_archive_password(p: &str) -> Result<()> {
+    if p.is_empty() || p.len() > 512 || p.chars().any(char::is_control) {
+        bail!("an archive's password is one line of at most 512 bytes");
+    }
+    Ok(())
+}
+
 impl Settings {
     /// A first run's settings.
     pub(crate) fn new(default_dir: PathBuf, connections: usize, max_concurrent: usize) -> Self {
@@ -607,6 +622,8 @@ impl Settings {
             video_metadata: true,
             video_cookie_file: None,
             extract_archives: false,
+            extract_then_trash: false,
+            archive_passwords: Vec::new(),
             remote_access: false,
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
@@ -705,6 +722,7 @@ impl Settings {
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
+        patch.archive_passwords.iter().flatten().try_for_each(|p| check_archive_password(p))?;
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
@@ -901,6 +919,17 @@ impl Settings {
         if let Some(v) = patch.extract_archives {
             self.extract_archives = v;
         }
+        if let Some(v) = patch.extract_then_trash {
+            self.extract_then_trash = v;
+        }
+        if let Some(v) = patch.archive_passwords {
+            self.archive_passwords.clear();
+            for p in v {
+                if !self.archive_passwords.contains(&p) {
+                    self.archive_passwords.push(p);
+                }
+            }
+        }
         if let Some(v) = patch.remote_access {
             self.remote_access = v;
         }
@@ -1061,6 +1090,11 @@ pub struct SettingsPatch {
     pub video_cookie_file: Option<PathBuf>,
     #[serde(default)]
     pub extract_archives: Option<bool>,
+    #[serde(default)]
+    pub extract_then_trash: Option<bool>,
+    /// All of them: one left out is forgotten.
+    #[serde(default)]
+    pub archive_passwords: Option<Vec<String>>,
     #[serde(default)]
     pub remote_access: Option<bool>,
     #[serde(default)]

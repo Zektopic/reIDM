@@ -316,6 +316,9 @@ impl Item {
 
     /// What there is of it on the disk: the file, or the folder of a torrent with several.
     pub fn on_disk(&self) -> &std::path::Path {
+        if let Some(reidm_core::extract::Extraction::Done { folder, trashed: true, .. }) = &self.extracted {
+            return folder;
+        }
         match &self.torrent {
             Some(TorrentRow { folder: Some(f), files, .. }) if *files > 1 => f,
             _ => &self.path,
@@ -609,6 +612,9 @@ pub struct Settings {
     /// What each preset sets (the service's table), by preset name.
     #[serde(default)]
     pub profiles: std::collections::BTreeMap<String, Profile>,
+    /// Everything else the service said, by name: see [`crate::options::MORE`].
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The knobs one performance preset sets, as `GET /api/settings` lists them.

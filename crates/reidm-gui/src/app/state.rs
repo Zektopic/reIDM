@@ -267,6 +267,9 @@ pub(super) struct PropsState {
     /// A torrent's files as ticked in the window, once the user changes one; `None` shows the
     /// service's choice.
     pub(super) ticks: Option<Vec<bool>>,
+    /// The archive's password, being typed, and whether to save it.
+    pub(super) password: String,
+    pub(super) remember: bool,
     pub(super) pick: crate::ticks::Ticks,
     /// The number of connections being chosen for it; `None` until the window first shows it.
     pub(super) conn: Option<usize>,

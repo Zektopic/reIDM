@@ -696,16 +696,25 @@ adding the file; deleting it makes it an ordinary installation again (its `data/
 ## Archives
 
 A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
-(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept.
+(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept, unless you say otherwise.
 
 - **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
   12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
 - **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
 - **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
-  Windows its installer's (`7-Zip\7z.exe`), on macOS and Linux `7zz`, `7z` or `7za` on the PATH
+  Windows its installer's (`7-Zip\7z.exe`) or PeaZip's, on macOS and Linux `7zz`, `7z` or `7za` on the PATH
   (the `7zip` or `p7zip` package). Without it, Properties says so.
 - Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
-  the other volumes are there too. Password-protected archives are left to you.
+  the other volumes are there too.
+- **Passwords:** an archive that wants one is tried with those you saved (Options › Advanced ›
+  *… and save this password for archives*, or `reidm archive-passwords add`), up to 20 of them. When none
+  fits, Properties asks for this archive's own, and can save it for the next. This needs 7-Zip, for a ZIP
+  too. reIDM types the password into 7-Zip rather than putting it on its command line, where other users
+  of the computer could read it. The saved ones are kept in the settings file, readable by your user only,
+  and never shown again.
+- **Not keeping the archive:** Options › Advanced › *… and move them to the Trash afterwards* (off). Only
+  archives extracted by themselves, all their volumes with them, and only when everything in them came out:
+  one with a link or an entry that was skipped stays. The download then opens the extracted folder.
 - Nothing is written outside that folder: entries stored with their full path (`C:\Users\…`, `/home/…`)
   land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
@@ -855,7 +864,8 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Data quota · Count the quota per month | 0 (none) · off | in MiB |
 | Introduce reIDM to sites as (User-Agent) | as your browser | for links that don't come from the browser, since many sites refuse a program they don't know. *As your browser* once reIDM's extension has been in touch; before that, by its own name. Videos: yt-dlp's own, unless you set one |
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
-| Extract archives when they finish | off | see [Archives](#archives) |
+| Extract archives when they finish · … and move them to the Trash afterwards | off · off | see [Archives](#archives), as for the next row |
+| … and save this password for archives · … and forget the archive passwords saved so far | none | |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |

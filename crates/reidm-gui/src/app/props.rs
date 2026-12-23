@@ -37,6 +37,7 @@ impl App {
         let mut conn = st.conn.unwrap_or_else(|| it.max_connections.unwrap_or_else(|| self.known_settings().map_or(8, |s| s.connections)));
         let mut apply_conn: Option<Option<usize>> = None;
         let gone = self.files.known(id).filter(|_| it.status == Status::Done);
+        let (mut password, mut remember) = (st.password.clone(), st.remember);
         let mut open_after = self.open_when_done.contains(&id);
         egui::Window::new(it.file_name())
             .id(egui::Id::unique("props"))
@@ -118,19 +119,27 @@ impl App {
                                     label(ui, p, "extracting…");
                                 });
                             }
-                            Some(reidm_core::extract::Extraction::Done { folder, files }) => {
-                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}", folder.display())).color(p.ok));
+                            Some(reidm_core::extract::Extraction::Done { folder, files, trashed }) => {
+                                let then = if *trashed { ". The archive is in the Trash" } else { "" };
+                                ui.label(RichText::new(format!("Extracted: {files} file(s) in {}{then}", folder.display())).color(p.ok));
                                 ui.horizontal(|ui| {
                                     if ui.button("Open that folder").clicked() {
                                         open_external(&folder.to_string_lossy());
                                     }
-                                    if ui.button("Extract again").clicked() {
+                                    if !trashed && ui.button("Extract again").clicked() {
                                         cmd = Some("extract");
                                     }
                                 });
                             }
                             Some(reidm_core::extract::Extraction::Failed { error }) => {
                                 ui.label(RichText::new(format!("Not extracted: {error}")).color(p.err));
+                                // Asked for only once it is known to be wanted.
+                                if error.contains("password") {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut password).password(true).hint_text("the archive's password").desired_width(180.0));
+                                        ui.checkbox(&mut remember, "Save it for other archives");
+                                    });
+                                }
                                 if ui.button("Try again").clicked() {
                                     cmd = Some("extract");
                                 }
@@ -339,6 +348,9 @@ impl App {
         }
         if let Some(st) = &mut self.props {
             st.ticks = ticks;
+            st.remember = remember;
+            // Not kept once it was used.
+            st.password = if cmd == Some("extract") { String::new() } else { password.clone() };
             st.pick = pick;
             st.conn = Some(conn);
             st.limit_on = limit_on;
@@ -399,6 +411,11 @@ impl App {
                 self.play(id);
             } else if c == "restart" {
                 self.confirm = Some(Confirm::Restart(vec![id]));
+            } else if c == "extract" && !password.is_empty() {
+                self.cmd.run(move |c| {
+                    let r = c.post(&format!("/api/downloads/{id}/extract"), serde_json::json!({ "password": password, "remember": remember }));
+                    r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not extract it: {e}"))))
+                });
             } else {
                 self.action(id, c);
             }

@@ -401,7 +401,7 @@ async fn a_finished_archive_is_extracted_beside_it_when_asked_and_the_archive_ke
     let id = m.add(Request { url: srv.url("/bundle.zip"), dir: Some(dl.clone()), ..Default::default() }).unwrap();
     wait_until("downloaded and extracted", || matches!(m.get(id).unwrap().extracted, Some(reidm_core::extract::Extraction::Done { .. } | reidm_core::extract::Extraction::Failed { .. })));
     let it = m.get(id).unwrap();
-    let Some(reidm_core::extract::Extraction::Done { folder, files }) = it.extracted.clone() else { panic!("{:?}", it.extracted) };
+    let Some(reidm_core::extract::Extraction::Done { folder, files, trashed: false }) = it.extracted.clone() else { panic!("{:?}", it.extracted) };
     assert_eq!((folder.clone(), files), (dl.join("bundle"), 1));
     assert_eq!(std::fs::read(folder.join("docs/readme.txt")).unwrap(), b"read me");
     assert!(!dl.join("escape.txt").exists(), "nothing outside its folder");

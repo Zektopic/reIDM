@@ -284,7 +284,7 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |
 | `POST /api/downloads/{id}/open` | open the file, on the machine running reIDM |
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
-| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13) |
+| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). `done` has `"trashed": true` when the archive went to the Trash afterwards |
 | `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
 | `DELETE /api/downloads/{id}?purge=true&for_good=true` | remove it and delete its file outright |
@@ -552,6 +552,8 @@ a new speed limit included, to transfers already running.
 | `rules` | folders and queues by site and name, all at once and in order: `[{ "site": "uni.example", "name": "*.pdf", "folder": "/home/me/Study", "queue": 2 }]` (from 0.31). Each needs `site` (its subdomains count; where the file is, or the page it came from) or `name` (a pattern with `*` and `?`, or a word in the name). The first that fits a new download decides, before sorting by type; with neither `folder` nor `queue` it is an exception. A `dir` or `queue` in the request that adds it wins |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `extract_then_trash` | with it: the archive, every volume of it, goes to the Trash once everything in it came out (off) (from 0.32) |
+| `archive_passwords` | how many passwords for archives are saved, never which (from 0.32). To change them send `archive_passwords_add`, a list of passwords to add to them, or `archive_passwords_forget: true`, which drops those there are first |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |

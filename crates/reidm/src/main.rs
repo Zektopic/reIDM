@@ -200,6 +200,24 @@ enum Cmd {
     Extract {
         /// The download's number, as `reidm list` shows it.
         id: u64,
+        /// Ask for the archive's password (or take it from REIDM_ARCHIVE_PASSWORD).
+        #[arg(long)]
+        password: bool,
+        /// With `--password`: save it for other archives, if it fits.
+        #[arg(long, requires = "password")]
+        remember: bool,
+    },
+    /// The passwords reIDM tries on archives: how many are saved, `add` one, or `forget` them all.
+    ArchivePasswords {
+        #[arg(default_value = "list")]
+        action: String,
+    },
+    /// Show or change any option by its name in the API (docs/API.md): `reidm options` lists them,
+    /// `reidm options NAME` shows one, `reidm options NAME VALUE` sets it.
+    Options {
+        name: Option<String>,
+        /// `on` or `off`, a number, or text; several for a list ("" for an empty one).
+        value: Vec<String>,
     },
     /// Move downloads to another folder: finished files too, never over a file that is there. One
     /// that isn't finished goes there when it is.
@@ -545,6 +563,77 @@ async fn api_post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
     serde_json::from_str(&text).context("decoding the daemon's reply")
 }
 
+/// A password from the environment, or typed in. Never an argument: other users can read a
+/// command line.
+fn ask_secret(var: &str, what: &str) -> Result<String> {
+    if let Some(p) = std::env::var(var).ok().filter(|t| !t.is_empty()) {
+        return Ok(p);
+    }
+    eprint!("{what}: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+async fn archive_passwords_command(action: &str) -> Result<()> {
+    let saved = || async { anyhow::Ok(serde_json::from_str::<serde_json::Value>(&api_get("/api/settings").await?)?["archive_passwords"].as_u64().context("this service saves no archive passwords; restart it to use the one you have installed")?) };
+    saved().await?;
+    match action {
+        "list" | "ls" => {}
+        "add" => api_post_empty("/api/settings", serde_json::json!({ "archive_passwords_add": [ask_secret("REIDM_ARCHIVE_PASSWORD", "archive password")?] })).await?,
+        "forget" => api_post_empty("/api/settings", serde_json::json!({ "archive_passwords_forget": true })).await?,
+        other => bail!("{other:?}: use list, add or forget"),
+    }
+    println!("{} archive password(s) saved", saved().await?);
+    Ok(())
+}
+
+/// `words`, typed for an option that is `now`, as the settings take it.
+fn option_value(now: &serde_json::Value, words: &[String]) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let one = || match words {
+        [w] => Ok(w.trim()),
+        _ => bail!("one value, please (in quotes if it has spaces)"),
+    };
+    Ok(match now {
+        Value::Bool(_) => match one()?.to_ascii_lowercase().as_str() {
+            "on" | "true" | "yes" => true.into(),
+            "off" | "false" | "no" => false.into(),
+            w => bail!("{w:?}: use on or off"),
+        },
+        Value::Number(_) => serde_json::from_str::<serde_json::Number>(one()?).with_context(|| format!("{:?} is not a number", words[0]))?.into(),
+        Value::Array(l) if l.iter().all(Value::is_string) && !words[0].trim_start().starts_with('[') => words.iter().filter(|w| !w.trim().is_empty()).cloned().collect::<Vec<_>>().into(),
+        Value::Array(_) | Value::Object(_) => serde_json::from_str(one()?).context("this option takes JSON, as in docs/API.md")?,
+        _ => one()?.into(),
+    })
+}
+
+async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
+    let read = || async { anyhow::Ok(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&api_get("/api/settings").await?)?) };
+    let all = read().await?;
+    let shown = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), |s| format!("{s:?}"));
+    let Some(name) = name else {
+        for (k, v) in all.iter().filter(|(k, _)| !matches!(k.as_str(), "profiles" | "folders")) {
+            println!("{k} = {}", shown(v));
+        }
+        return Ok(());
+    };
+    let now = all.get(name).with_context(|| format!("there is no option {name:?}; `reidm options` lists them"))?;
+    if words.is_empty() {
+        println!("{name} = {}", shown(now));
+        return Ok(());
+    }
+    let value = option_value(now, words)?;
+    api_post_empty("/api/settings", serde_json::json!({ name: value })).await?;
+    let after = read().await?;
+    // What the settings only show (how many passwords, where 7-Zip is) is passed over by the service.
+    if after.get(name) == Some(now) && value != *now {
+        bail!("{name} can't be set like this; it is still {}", shown(now));
+    }
+    println!("{name} = {}", shown(&after[name]));
+    Ok(())
+}
+
 async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
     // As the settings take them back: the passwords left out are kept.
@@ -564,16 +653,7 @@ async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -
             if site.starts_with("http://") || site.starts_with("ftp://") {
                 eprintln!("{site} is not encrypted: everybody on the way can read the password. On a network of your own that may be fine.");
             }
-            // Never an argument: other users can read a command line.
-            let password = match std::env::var("REIDM_SIGN_IN_PASSWORD").ok().filter(|t| !t.is_empty()) {
-                Some(p) => p,
-                None => {
-                    eprint!("password of {user} at {site}: ");
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line.trim_end_matches(['\r', '\n']).to_string()
-                }
-            };
+            let password = ask_secret("REIDM_SIGN_IN_PASSWORD", &format!("password of {user} at {site}"))?;
             list.retain(|s| s["site"] != site.as_str());
             list.push(serde_json::json!({ "site": site, "user": user, "password": password }));
             api_post_empty("/api/settings", serde_json::json!({ "sign_ins": list })).await?;
@@ -662,16 +742,7 @@ async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
         }
         "set" => {
             let svc = service()?;
-            // Never an argument: other users can read a command line.
-            let token = match std::env::var("REIDM_DEBRID_TOKEN").ok().filter(|t| !t.trim().is_empty()) {
-                Some(t) => t,
-                None => {
-                    eprint!("{} token (from {}): ", svc.name(), svc.token_page());
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line)?;
-                    line.trim().to_string()
-                }
-            };
+            let token = ask_secret("REIDM_DEBRID_TOKEN", &format!("{} token (from {})", svc.name(), svc.token_page()))?.trim().to_string();
             let mut list: Vec<serde_json::Value> = resend(saved().await?).into_iter().filter(|a| a["service"] != serde_json::json!(svc)).collect();
             list.push(serde_json::json!({ "service": svc, "token": token, "enabled": true }));
             api_post_empty("/api/settings", serde_json::json!({ "debrid": list })).await?;
@@ -1627,16 +1698,7 @@ async fn main() -> Result<()> {
                 Some("on") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port })).await?,
                 Some("off") => api_post_empty("/api/settings", serde_json::json!({ "remote_access": false })).await?,
                 Some("password") => {
-                    // Never an argument: other users can read a command line.
-                    let pw = match std::env::var("REIDM_REMOTE_PASSWORD").ok().filter(|p| !p.is_empty()) {
-                        Some(p) => p,
-                        None => {
-                            eprint!("New password (at least 8 characters): ");
-                            let mut line = String::new();
-                            std::io::stdin().read_line(&mut line)?;
-                            line.trim_end_matches(['\r', '\n']).to_string()
-                        }
-                    };
+                    let pw = ask_secret("REIDM_REMOTE_PASSWORD", "New password (at least 8 characters)")?;
                     api_post_empty("/api/settings", serde_json::json!({ "remote_password": pw })).await?;
                     println!("password set; devices signed in before must sign in again");
                 }
@@ -1673,8 +1735,11 @@ async fn main() -> Result<()> {
                 report_batch(&v);
             }
         }
-        Cmd::Extract { id } => {
-            api_post_empty(&format!("/api/downloads/{id}/extract"), serde_json::json!({})).await?;
+        Cmd::ArchivePasswords { action } => archive_passwords_command(&action).await?,
+        Cmd::Options { name, value } => options_command(name.as_deref(), &value).await?,
+        Cmd::Extract { id, password, remember } => {
+            let body = if password { serde_json::json!({ "password": ask_secret("REIDM_ARCHIVE_PASSWORD", "archive password")?, "remember": remember }) } else { serde_json::json!({}) };
+            api_post_empty(&format!("/api/downloads/{id}/extract"), body).await?;
             // It runs in the service; wait for it here, as a command is expected to.
             loop {
                 tokio::time::sleep(Duration::from_millis(300)).await;

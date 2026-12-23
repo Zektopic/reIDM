@@ -13,6 +13,7 @@ use crate::model::{Performance, Proxy, ProxyKind, ProxyMode, Settings};
 use reidm_core::media::VideoCodec;
 use reidm_core::VideoDefault;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// The ranges the service accepts (`reidm_core::Manager::update_settings` clamps to them). A
 /// slider narrower than this would quietly lower a value set elsewhere on the next Save.
@@ -304,6 +305,46 @@ pub struct OptionsForm {
     /// … every site but those.
     pub cookie_except: Option<bool>,
     pub proxy: Option<ProxyForm>,
+    /// Settings that are one value and nothing else (see [`MORE`]), those the service has.
+    pub more: BTreeMap<&'static str, More>,
+    /// An archive password to save with those there are, when the service keeps any.
+    pub new_archive_password: Option<String>,
+    /// Forget the saved archive passwords; `None` when there are none.
+    pub forget_archive_passwords: Option<bool>,
+}
+
+/// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
+/// text, or a list of lines.
+pub const MORE: &[&str] = &["extract_then_trash"];
+
+/// One of [`MORE`]'s values, as edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct More {
+    pub value: AdvValue,
+    /// The service has a list of texts; here they are one a line.
+    list: bool,
+}
+
+impl More {
+    fn read(v: &Value) -> Option<More> {
+        let of = |value| Some(More { value, list: false });
+        match v {
+            Value::Bool(b) => of(AdvValue::Flag(*b)),
+            Value::Number(n) => of(AdvValue::Num(n.as_u64()?)),
+            Value::String(s) => of(AdvValue::Text(s.clone())),
+            Value::Array(l) => Some(More { value: AdvValue::Text(l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")), list: true }),
+            _ => None,
+        }
+    }
+
+    fn wire(&self) -> Value {
+        match &self.value {
+            AdvValue::Flag(b) => (*b).into(),
+            AdvValue::Num(n) => (*n).into(),
+            AdvValue::Text(t) if self.list => t.lines().map(str::trim).filter(|l| !l.is_empty()).collect(),
+            AdvValue::Text(t) => t.trim().into(),
+        }
+    }
 }
 
 impl OptionsForm {
@@ -372,6 +413,9 @@ impl OptionsForm {
             cookie_sites: s.browser_cookies.as_ref().map(|c| c.sites.join(", ")),
             cookie_except: s.browser_cookies.as_ref().map(|c| c.mode == reidm_core::CookieMode::Except),
             proxy: s.proxy.as_ref().map(ProxyForm::from_proxy),
+            more: MORE.iter().filter_map(|k| Some((*k, More::read(s.rest.get(*k)?)?))).collect(),
+            new_archive_password: s.rest.get("archive_passwords").map(|_| String::new()),
+            forget_archive_passwords: s.rest.get("archive_passwords").and_then(Value::as_u64).filter(|n| *n > 0).map(|_| false),
         }
     }
 
@@ -402,6 +446,25 @@ impl OptionsForm {
         if self.performance.is_some() {
             let k = self.knobs();
             self.performance = Some(self.profiles.iter().find(|(_, pk)| *pk == k).map(|(p, _)| *p).unwrap_or(Performance::Custom));
+        }
+    }
+
+    /// The value of one of [`MORE`]; `None` from a service that doesn't have it.
+    pub fn more(&self, key: &str) -> Option<AdvValue> {
+        self.more.get(key).map(|m| m.value.clone())
+    }
+
+    pub fn set_more(&mut self, key: &str, v: AdvValue) {
+        if let Some(m) = self.more.get_mut(key) {
+            m.value = v;
+        }
+    }
+
+    /// The text of one of [`MORE`], to edit in place.
+    pub fn more_text(&mut self, key: &str) -> Option<&mut String> {
+        match self.more.get_mut(key) {
+            Some(More { value: AdvValue::Text(t), .. }) => Some(t),
+            _ => None,
         }
     }
 
@@ -512,6 +575,13 @@ impl OptionsForm {
         }
         if let (Some(p), Some(b)) = (&self.proxy, &base.proxy) {
             put("proxy", p != b, p.patch(b));
+        }
+        for (k, v) in &self.more {
+            put(k, base.more.get(k).is_some_and(|b| b.wire() != v.wire()), v.wire());
+        }
+        put("archive_passwords_forget", self.forget_archive_passwords == Some(true), true.into());
+        if let Some(p) = self.new_archive_password.as_deref().filter(|p| !p.is_empty()) {
+            put("archive_passwords_add", true, vec![p].into());
         }
         m
     }
@@ -819,6 +889,36 @@ pub const ADVANCED: &[Advanced] = &[
         applies: always,
     },
     Advanced {
+        key: "extract_then_trash",
+        label: "… and move them to the Trash afterwards",
+        unit: "",
+        hint: "Every volume of a split archive too. Only when everything in it came out, and only for archives extracted by themselves as they finish; one that can't go to the Trash is kept.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.more("extract_then_trash"),
+        set: |f, v| f.set_more("extract_then_trash", v),
+        applies: |f| f.extract_archives == Some(true),
+    },
+    Advanced {
+        key: "archive_passwords_add",
+        label: "… and save this password for archives",
+        unit: "",
+        hint: "An archive with a password is tried with the ones saved, up to 20 of them. They are kept by the service and never shown again. One you type under Archive in a download's Properties can be saved there too. Needs 7-Zip.",
+        kind: Kind::Text { default: "", hint: "add a password" },
+        get: |f| f.new_archive_password.clone().map(AdvValue::Text),
+        set: |f, v| f.new_archive_password = Some(text(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "archive_passwords_forget",
+        label: "… and forget the archive passwords saved so far",
+        unit: "",
+        hint: "All of them, when you press Save.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.forget_archive_passwords.map(AdvValue::Flag),
+        set: |f, v| f.forget_archive_passwords = Some(flag(v)),
+        applies: always,
+    },
+    Advanced {
         key: "keep_statistics",
         label: "Keep download statistics",
         unit: "",
@@ -1022,6 +1122,7 @@ pub(crate) mod tests {
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,
+            "extract_then_trash": false, "archive_passwords": 2,
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
                           "balanced": { "connections": 8, "max_concurrent": 4, "write_buffer_kib": 256, "torrent_peers": 100 },
                           "maximum": { "connections": 16, "max_concurrent": 8, "write_buffer_kib": 1024, "torrent_peers": 200 } },
@@ -1039,6 +1140,27 @@ pub(crate) mod tests {
         assert!(base.changes(&base).is_empty());
         let new = Videos { quality: Videos::plays_anywhere(), ..base.clone() };
         assert_eq!(Value::Object(new.changes(&base)), json!({ "video_default": { "height": 1080, "codec": "H264", "container": "mp4" } }));
+    }
+
+    #[test]
+    fn plain_settings_go_as_they_came_and_only_when_changed() {
+        let mut s = loaded_08();
+        s.rest.insert("a_list".into(), json!(["one", "two"]));
+        let mut base = OptionsForm::from_settings(&s);
+        base.more.insert("a_list", More::read(&s.rest["a_list"]).unwrap());
+        let mut f = base.clone();
+        f.set_more("extract_then_trash", AdvValue::Flag(true));
+        f.more_text("a_list").unwrap().push_str("\n three \n\n");
+        f.new_archive_password = Some("open, sesame ".into());
+        let c = Value::Object(f.changes(&base));
+        assert_eq!(c, json!({ "extract_then_trash": true, "a_list": ["one", "two", "three"], "archive_passwords_add": ["open, sesame "] }), "a password as it was typed");
+        // A blank line more is no change.
+        let mut f = base.clone();
+        f.more_text("a_list").unwrap().push('\n');
+        assert!(f.changes(&base).is_empty());
+        f.forget_archive_passwords = Some(true);
+        assert_eq!(Value::Object(f.changes(&base)), json!({ "archive_passwords_forget": true }));
+        assert!(OptionsForm::from_settings(&loaded()).more.is_empty(), "an older service has none of them");
     }
 
     #[test]

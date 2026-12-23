@@ -561,11 +561,37 @@ See [Server and remote control](SERVER.md).
 ### `extract`
 
 ```text
-reidm extract <id>
+reidm extract <id> [--password [--remember]]
 ```
 
 Extracts a finished archive into a folder beside it and waits until it is done. ZIP and tar.gz
 always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
+`--password` asks for the archive's password, or takes it from `REIDM_ARCHIVE_PASSWORD`; `--remember`
+saves it for other archives if it fits.
+
+### `archive-passwords`
+
+```text
+reidm archive-passwords [list | add | forget]
+```
+
+How many passwords reIDM has for archives; `add` one (typed in, or from `REIDM_ARCHIVE_PASSWORD`), or
+`forget` them all. They are never shown.
+
+### `options`
+
+```text
+reidm options [NAME [VALUE…]]
+```
+
+Lists every option of the service, shows one, or sets it. The names are those of
+[the API's settings](API.md). A value is `on` or `off`, a number or text; a list takes several values
+(`""` empties it), and what is neither takes JSON:
+
+```sh
+reidm options extract_then_trash on
+reidm options torrent_leave_out '*.nfo' 'sample*'
+```
 
 ## Servers
 

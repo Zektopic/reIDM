@@ -510,14 +510,14 @@ impl App {
                                     if it.torrent.as_ref().is_some_and(|t| t.files > 1) {
                                         pick(ui, tr("Choose files…"), CtxCmd::Props);
                                     }
+                                    pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
+                                    if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() && !it.address_expired() {
+                                        pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
+                                    }
                                     if it.is_moving() {
                                         pick(ui, tr("Stop moving"), CtxCmd::StopMoving);
                                     } else if it.torrent.is_none() {
                                         pick(ui, tr("Move to folder…"), CtxCmd::ToFolder);
-                                    }
-                                    pick(ui, tr("Restart from the beginning…"), CtxCmd::Restart);
-                                    if it.status != Status::Done && it.torrent.is_none() && it.request.media.is_none() && !it.address_expired() {
-                                        pick(ui, tr("Refresh download address…"), CtxCmd::Refresh);
                                     }
                                     ui.separator();
                                     if it.scheduled {
