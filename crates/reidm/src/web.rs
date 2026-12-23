@@ -1929,6 +1929,8 @@ struct SettingsBody {
     #[serde(default)]
     video_auto_subtitles: Option<bool>,
     #[serde(default)]
+    video_embed_subtitles: Option<bool>,
+    #[serde(default)]
     video_sponsorblock: Option<bool>,
     #[serde(default)]
     video_default: Option<reidm_core::VideoDefault>,
@@ -2165,6 +2167,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
+    out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2265,6 +2268,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         click_n_load: b.click_n_load,
         video_subtitles: b.video_subtitles,
         video_auto_subtitles: b.video_auto_subtitles,
+        video_embed_subtitles: b.video_embed_subtitles,
         video_sponsorblock: b.video_sponsorblock,
         video_default: b.video_default,
         video_metadata: b.video_metadata,

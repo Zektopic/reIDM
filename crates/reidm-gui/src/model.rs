@@ -558,6 +558,8 @@ pub struct Settings {
     #[serde(default)]
     pub video_auto_subtitles: Option<bool>,
     #[serde(default)]
+    pub video_embed_subtitles: Option<bool>,
+    #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     #[serde(default)]
     pub video_cookie_file: Option<String>,

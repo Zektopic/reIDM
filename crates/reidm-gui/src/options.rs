@@ -287,6 +287,7 @@ pub struct OptionsForm {
     pub click_n_load: Option<bool>,
     pub video_subtitles: Option<String>,
     pub video_auto_subtitles: Option<bool>,
+    pub video_embed_subtitles: Option<bool>,
     pub video_sponsorblock: Option<bool>,
     pub video_cookie_file: Option<String>,
     pub extract_archives: Option<bool>,
@@ -358,6 +359,7 @@ impl OptionsForm {
             click_n_load: s.click_n_load,
             video_subtitles: s.video_subtitles.clone(),
             video_auto_subtitles: s.video_auto_subtitles,
+            video_embed_subtitles: s.video_embed_subtitles,
             video_sponsorblock: s.video_sponsorblock,
             video_cookie_file: s.video_cookie_file.clone(),
             extract_archives: s.extract_archives,
@@ -489,6 +491,7 @@ impl OptionsForm {
         put("click_n_load", self.click_n_load.is_some() && self.click_n_load != base.click_n_load, self.click_n_load.into());
         put("video_subtitles", self.video_subtitles.is_some() && self.video_subtitles != base.video_subtitles, self.video_subtitles.clone().into());
         put("video_auto_subtitles", self.video_auto_subtitles.is_some() && self.video_auto_subtitles != base.video_auto_subtitles, self.video_auto_subtitles.into());
+        put("video_embed_subtitles", self.video_embed_subtitles.is_some() && self.video_embed_subtitles != base.video_embed_subtitles, self.video_embed_subtitles.into());
         put("video_sponsorblock", self.video_sponsorblock.is_some() && self.video_sponsorblock != base.video_sponsorblock, self.video_sponsorblock.into());
         let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).map(String::from);
         put("video_cookie_file", self.video_cookie_file.is_some() && trimmed(&self.video_cookie_file) != trimmed(&base.video_cookie_file), trimmed(&self.video_cookie_file).unwrap_or_default().into());
@@ -869,6 +872,16 @@ pub const ADVANCED: &[Advanced] = &[
         applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
     },
     Advanced {
+        key: "video_embed_subtitles",
+        label: "… inside the video, not beside it",
+        unit: "",
+        hint: "One file, with a named track for each language. MKV takes every kind of subtitles, MP4 text only. Subtitles that don't go in, and those of sound alone, are saved beside it. Needs ffmpeg.",
+        kind: Kind::Flag { default: false },
+        get: |f| f.video_embed_subtitles.map(AdvValue::Flag),
+        set: |f, v| f.video_embed_subtitles = Some(flag(v)),
+        applies: |f| f.video_subtitles.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    },
+    Advanced {
         key: "video_cookie_file",
         label: "Cookies file for video sites",
         unit: "",
@@ -1018,7 +1031,7 @@ pub(crate) mod tests {
             "idle_timeout_secs": 60, "connect_timeout_secs": 30, "keep_awake": true, "keep_awake_seeding": false,
             "min_free_space_mib": 200, "user_agent": "", "continue_at_start": true, "retry_failed": true, "other_extensions": true,
             "aria2_rpc": false, "aria2_port": 6800, "aria2_secret": "", "aria2_web_pages": false, "click_n_load": false,
-            "video_subtitles": "", "video_auto_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
+            "video_subtitles": "", "video_auto_subtitles": false, "video_embed_subtitles": false, "video_sponsorblock": false, "video_cookie_file": "", "extract_archives": false,
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true,

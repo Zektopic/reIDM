@@ -60,7 +60,8 @@
 //      where a page gives nothing away, the button and the popup offer the video by its page, in a
 //      feed by its post, and never by an address a page made up;
 //      the button can be closed for a video and for a site, is an icon on a small video or by choice,
-//      goes in full screen, and can be off.
+//      goes in full screen, and can be off;
+//      a dubbed video's sound is picked by its language.
 //  18. links: one whose file type has a long name is taken on click; the server's name for a file is
 //      the one it gets, unless the user or the page gave it another; the links in a selection go to
 //      reIDM, one at once, several through the grabber; a cookie that the browser keeps apart per site
@@ -315,6 +316,12 @@ window.ytInitialPlayerResponse = ${JSON.stringify(ytPlayer('AAAAAAAAAAA', 'Video
 window.toB = () => { history.pushState({}, '', '/yt?v=BBBBBBBBBBB'); document.title = 'Video B - YouTube'; return fetch('/youtubei/v1/player', { method: 'POST' }).then(r => r.json()); };
 window.toC = () => { history.pushState({}, '', '/yt?v=CCCCCCCCCCC'); document.title = 'Video C - YouTube'; };
 </script><video id="player" style="display:block;width:640px;height:360px"></video>`;
+// A dubbed video: each quality of its sound once for each language, the original not first.
+const dubbed = [['de.3', 'German', false], ['en-US.4', 'English (United States) original', true], ['fil.10', 'Filipino', false]].flatMap(([id, displayName, audioIsDefault]) => [251, 140].map((itag) => (
+  { itag, mimeType: itag === 251 ? 'audio/webm; codecs="opus"' : 'audio/mp4; codecs="mp4a.40.2"', bitrate: itag === 251 ? 130000 : 129000, audioTrack: { id, displayName, audioIsDefault } })));
+const YT_DUB = `<!doctype html><title>Dubbed - YouTube</title><script>
+window.ytInitialPlayerResponse = ${JSON.stringify({ videoDetails: { videoId: 'DDDDDDDDDDD', title: 'Dubbed' }, streamingData: { adaptiveFormats: [{ itag: 137, mimeType: 'video/mp4; codecs="avc1.640028"', qualityLabel: '1080p', height: 1080 }, ...dubbed] } })};
+</script><video style="display:block;width:640px;height:360px"></video>`;
 // Lots of images and scripts, none of them media (M5).
 const BUSY = `<!doctype html><title>busy</title>${Array.from({ length: 60 }, (_, i) => `<img src="/img/icon.svg?${i}" width=4>`).join('')}`;
 
@@ -354,7 +361,7 @@ const site = http.createServer((req, res) => {
   }
   log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
   if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
-  const page = { '/safety': SAFETY, '/links': LINKS, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
+  const page = { '/safety': SAFETY, '/links': LINKS, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/yt-dub': YT_DUB, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
     '/closed': CLOSED, '/feed': FEED, '/clip/7': CLOSED, '/framed': `<!doctype html><title>framed</title><iframe src="${OTHER}/clip/7" width="700" height="420"></iframe>`,
     '/small': CLOSED.replace('480px;height:270px', '320px;height:180px'),
     '/framing': `<!doctype html><title>framing</title><iframe src="${OTHER}/kept?v=yes"></iframe>`,
@@ -1448,6 +1455,32 @@ async function videoChecks() {
   await pastedChecks();
   await pageVideoChecks();
   await buttonChecks();
+  await dubChecks();
+}
+
+/** A dubbed video: the language of the sound is picked above the qualities, and goes with whichever is taken. */
+async function dubChecks() {
+  await openPage(`${onRoot()}/yt-dub?v=DDDDDDDDDDD`);
+  await openPicker();
+  const PANEL = `[...document.documentElement.children].find((e) => e.__wrap).__wrap.querySelector('.panel')`;
+  const look = () => inContentScript(`(() => { const p = ${PANEL}; const s = p.querySelector('select'); return { rows: [...p.querySelectorAll('.row .q')].map((r) => r.textContent), sounds: s && [...s.options].map((o) => o.textContent), on: s && s.value }; })()`);
+  const first = await look();
+  check('a dubbed video: its languages once each, the original first, and only that one’s sound', JSON.stringify(first) === JSON.stringify({ rows: ['Best', '1080p', '130k', '129k'], sounds: ['English (United States) original', 'Filipino', 'German'], on: 'en-US' }), JSON.stringify(first));
+  await inContentScript(`(() => { const s = ${PANEL}.querySelector('select'); s.value = 'de'; s.dispatchEvent(new Event('change')); return true; })()`);
+  const de = await look();
+  check('another language stays picked, with as many rows', !!de && de.on === 'de' && de.rows.length === 4, JSON.stringify(de));
+  // What the rows send: the worker takes a YouTube download only from YouTube, so it is asked in its place.
+  await inContentScript(`(() => { const send = chrome.runtime.sendMessage; globalThis.__said = []; chrome.runtime.sendMessage = (m, ...r) => (m && m.type === 'download-format' ? (globalThis.__said.push(m), Promise.resolve({ ok: true })) : send.call(chrome.runtime, m, ...r)); for (const r of ${PANEL}.querySelectorAll('.row')) if (/^(Best|1080p|130k)/.test(r.textContent)) r.click(); return true; })()`);
+  await sleep(300);
+  const said = (await inContentScript('globalThis.__said')) || [];
+  check('every row says the language', said.length === 3 && said.every((m) => m.format.lang === 'de'), JSON.stringify(said.map((m) => m.format)));
+  for (const m of said) {
+    const before = await ids();
+    await inWorker(`reidm.downloadFormat(${JSON.stringify(m)}, { url: 'https://www.youtube.com/watch?v=DDDDDDDDDDD' }).then(() => true)`);
+    const got = await added(before);
+    check(`reIDM is asked for the German sound: ${m.format.quality || 'Best'}`, !!got && got.request.media.audio_lang === 'de', JSON.stringify(got && got.request.media));
+    await deleteItem(got);
+  }
 }
 
 /** The sound of a stream, and its picture, are asked for together. */

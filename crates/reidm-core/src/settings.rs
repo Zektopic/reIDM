@@ -411,6 +411,9 @@ pub struct Settings {
     /// With `video_subtitles`: the site's automatic subtitles too, where there are no others.
     #[serde(default)]
     pub video_auto_subtitles: bool,
+    /// Put `video_subtitles` into the video, instead of beside it (needs ffmpeg).
+    #[serde(default)]
+    pub video_embed_subtitles: bool,
     /// Cut sponsor segments out of YouTube videos (SponsorBlock; needs ffmpeg).
     #[serde(default)]
     pub video_sponsorblock: bool,
@@ -602,6 +605,7 @@ impl Settings {
             click_n_load: false,
             video_subtitles: String::new(),
             video_auto_subtitles: false,
+            video_embed_subtitles: false,
             video_sponsorblock: false,
             video_default: VideoDefault::default(),
             video_metadata: true,
@@ -886,6 +890,9 @@ impl Settings {
         if let Some(v) = patch.video_auto_subtitles {
             self.video_auto_subtitles = v;
         }
+        if let Some(v) = patch.video_embed_subtitles {
+            self.video_embed_subtitles = v;
+        }
         if let Some(v) = patch.video_sponsorblock {
             self.video_sponsorblock = v;
         }
@@ -1049,6 +1056,8 @@ pub struct SettingsPatch {
     pub video_subtitles: Option<String>,
     #[serde(default)]
     pub video_auto_subtitles: Option<bool>,
+    #[serde(default)]
+    pub video_embed_subtitles: Option<bool>,
     #[serde(default)]
     pub video_sponsorblock: Option<bool>,
     /// The whole of it.

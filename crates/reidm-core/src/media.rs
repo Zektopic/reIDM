@@ -42,6 +42,10 @@ pub struct Media {
     /// [`output_template`]); the video's title and id when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The language of the sound, for a video dubbed in several (`de`, `pt-BR`); the one it was made in
+    /// when `None`, or when it has none in that language. See [`in_language`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_lang: Option<String>,
 }
 
 /// The containers [`Media::container`] may name. MKV holds every codec; MP4 and WebM are
@@ -173,6 +177,44 @@ pub fn audio_selector(audio: &str) -> String {
         // FLAC is made from the best there is; nothing on the web serves it.
         _ => "bestaudio/best".into(),
     }
+}
+
+/// The sound's language in `s`, checked: one code of letters and digits, with `-` between its parts.
+pub fn sound_language(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty() && s.len() <= 20 && s.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))).then(|| s.to_string())
+}
+
+/// `format`, with the sound in language `lang` before anything else: each of its choices that has sound
+/// is tried in that language first, then all of them as they were, so that a video without it still
+/// comes. `lang` is one that [`sound_language`] let through.
+pub fn in_language(format: &str, lang: &str) -> String {
+    // `de` is also `de-DE`, but `fi` isn't `fil`: the whole code, or its first parts.
+    let spoken = format!("[language~='(?i)^{lang}(-|$)']");
+    let choices: Vec<&str> = format.split('/').collect();
+    let mut alts: Vec<String> = Vec::new();
+    for c in &choices {
+        let (picture, sound) = match c.rsplit_once('+') {
+            // `bestvideo*` may be one with sound of its own, in another language, which yt-dlp then keeps
+            // instead of the sound beside it.
+            Some((p, s)) => (format!("{}+", p.replace('*', "")), s),
+            None => (String::new(), *c),
+        };
+        let what = sound.split('[').next().unwrap_or("");
+        let in_it = if what.starts_with(|c: char| c.is_ascii_digit()) {
+            // YouTube gives every dub the same number, and yt-dlp tells them apart as `251-0`, `251-1`…
+            format!("{picture}ba*[format_id~='^{what}(-|$)']{spoken}")
+        } else if ["bestaudio", "ba", "bestaudio*", "ba*", "best", "b", "best*", "b*"].contains(&what) {
+            format!("{picture}{sound}{spoken}")
+        } else {
+            continue; // a picture alone
+        };
+        if !alts.contains(&in_it) {
+            alts.push(in_it);
+        }
+    }
+    alts.extend(choices.iter().map(|c| c.to_string()));
+    alts.join("/")
 }
 
 /// One video of a playlist.
@@ -349,18 +391,29 @@ pub struct VideoExtras {
     pub sponsorblock: bool,
     /// Put the title, artist and chapters into the file, and the cover into music.
     pub metadata: bool,
+    /// Put the subtitles into the video instead of beside it. Sound alone keeps them beside it.
+    pub embed_subtitles: bool,
 }
 
 impl VideoExtras {
     pub fn from_settings(s: &Settings) -> VideoExtras {
-        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock, metadata: s.video_metadata }
+        VideoExtras { subtitles: subtitle_languages(&s.video_subtitles), auto_subtitles: s.video_auto_subtitles, sponsorblock: s.video_sponsorblock, metadata: s.video_metadata, embed_subtitles: s.video_embed_subtitles }
     }
 
     /// yt-dlp's arguments for them. `cut`: SponsorBlock may cut (a YouTube video, with ffmpeg).
-    pub fn args(&self, cut: bool) -> Vec<String> {
+    /// `inside`: the container of a video that the subtitles go into (`None` when it is yt-dlp's choice);
+    /// nothing goes in without it.
+    pub fn args(&self, cut: bool, inside: Option<Option<&str>>) -> Vec<String> {
         let mut a = Vec::new();
         if !self.subtitles.is_empty() {
-            a.extend(["--write-subs".to_string(), "--sub-langs".to_string(), self.subtitles.join(","), "--sub-format".to_string(), "srt/vtt/best".to_string()]);
+            // WebM holds only WebVTT, and it is what yt-dlp often chooses; elsewhere SRT is the one
+            // everything reads.
+            let kinds = if inside.is_some_and(|c| !matches!(c, Some("mkv" | "mp4"))) { "vtt/srt/best" } else { "srt/vtt/best" };
+            a.extend(["--write-subs".to_string(), "--sub-langs".to_string(), self.subtitles.join(","), "--sub-format".to_string(), kinds.to_string()]);
+            if inside.is_some() {
+                // Once they are in the video the files beside it go, which yt-dlp keeps otherwise.
+                a.extend(["--embed-subs", "--compat-options", "no-keep-subs"].map(String::from));
+            }
             if self.auto_subtitles {
                 a.push("--write-auto-subs".into());
             }
@@ -1208,12 +1261,17 @@ impl Manager {
         if media.subtitles_only && extras.subtitles.is_empty() {
             extras.subtitles = vec!["en.*".into(), "en".into()];
         }
+        let format = match media.audio_lang.as_deref().and_then(sound_language) {
+            Some(l) => in_language(&media.format, &l),
+            None => media.format.clone(),
+        };
         let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.subtitles_only);
         let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
         // What is known of the video goes into the file, until that has failed for it once.
         let mut embed = extras.metadata && !media.subtitles_only;
+        extras.embed_subtitles &= !extras.subtitles.is_empty() && !media.subtitles_only && !sound_only(&media);
         // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
-        let merging = embed || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
+        let merging = embed || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1304,7 +1362,7 @@ impl Manager {
                     cmd.args(["--convert-subs", "srt"]);
                 }
             } else {
-                cmd.args(["-f", &media.format]).args(["--merge-output-format", container.unwrap_or("mp4/webm/mkv")]);
+                cmd.args(["-f", &format]).args(["--merge-output-format", container.unwrap_or("mp4/webm/mkv")]);
                 // One format alone (no joining) is put into that container too.
                 if let (Some(c), Some(_)) = (container, &ffmpeg) {
                     cmd.args(["--remux-video", c]);
@@ -1341,7 +1399,7 @@ impl Manager {
                 }
             }
             // Nothing to cut when there is no video.
-            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only));
+            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only, (extras.embed_subtitles && ffmpeg.is_some()).then_some(container)));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
             if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
                 cmd.args(["--referer", r]);
@@ -1426,9 +1484,10 @@ impl Manager {
                 }
                 Ended::Failed { stderr, code, progressed } => {
                     // The video is there; what to put into it, or its container, was the trouble.
-                    if embed && stderr.iter().any(|l| l.starts_with("ERROR: Postprocessing")) {
-                        tracing::info!("download {id}: {}; carrying on without its cover and title", explain(&stderr, code));
+                    if (embed || extras.embed_subtitles) && stderr.iter().any(|l| l.starts_with("ERROR: Postprocessing")) {
+                        tracing::info!("download {id}: {}; carrying on without its cover and title, and with subtitles beside it", explain(&stderr, code));
                         embed = false;
+                        extras.embed_subtitles = false;
                         continue;
                     }
                     // Partway through: most often the video's addresses expired, or a
@@ -1780,6 +1839,19 @@ mod tests {
         assert_eq!(selector(Some(1080), VideoCodec::H264), "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best");
         for a in AUDIO_FORMATS {
             assert!(valid_format(&audio_selector(a)));
+        }
+    }
+
+    #[test]
+    fn a_sound_language_comes_before_every_other_choice_and_leaves_them_all() {
+        let de = "[language~='(?i)^de(-|$)']";
+        assert_eq!(in_language("bestvideo*+bestaudio/best", "de"), format!("bestvideo+bestaudio{de}/best{de}/bestvideo*+bestaudio/best"));
+        // A quality picked by its number: a dub has the same one, with another number after it.
+        assert_eq!(in_language("137+bestaudio[ext=m4a]/137+251", "de"), format!("137+bestaudio[ext=m4a]{de}/137+ba*[format_id~='^251(-|$)']{de}/137+bestaudio[ext=m4a]/137+251"));
+        assert_eq!(in_language("bestvideo[height<=720]/bestvideo", "de"), "bestvideo[height<=720]/bestvideo", "a picture without sound has no language");
+        assert_eq!(sound_language(" pt-BR ").as_deref(), Some("pt-BR"));
+        for bad in ["", "de']/x", "-de", "de-", "a b", "en.*"] {
+            assert_eq!(sound_language(bad), None, "{bad:?}");
         }
     }
 

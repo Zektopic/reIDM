@@ -262,6 +262,8 @@ choice to [yt-dlp](https://github.com/yt-dlp/yt-dlp), which keeps up with YouTub
 - The list starts with **Best**: yt-dlp's own choice of the best picture and sound, which works
   even before the page has shown its list for that video. After moving to another video, the list
   is always that video's, never the previous one's.
+- A video dubbed in several languages has a **Sound** list on top: the language picked there goes with whichever row
+  you take (reIDM 0.32 or later; an earlier one takes the original).
 - The toolbar popup offers the video on a YouTube page as one row, in the quality set in reIDM's Options ›
   Downloads › *Videos*: the best there is, unless you changed it. Pasted links and the right-click menu
   follow it too.

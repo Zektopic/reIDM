@@ -207,6 +207,8 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
+- **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
+  keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
   padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
   A name another file has already gets the video's id and format added.
@@ -218,11 +220,15 @@ the playlist inside `Video` (or `Music`, for sound only).
 quality and it appears in the list, named after the video. reIDM fetches them with yt-dlp, which
 it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube)). They stop and
 resume like any download; *Refresh download address* doesn't apply to them, because yt-dlp finds
-the address afresh each time. Properties shows the format that was asked for.
+the address afresh each time. Properties shows the format that was asked for. A video **dubbed in several languages** has
+a **Sound** list above its qualities, the original first; what you pick goes with whichever quality you take.
 
-**For every video**, Options › Advanced has three more: *Save videos' subtitles in these
+**For every video**, Options › Advanced has four more: *Save videos' subtitles in these
 languages* (language codes such as `en, de, pt-BR`; the subtitle files go beside the video),
-*… and automatic subtitles where there are none* (YouTube's machine captions), and *Cut sponsor
+*… and automatic subtitles where there are none* (YouTube's machine captions),
+*… inside the video, not beside it* (one file with a track for each language, which players list by name; needs
+ffmpeg. MKV takes every kind, MP4 and WebM only text ones. What doesn't go in, and the subtitles of sound alone, stays
+beside it), and *Cut sponsor
 segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-promotion and
 "like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
@@ -849,7 +855,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Introduce reIDM to sites as (User-Agent) | as your browser | for links that don't come from the browser, since many sites refuse a program they don't know. *As your browser* once reIDM's extension has been in touch; before that, by its own name. Videos: yt-dlp's own, unless you set one |
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
 | Extract archives when they finish | off | see [Archives](#archives) |
-| Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
+| Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |

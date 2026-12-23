@@ -215,6 +215,8 @@ pub struct PlaylistWindow {
     mkv: bool,
     /// Subtitle languages for every video (`en, de`); empty for Options' own.
     subtitles: String,
+    /// The language of every video's sound (`de`); empty for the one it was made in.
+    sound: String,
     /// How to name the files (`{n} - {title}`); empty for the video's title.
     name: String,
 }
@@ -305,12 +307,16 @@ impl PlaylistWindow {
                     }
                 });
                 // What every video gets, whatever its choice above.
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut self.mkv, "Save as MKV").on_hover_text("MKV holds every codec, with subtitles inside; MP4 plays in more places. Needs ffmpeg, which reIDM fetches on Windows; elsewhere, install it.");
                     ui.separator();
                     ui.label("Subtitles");
                     ui.add(egui::TextEdit::singleline(&mut self.subtitles).hint_text("as in Options").desired_width(110.0))
-                        .on_hover_text("Languages to save with each video, or alone with Subtitles only: en, de, pt-BR. Empty: Options › Advanced's.");
+                        .on_hover_text("Languages to save with each video, or alone with Subtitles only: en, de, pt-BR. Empty: Options › Advanced's, which also says whether they go into the video.");
+                    ui.separator();
+                    ui.label("Sound language");
+                    ui.add(egui::TextEdit::singleline(&mut self.sound).hint_text("original").desired_width(70.0))
+                        .on_hover_text("For videos dubbed in several languages: de, es, pt-BR. One without that language keeps its own. Empty: the language it was made in.");
                     ui.separator();
                     ui.label("Name files");
                     ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("{title}").desired_width(220.0))
@@ -453,6 +459,9 @@ impl PlaylistWindow {
             .filter(|(_, r)| r.on)
             .map(|(i, r)| {
                 let mut media = r.choice.media(container);
+                if let Some(l) = reidm_core::media::sound_language(&self.sound) {
+                    media["audio_lang"] = l.into();
+                }
                 if !self.subtitles.trim().is_empty() {
                     media["subtitles"] = self.subtitles.trim().into();
                 }

@@ -1884,6 +1884,9 @@ impl Manager {
             if m.audio.as_deref().is_some_and(|a| !media::AUDIO_FORMATS.contains(&a)) {
                 bail!("not an audio format reIDM converts to: {:?}", m.audio);
             }
+            if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
+                bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
+            }
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
         // The caller's name first (the browser's choice), then the server's, then the URL's.
