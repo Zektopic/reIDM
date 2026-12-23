@@ -61,11 +61,12 @@
 //      feed by its post, and never by an address a page made up;
 //      the button can be closed for a video and for a site, is an icon on a small video or by choice,
 //      goes in full screen, and can be off.
+//  18. links: one whose file type has a long name is taken on click.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
 // REIDM_ONLY_GRABBER=1 runs check 9 only, REIDM_ONLY_SAFETY=1 check 16 only, REIDM_ONLY_VIDEO=1 check
-// 17 only; KEEP=1 keeps the temporary profile and logs.
+// 17 only, REIDM_ONLY_LINKS=1 check 18 only; KEEP=1 keeps the temporary profile and logs.
 //
 // yt-dlp is a stand-in that notes what it was asked for: nothing here reaches the internet.
 //
@@ -176,6 +177,8 @@ const FILES = {
   '/dl/skipped': body(66 << 10, 39),
   '/files/skipped.zip': body(68 << 10, 40),
 };
+// Check 18.
+FILES['/files/model.safetensors'] = body(72 << 10, 41);
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
 const SLOW = { '/slow/a': body(600 << 10, 21), '/slow/b': body(700 << 10, 22), '/slow/lost': body(400 << 10, 33) };
@@ -222,6 +225,9 @@ const SAFETY = `<!doctype html><html><head><title>safety</title>
 <a id="next" href="/dl/next">next (the download after it)</a>
 <a id="skipped" href="${OTHER}/dl/skipped">skipped (started by a page on the never list)</a>
 <a id="skipped2" href="${OTHER}/files/skipped.zip">skipped.zip (the same, by its link)</a>
+</body></html>`;
+const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:block;margin:4px;font:14px sans-serif}</style></head><body>
+<a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
 </body></html>`;
 /** Two manifests made to take forever to read: openings that are never closed. */
 const EVIL = {
@@ -310,6 +316,7 @@ const GALLERY = `<!doctype html><html><head><title>gallery</title>
 <video src="/media/clip.mp4" poster="/img/poster.svg"><track src="/media/subs.vtt" srclang="en"></video>
 <a href="/files/doc.pdf">the manual</a>
 <a href="/files/app.zip">the app</a>
+<a href="/files/model.safetensors">the model</a>
 <a href="/about">about us</a>
 <script>fetch('/api/data.json').catch(() => {});</script>
 </body></html>`;
@@ -334,7 +341,7 @@ const site = http.createServer((req, res) => {
   }
   log.push({ method: req.method, path: u.pathname, range: req.headers.range, cookie: req.headers.cookie || '', mode: req.headers['sec-fetch-mode'] || '', site: req.headers['sec-fetch-site'] || '', referer: req.headers.referer || '' });
   if (u.pathname === '/safety' && u.searchParams.has('strict')) res.setHeader('Set-Cookie', 'strict=1; Path=/; SameSite=Strict');
-  const page = { '/safety': SAFETY, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
+  const page = { '/safety': SAFETY, '/links': LINKS, '/live': LIVE, '/spa/one': SPA, '/yt': YT, '/busy': BUSY, '/shadow': SHADOW, '/watch': '<!doctype html><title>a video page</title>',
     '/closed': CLOSED, '/feed': FEED, '/clip/7': CLOSED, '/framed': `<!doctype html><title>framed</title><iframe src="${OTHER}/clip/7" width="700" height="420"></iframe>`,
     '/small': CLOSED.replace('480px;height:270px', '320px;height:180px'),
     '/film/hls': FILM('/hls/split.m3u8'), '/film/dash': FILM('/dash/film.mpd') }[u.pathname];
@@ -794,7 +801,7 @@ async function grabberChecks() {
     return r && r.length ? r : null;
   });
   const shown = new Set((rows || []).map((u) => new URL(u).pathname));
-  for (const p of ['/img/big.svg', '/img/a-1080.svg', '/img/lazy.svg', '/img/bg.svg', '/img/poster.svg', '/img/card.svg', '/media/clip.mp4', '/media/subs.vtt', '/files/doc.pdf', '/files/app.zip']) {
+  for (const p of ['/img/big.svg', '/img/a-1080.svg', '/img/lazy.svg', '/img/bg.svg', '/img/poster.svg', '/img/card.svg', '/media/clip.mp4', '/media/subs.vtt', '/files/doc.pdf', '/files/app.zip', '/files/model.safetensors']) {
     check(`grabber lists ${p}`, shown.has(p));
   }
   check('grabber hides a 16 px icon by default', !shown.has('/img/icon.svg'));
@@ -1616,6 +1623,19 @@ async function buttonChecks() {
   await set({ videoButton: 'full' });
 }
 
+/** Check 18, with the dialog off unless a check says otherwise. */
+async function linkChecks() {
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  const types = await inWorker('REIDM_DEFAULTS.fileTypes');
+  await inWorker(`chrome.storage.sync.set({ fileTypes: '${types} SAFETENSORS' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await openPage(`${onRoot()}/links`);
+  await click('#long');
+  const got = await waitFor('model.safetensors in reIDM', async () => itemFor(await reidmItems(), '/files/model.safetensors'));
+  check('a type with a long name on the list: the link is taken on click', !!got && !browserRequested('/files/model.safetensors'));
+  await deleteItem(got);
+  await inWorker(`chrome.storage.sync.set({ fileTypes: '${types}' }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+}
+
 /** Check 16, with the dialog off unless a check says otherwise. */
 async function safetyChecks() {
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
@@ -1903,6 +1923,7 @@ async function main() {
   if (process.env.REIDM_ONLY_GRABBER) return grabberChecks();
   if (process.env.REIDM_ONLY_SAFETY) return safetyChecks();
   if (process.env.REIDM_ONLY_VIDEO) return videoChecks();
+  if (process.env.REIDM_ONLY_LINKS) return linkChecks();
 
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
@@ -2035,6 +2056,7 @@ async function main() {
   await videoButtonChecks();
   await safetyChecks();
   await videoChecks();
+  await linkChecks();
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
   // 7. reIDM stopped; the native host starts it

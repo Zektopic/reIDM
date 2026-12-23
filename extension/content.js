@@ -91,7 +91,7 @@
   });
 
   const extOf = (s) => {
-    const m = /\.([a-z0-9]{1,8})$/i.exec(String(s || '').split(/[?#]/)[0]);
+    const m = /\.([a-z0-9]{1,16})$/i.exec(String(s || '').split(/[?#]/)[0]);
     return m ? m[1].toUpperCase() : '';
   };
   const listed = (s) => {

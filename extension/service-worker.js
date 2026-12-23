@@ -123,8 +123,10 @@ function hostSkipped(url) {
   });
 }
 
+/** The type a name ends in. `.safetensors` and `.unitypackage` are long; longer than 16 is no type but
+ *  the likes of a checksum. */
 function extOf(name) {
-  const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || '').split(/[?#]/)[0]);
+  const m = /\.([a-z0-9]{1,16})$/i.exec(String(name || '').split(/[?#]/)[0]);
   return m ? m[1].toUpperCase() : '';
 }
 
@@ -137,7 +139,7 @@ function typeListed(name) {
 
 /** Files that run as programs. A page can start one without the user asking, and reIDM saves
  *  it without the browser's download protection, so these always get the dialog. */
-const PROGRAM_EXT = new Set('EXE MSI MSIX MSP APPX APPXBUNDLE BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
+const PROGRAM_EXT = new Set('EXE MSI MSIX MSIXBUNDLE MSP APPX APPXBUNDLE APPINSTALLER BAT CMD COM SCR PIF CPL HTA JS JSE VBS VBE WSF WSH PS1 PSM1 REG LNK JAR APK DMG PKG APP DEB RPM APPIMAGE FLATPAKREF RUN SH DESKTOP URL SCF MSC COMMAND XLL PY'.split(' '));
 /** By the name reIDM would save it under, which has no dots or spaces at its end. */
 const isProgram = (name) => {
   const m = /\.([a-z0-9]+)[\s.]*$/i.exec(String(name || ''));

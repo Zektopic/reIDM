@@ -42,7 +42,7 @@ const EXT = {
   image: 'jpg jpeg png gif webp avif svg bmp ico tif tiff heic heif jxl',
   document: 'pdf doc docx xls xlsx ppt pptx pps odt ods odp rtf txt csv epub mobi azw3 djvu chm md',
   archive: 'zip rar 7z tar gz tgz bz2 tbz xz txz zst lz lzma cab iso img dmg',
-  program: 'exe msi msix appx apk aab deb rpm pkg appimage jar bin run snap flatpakref',
+  program: 'exe msi msix msixbundle appx appxbundle appinstaller apk aab deb rpm pkg appimage jar bin run snap flatpak flatpakref',
   stream: 'm3u8 m3u mpd f4m ism',
   subtitle: 'srt vtt ass ssa sub ttml',
   page: 'html htm xhtml php asp aspx jsp cgi shtml',
@@ -146,7 +146,7 @@ function collectInFrame() {
 function extOf(url) {
   try {
     const last = new URL(url).pathname.split('/').pop() || '';
-    const m = /\.([a-z0-9]{1,10})$/i.exec(last);
+    const m = /\.([a-z0-9]{1,16})$/i.exec(last);
     return m ? m[1].toLowerCase() : '';
   } catch {
     return '';
