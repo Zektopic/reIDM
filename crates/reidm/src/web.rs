@@ -1494,7 +1494,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), ..Default::default() };
+    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)) };
     let r = if b.verify {
         app.mgr.add_checked(req, opts).await
     } else {

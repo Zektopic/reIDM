@@ -1337,9 +1337,10 @@ async function videoButtonChecks() {
   // Opening it lists what the page is actually playing; the hook answers with the element's
   // own source.
   await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); h.__wrap.querySelector('.btn').click(); return true; })()`);
+  // The page's own video is there at once; what its player offers follows when the page has answered.
   const listed = await waitFor('the video in the picker', async () => {
     const r = await look();
-    return r && r.panelHidden === false && r.rows.length ? r : null;
+    return r && r.panelHidden === false && r.rows.some((t) => /progressive/.test(t)) ? r : null;
   }, 20000);
   check('the picker lists the video the page plays', !!listed && listed.rows.some((t) => /progressive|\?/.test(t)), JSON.stringify(listed && listed.rows));
 
@@ -1371,7 +1372,7 @@ async function videoButtonChecks() {
   await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); h.__wrap.querySelector('.btn').click(); return true; })()`);
   const shList = await waitFor('the shadow video in the picker', async () => {
     const r = await look();
-    return r && r.panelHidden === false && r.rows.length ? r : null;
+    return r && r.panelHidden === false && r.rows.some((t) => /progressive/.test(t)) ? r : null;
   }, 20000);
   check('the picker lists a video inside a shadow root', !!shList && shList.rows.some((t) => /progressive|\?/.test(t)), JSON.stringify(shList && shList.rows));
 
@@ -1387,7 +1388,7 @@ async function videoButtonChecks() {
   await inContentScript(`(() => { const h = [...document.documentElement.children].find((e) => e.__wrap); h.__wrap.querySelector('.btn').click(); return true; })()`);
   const ytRows = await waitFor('the YouTube qualities in the picker', async () => {
     const r = await look();
-    return r && r.panelHidden === false && r.rows.length ? r : null;
+    return r && r.panelHidden === false && r.rows.some((t) => /360p/.test(t)) ? r : null;
   }, 20000);
   check('the picker lists the YouTube qualities, Best first', !!ytRows && /Best/.test(ytRows.rows[0]) && ytRows.rows.some((t) => /360p/.test(t)), JSON.stringify(ytRows && ytRows.rows));
 }
