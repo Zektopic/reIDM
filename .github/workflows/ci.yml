@@ -49,6 +49,8 @@ jobs:
       - run: node tools/mcp-test.mjs
   test:
     strategy:
+      # One system's failure says nothing about the others, and cancelling them hid what they had to say.
+      fail-fast: false
       matrix:
         include:
           - os: linux
