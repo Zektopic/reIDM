@@ -55,7 +55,8 @@ const dur=s=>!isFinite(s)||s<0?"–":s<60?Math.round(s)+"s":s<3600?Math.floor(s/
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(m,p,b){const r=await fetch("/api/downloads"+p,{method:m,headers:{"X-Reidm-Token":token||"","Content-Type":"application/json"},body:b?JSON.stringify(b):undefined});if(r.status===401){locked();throw new Error("This page is no longer let in: open it again with reidm ui.")}if(!r.ok)throw new Error(await r.text()||r.status);return r.status===204?null:r.json()}
 const act=(id,w)=>api("POST","/"+id+"/"+w).then(tick).catch(e=>alert(e.message));
-const del=(id,purge)=>{if(purge&&!confirm("Delete the file too?"))return;api("DELETE","/"+id+(purge?"?purge=true":"")).then(tick)};
+// What an unfinished download has so far goes with its entry.
+const del=(id,purge)=>{const i=items.find(x=>x.id===id),part=i&&i.status.state!=="Done"?i.downloaded:0;if(part?!confirm("It isn’t finished: the "+hum(part)+" it has so far will be deleted. Remove it?"):purge&&!confirm("Delete the file too?"))return;api("DELETE","/"+id+(purge?"?purge=true":"")).then(tick)};
 window.act=act;window.del=del;
 function render(){
   const st=i=>i.status.state;

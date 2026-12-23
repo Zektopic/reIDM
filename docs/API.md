@@ -210,8 +210,7 @@ files. `404` if there is no such download.
 
 Only `url` is required. `filename` overrides the server's name; `dir` the download folder;
 `later: true` puts it in the scheduled queue without starting it, and `"queue": 2` in
-[queue 2](#get-apiqueues) (`400` when there is no such queue). A `.torrent` file sent whole takes
-`later` only: `queue` and `dir` are ignored for it.
+[queue 2](#get-apiqueues) (`400` when there is no such queue).
 
 `"checksum": { "algo": "sha256", "value": "9f86d0…" }` (`md5`, `sha1`, `sha256` or `sha512`; hex,
 any case) is checked once the file is in place. A file that differs is **kept** and the download

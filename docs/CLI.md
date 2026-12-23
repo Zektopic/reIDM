@@ -111,8 +111,7 @@ reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
-them, and `--queue NAME` puts them in one of [your queues](#queue) (a `.torrent` file always goes to
-*Download Later*; `reidm queue move` moves it on).
+them, and `--queue NAME` puts them in one of [your queues](#queue).
 
 The page of a video on YouTube, Vimeo, TikTok, Instagram, Facebook, X and a few more, and a stream
 (`.m3u8`, `.mpd`), are downloaded as the video; `--no-video` saves what the address itself answers
