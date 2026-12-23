@@ -211,7 +211,7 @@ pub struct HeightInfo {
 const MAX_ANSWER: usize = 64 << 20;
 
 /// Run yt-dlp for information only (`-J`), and parse what it prints.
-async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
+pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
     let exe = ytdlp(&m.http(), &data_dir).await?;

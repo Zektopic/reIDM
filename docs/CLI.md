@@ -381,7 +381,8 @@ reidm feed check [FEED]                         # every feed when none is named
 reidm feed preview URL [--include WORDS] [--exclude WORDS]
 ```
 
-Watches RSS and Atom feeds and downloads each new entry whose title matches: every word of
+Watches RSS and Atom feeds, and YouTube channels and playlists by the address of their page, and
+downloads each new entry whose title matches: every word of
 `--include` (commas between words; `a|b` for either) and none of `--exclude`, any case. New
 entries go into *Download Later* by default, into another queue with `--queue NAME`, or start at
 once with `--queue now`. `FEED` is a feed's name or number. `add` names the feed after its own

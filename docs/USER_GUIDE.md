@@ -566,7 +566,8 @@ a terminal: [`reidm gallery`](CLI.md#gallery).
 **Tasks › RSS feeds…** watches feeds — a podcast, a project's releases, a torrent site's feed — and
 downloads each new entry whose title matches. **New feed**, then:
 
-- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`).
+- **Address**: the feed's address (RSS or Atom; it usually ends in `.xml`, `/feed` or `/rss`), or the
+  page of a **YouTube channel or playlist**, whose new videos then arrive by themselves.
 - **Titles with**: words the title must all contain, separated by commas, any case; `1080p|720p`
   means either. Empty takes every entry.
 - **But not**: words none of which the title may contain (`trailer, cam`).
@@ -583,7 +584,8 @@ then on each entry is taken once, even across restarts. One that can't be added 
 its folder's drive isn't there, is tried again at the next check. The window shows when each feed was last
 checked, why the last check failed if it did, and what it took. An entry's enclosure (the file a
 podcast episode is), magnet link or media link is downloaded rather than its web page; magnet and
-`.torrent` links become torrents. From a terminal: [`reidm feed`](CLI.md#feed).
+`.torrent` links become torrents, and a link to a video's page the video, in the quality set in Options.
+YouTube's feeds list the newest 15 videos: for the older ones use **Add YouTube playlist…**. From a terminal: [`reidm feed`](CLI.md#feed).
 
 ## Remote control from a phone
 

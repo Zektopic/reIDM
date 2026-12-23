@@ -999,6 +999,7 @@ pub(crate) fn feed_list(mgr: &Manager) -> serde_json::Value {
             let mut v = serde_json::to_value(f).unwrap_or_default();
             v["title"] = st.title.into();
             v["checked"] = st.checked.into();
+            v["source"] = st.source.clone().into();
             v["error"] = st.error.into();
             v["taken"] = serde_json::to_value(&st.taken).unwrap_or_default();
             v

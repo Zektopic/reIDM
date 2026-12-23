@@ -250,3 +250,26 @@ async fn a_feed_of_thousands_is_new_only_once() {
         assert_eq!(m.check_feed(1).await.unwrap().added, added);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_sites_feed_brings_videos_not_web_pages() {
+    let dir = Dir(std::env::temp_dir().join(format!("reidm-feeds-videos-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let m = open(&dir.0);
+    let (base, pages) = serve();
+    // As YouTube writes them.
+    let entry = |id: &str| format!(r#"<entry><id>yt:video:{id}</id><yt:videoId>{id}</yt:videoId><title>Video {id}</title><link rel="alternate" href="https://www.youtube.com/watch?v={id}"/>
+<published>2026-12-20T10:00:00+00:00</published><media:group><media:title>Video {id}</media:title>
+<media:content url="https://www.youtube.com/v/{id}?version=3" type="application/x-shockwave-flash" width="640" height="390"/></media:group></entry>"#);
+    let feed_of = |entries: &[&str]| format!(r#"<?xml version="1.0"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom"><title>A channel</title>{}</feed>"#, entries.iter().map(|e| entry(e)).collect::<String>()).into_bytes();
+    let url = format!("{base}/videos.xml");
+    pages.lock().unwrap().insert("/videos.xml".into(), feed_of(&["aaaaaaaaaaa"]));
+    m.update_settings(SettingsPatch { feeds: Some(vec![FeedDef { include: String::new(), exclude: String::new(), queue: Some(1), ..feed(1, &url) }]), ..Default::default() }).unwrap();
+    assert!(m.check_feed(1).await.unwrap().first);
+    pages.lock().unwrap().insert("/videos.xml".into(), feed_of(&["bbbbbbbbbbb", "aaaaaaaaaaa"]));
+    assert_eq!(m.check_feed(1).await.unwrap().added, 1);
+    let list = m.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].request.url, "https://www.youtube.com/watch?v=bbbbbbbbbbb", "the video's page, not the Flash player's address");
+    assert!(list[0].request.media.is_some(), "fetched as the video");
+}

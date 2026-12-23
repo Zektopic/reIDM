@@ -894,12 +894,14 @@ gallery-dl can't read the page, with its reason. Listing a big profile can take 
 
 ## RSS feeds
 
-From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once.
+From 0.17. Feeds are made, changed and deleted with the `feeds` [setting](#settings), all at once. A
+feed's `url` may also be the page of a YouTube channel or playlist (from 0.31): reIDM finds its feed.
 
 #### `GET /api/feeds`
 
 Each feed as set, with what it last did: `title` (the feed's own), `checked` (Unix seconds, or
-`null`), `error` (why the last check failed, or `null`) and `taken` (the last 20 entries it added,
+`null`), `error` (why the last check failed, or `null`), `source` (the feed's own address, when `url` is
+a YouTube page) and `taken` (the last 20 entries it added,
 newest first: `title`, `url`, `id`, `error`, `at`).
 
 #### `POST /api/feeds/{id}/check` · `POST /api/feeds/all/check`
