@@ -14,6 +14,7 @@ reidm <command> [options]
 | [`add`](#add) | yes | queue addresses |
 | [`batch`](#batch) | yes | queue a numbered or lettered series |
 | [`import`](#import) | yes | queue a list of addresses, or bring back a whole list |
+| [`backup`](#backup), [`restore`](#restore) | yes | everything in one file, to keep or for another computer |
 | [`export`](#export) | no¹ | write the list as addresses, or whole (`--full`) |
 | [`list`](#list) | no¹ | show the downloads |
 | [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
@@ -22,6 +23,7 @@ reidm <command> [options]
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`rule`](#rule) | yes | folders and queues by site and name |
 | [`sign-in`](#sign-in) | yes | user names and passwords for sites that ask for them |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
 | [`gallery`](#gallery) | yes | every image of a gallery, album or profile, through gallery-dl |
@@ -218,6 +220,25 @@ scheduled queue, not started), *Done* and *Failed*.
 It asks the service for the live list, in order of number. When the service isn't running it
 reads the list as last saved instead.
 
+### `backup`
+
+```text
+reidm backup FILE [--unfinished]
+```
+
+The list, options, queues, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
+have so far too. Passwords, tokens and cookies are left out, as are the options that belong to one computer
+(proxy, remote control, aria2 RPC). An existing file is never overwritten.
+
+### `restore`
+
+```text
+reidm restore FILE [--list-only]
+```
+
+Adds a backup's downloads to the list, the unfinished ones paused; nothing in the list is replaced. Its
+options replace those here, queues, rules and feeds are added, unless `--list-only` is given.
+
 ### `export`
 
 ```text
@@ -327,6 +348,26 @@ reidm cookies                   # which sites get the browser's sign-in cookies
 reidm cookies only example.com example.org
 reidm cookies except tracker.example
 reidm cookies all|none
+```
+
+### `rule`
+
+```text
+reidm rule                          # the rules, numbered
+reidm rule add [--site SITE] [--name PATTERN] [--dir FOLDER] [--queue QUEUE] [--at N]
+reidm rule remove N
+```
+
+The first rule that fits a new download decides its folder and queue; what none fits is sorted by type as
+ever. `--site` is where the file is or the page it came from, subdomains included; `--name` a pattern such as
+`*S??E??*` (in quotes, or the shell reads it) or a word that is in the name. A rule with neither `--dir` nor
+`--queue` is an exception to those below it.
+
+```console
+$ reidm rule add --site uni.example --dir ~/Study
+rule 1 added
+$ reidm rule add --name '*.iso' --queue Night
+rule 2 added
 ```
 
 ### `sign-in`

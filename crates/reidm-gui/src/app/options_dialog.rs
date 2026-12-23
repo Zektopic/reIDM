@@ -431,6 +431,10 @@ impl App {
             }
         });
         caption(ui, p, "The extension hands the browser's downloads to reIDM.");
+        let mut starts = !self.prefs.quit_until_opened;
+        ui.checkbox(&mut starts, "A download in the browser starts reIDM again after I quit it");
+        self.prefs.quit_until_opened = !starts;
+        caption(ui, p, "Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser.");
 
         section(ui, "Updates");
         ui.horizontal(|ui| {
@@ -438,6 +442,7 @@ impl App {
                 asked.check_updates = true;
             }
         });
+        ui.checkbox(&mut self.prefs.look_for_updates, "Look for a new version when reIDM opens");
         caption(ui, p, "Asks GitHub for the newest release; nothing is downloaded or installed by itself.");
 
         section(ui, tr("Language"));
@@ -480,6 +485,56 @@ impl App {
         });
         if let Some((name, start)) = pick {
             self.picker.open(&self.ctx, PickFor::CategoryDir(name), Ask::Folder { start });
+        }
+        self.rules_part(ui, p);
+    }
+
+    /// Folders and queues by site and name.
+    fn rules_part(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let (queues, start) = (self.named_queues(), self.options.form.dir.clone());
+        let Some(list) = &mut self.options.form.rules else { return };
+        section(ui, "Rules by site and name");
+        let (mut drop, mut up, mut pick) = (None, None, None);
+        if !list.is_empty() {
+            egui::Grid::new("rules").num_columns(6).spacing(Vec2::new(6.0, 6.0)).show(ui, |ui| {
+                for (i, r) in list.iter_mut().enumerate() {
+                    ui.add_sized(Vec2::new(110.0, 22.0), egui::TextEdit::singleline(&mut r.site).hint_text("any site"));
+                    ui.add_sized(Vec2::new(100.0, 22.0), egui::TextEdit::singleline(&mut r.name).hint_text("any name"));
+                    ui.add_sized(Vec2::new(150.0, 22.0), egui::TextEdit::singleline(&mut r.folder).hint_text("folder by type"));
+                    if ui.button("…").on_hover_text("Choose the folder").clicked() {
+                        pick = Some((i, if r.folder.is_empty() { start.clone() } else { r.folder.clone() }));
+                    }
+                    let name = |q: u32| if q == 1 { tr("Download Later").to_string() } else { queues.iter().find(|(id, _)| *id == q).map_or_else(|| format!("queue {q}"), |(_, n)| n.clone()) };
+                    egui::ComboBox::from_id_salt(("rule-queue", i)).width(100.0).selected_text(r.queue.map_or("at once".into(), name)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.queue, None, "at once");
+                        for q in std::iter::once(1).chain(queues.iter().map(|(id, _)| *id)) {
+                            ui.selectable_value(&mut r.queue, Some(q), name(q));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(i > 0, egui::Button::new("Up")).on_hover_text("Before the rule above it").clicked() {
+                            up = Some(i);
+                        }
+                        if ui.button(tr("Remove")).clicked() {
+                            drop = Some(i);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(i) = up {
+            list.swap(i, i - 1);
+        }
+        if let Some(i) = drop {
+            list.remove(i);
+        }
+        if ui.button("Add a rule…").clicked() {
+            list.push(Default::default());
+        }
+        caption(ui, p, "The first rule that fits a new download decides, before sorting by type. Site: example.com, its subdomains included; where the file is, or the page it came from. Name: *S??E??* or a word in it. A queue makes it wait there. One with neither folder nor queue is an exception to those below.");
+        if let Some((i, start)) = pick {
+            self.picker.open(&self.ctx, PickFor::RuleDir(i), Ask::Folder { start });
         }
     }
 
@@ -718,6 +773,15 @@ impl App {
         if self.tray_available == Some(true) {
             ui.add_enabled_ui(self.prefs.tray, |ui| {
                 ui.checkbox(&mut self.prefs.minimize_to_tray, "Minimising the window hides it in the notification area too");
+                ui.horizontal(|ui| {
+                    ui.label("Icon in the notification area");
+                    let shown = TrayLook::ALL.iter().find(|(l, _)| *l == self.prefs.tray_look).map_or("In colour", |(_, n)| n);
+                    egui::ComboBox::from_id_salt("tray-look").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        for (l, name) in TrayLook::ALL {
+                            ui.selectable_value(&mut self.prefs.tray_look, l, name);
+                        }
+                    });
+                });
             });
         }
         ui.checkbox(&mut self.prefs.notify_failures, "Say so when a download fails, as when one finishes");
@@ -725,16 +789,16 @@ impl App {
         let mut pick_temp = None;
         let temp_default = reidm_core::default_data_dir().join("parts").to_string_lossy().into_owned();
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text(temp_default.as_str()).desired_width(400.0));
+            ui.add(egui::TextEdit::singleline(&mut f.temp).hint_text("on the drive each download is for").desired_width(400.0));
             if ui.button(tr("Browse…")).clicked() {
                 let start = if f.temp.is_empty() { temp_default.clone() } else { f.temp.clone() };
                 pick_temp = Some(start);
             }
-            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the folder in reIDM's data folder").clicked() {
+            if ui.add_enabled(!f.temp.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the drive each download is for").clicked() {
                 f.temp.clear();
             }
         });
-        label(ui, p, "Unfinished downloads wait here and move to their folder when complete, so the download folder only ever holds finished files. On another drive, the move is a copy.");
+        label(ui, p, "Unfinished downloads wait here and move to their folder when complete, so the download folder only ever holds finished files. With none chosen, they wait in reIDM's data folder, or for another drive in a hidden folder there, and are never copied. From a folder chosen here to another drive, the move is a copy.");
         if let Some(start) = pick_temp {
             self.picker.open(&self.ctx, PickFor::TempDir, Ask::Folder { start });
         }

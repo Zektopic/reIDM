@@ -61,6 +61,15 @@ impl App {
                             ui.close();
                         }
                         ui.separator();
+                        if ui.button(tr("Back up…")).clicked() {
+                            self.ask_backup();
+                            ui.close();
+                        }
+                        if ui.button(tr("Restore a backup…")).clicked() {
+                            self.ask_restore();
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button(tr("Site Grabber…")).clicked() {
                             self.open_grabber();
                             ui.close();

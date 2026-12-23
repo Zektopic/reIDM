@@ -100,6 +100,8 @@ pub struct Item {
     pub added: u64,
     pub last_try: Option<u64>,
     pub finished_at: Option<u64>,
+    /// The server's date for the file.
+    pub server_date: Option<u64>,
     pub resumable: bool,
     /// This download's own speed cap, bytes per second.
     pub speed_limit: Option<u64>,
@@ -162,6 +164,8 @@ struct RowWire {
     #[serde(default)]
     finished_at: Option<u64>,
     #[serde(default)]
+    server_date: Option<u64>,
+    #[serde(default)]
     resumable: bool,
     #[serde(default)]
     speed_limit: Option<u64>,
@@ -220,6 +224,7 @@ impl From<RowWire> for Item {
             added: w.added,
             last_try: w.last_try,
             finished_at: w.finished_at,
+            server_date: w.server_date,
             resumable: w.resumable,
             speed_limit: w.speed_limit,
             scheduled: w.scheduled,
@@ -292,6 +297,16 @@ impl Item {
     /// The folder its file is in; for a torrent, the one its files are in.
     pub fn folder(&self) -> &str {
         &self.folder
+    }
+
+    /// Whether it is a film or music that can be played before it is finished: a file from a web
+    /// server. What yt-dlp or a torrent puts together is only whole at the end.
+    pub fn can_play(&self) -> bool {
+        self.status != Status::Done
+            && self.torrent.is_none()
+            && self.request.media.is_none()
+            && self.request.url.starts_with("http")
+            && matches!(reidm_core::Category::of(self.file_name()), reidm_core::Category::Video | reidm_core::Category::Music)
     }
 
     /// What there is of it on the disk: the file, or the folder of a torrent with several.
@@ -512,6 +527,9 @@ pub struct Settings {
     pub min_free_space_mib: Option<u64>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// Folders and queues by site and name; `None` from a service that knows none (before 0.31).
+    #[serde(default)]
+    pub rules: Option<Vec<reidm_core::rules::Rule>>,
     /// The sites a user name and password are saved for; `None` from a service that saves none.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,
@@ -567,6 +585,8 @@ pub struct Settings {
     pub torrent_watch_dir: Option<String>,
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
+    #[serde(default)]
+    pub keep_server_date: Option<bool>,
     #[serde(default)]
     pub mark_downloads: Option<bool>,
     #[serde(default)]

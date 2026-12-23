@@ -223,15 +223,7 @@ impl Manager {
             return Ok(false);
         }
 
-        let part = self.part_for(&item);
-        if item.part.as_ref() != Some(&part) {
-            if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
-                slot.part = Some(part.clone());
-            }
-        }
-        if let Some(d) = part.parent() {
-            tokio::fs::create_dir_all(d).await?;
-        }
+        let part = self.begin_part(&mut item).await?;
         // Several connections, as for a web download: when the file is big enough, more than one
         // is allowed (and the server hasn't been seen to refuse them), and the server resumes.
         let allowed = crate::hosts::host_of(&item.request.url).and_then(|h| self.0.hosts.limit(&h));
@@ -244,7 +236,9 @@ impl Manager {
                 return self.run_ftp_parallel(id, &live, &t, ftp, sz, conns, &part, ranges, &item.request.url).await;
             }
         }
-        let mut file = tokio::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&part).await.map_err(|e| write_error(e, &part))?;
+        let (p, some) = (part.clone(), item.downloaded > 0);
+        let file = tokio::task::spawn_blocking(move || disk::open_part(&p, some)).await.map_err(|e| anyhow!("{e}"))?.map_err(|e| write_error(e, &part))?;
+        let mut file = tokio::fs::File::from_std(file);
         // Continue only from bytes that are on disk, and only when they are the file's first ones:
         // what several connections fetched is spread over the file.
         let on_disk = file.metadata().await?.len();
@@ -403,7 +397,7 @@ impl Manager {
         let (file, lost) = {
             let p = part.to_path_buf();
             tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, bool)> {
-                let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
+                let f = disk::open_part(&p, need > 0)?;
                 let len = f.metadata()?.len();
                 // Room for the whole file, keeping what is there.
                 if len < size {

@@ -6,7 +6,7 @@
 //! with, and it is that which the user is saving.
 
 use crate::media::{self, VideoCodec};
-use crate::{filename_from_url, Manager, Media, Request, Settings};
+use crate::{filename_from_url, shared, Manager, Media, Request, Settings};
 use anyhow::{bail, Result};
 
 /// What a video's address looks like on the sites people paste links from. Only that: a site's front
@@ -148,7 +148,7 @@ pub fn media_for(quality: &str, s: &Settings) -> Result<Media> {
 impl Manager {
     /// `req` as somebody meant it who pasted or picked its link: a video's page, or a stream, is
     /// fetched as the video. Not when what is asked for says that it is a file: a checksum, or the
-    /// name of a web page or a playlist to save it as.
+    /// name of a web page or a playlist to save it as. A link to a shared file becomes the file's own.
     pub fn pasted(&self, mut req: Request) -> Request {
         let as_file = req.filename.as_deref().is_some_and(|n| {
             let n = n.to_ascii_lowercase();
@@ -156,6 +156,18 @@ impl Manager {
         });
         // The last part of its address is no name: a video is named after its title.
         let from_address = url::Url::parse(req.url.trim()).ok().is_some_and(|u| req.filename.as_deref() == Some(filename_from_url(&u).as_str()));
+        if let Some(file) = shared::direct(&req.url).filter(|_| req.media.is_none() && req.torrent.is_none()) {
+            if from_address {
+                req.filename = None;
+            }
+            // The cookies are the page's; where the file is on another host they are not for it.
+            let host = |a: &str| url::Url::parse(a.trim()).ok().and_then(|u| u.host_str().map(str::to_string));
+            if host(&file) != host(&req.url) {
+                (req.cookie, req.authorization) = (None, None);
+            }
+            req.url = file;
+            return req;
+        }
         if req.media.is_some() || req.torrent.is_some() || req.checksum.is_some() || as_file && !from_address || !(is_video_page(&req.url) || is_stream(&req.url, None)) {
             return req;
         }

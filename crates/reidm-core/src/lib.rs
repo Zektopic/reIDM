@@ -6,6 +6,7 @@
 //! not decide how long the whole file takes.
 
 mod again;
+pub mod backup;
 mod carry_on;
 pub mod category;
 pub mod checksum;
@@ -24,9 +25,12 @@ pub mod lists;
 pub mod media;
 pub mod network;
 pub mod pages;
+pub mod play;
 pub mod power;
 pub mod queue;
+pub mod rules;
 pub mod schedule;
+pub mod shared;
 pub mod stats;
 mod settings;
 pub mod signin;
@@ -406,6 +410,16 @@ impl Item {
         self.status == Status::Done || self.placed || self.replace || self.checksum_ok == Some(false)
     }
 
+    /// When the server says the file was last changed, as unix seconds: its `Last-Modified`, or
+    /// what an FTP server answers. Not a date that can only be a mistake: from before files had
+    /// any (servers without a clock say 1970), or still to come.
+    pub fn server_date(&self) -> Option<u64> {
+        let s = self.last_modified.as_deref()?;
+        let at = chrono::DateTime::parse_from_rfc2822(s).map(|t| t.timestamp()).or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").map(|t| t.and_utc().timestamp()));
+        const YEAR_1980: u64 = 315_532_800;
+        at.ok().and_then(|t| u64::try_from(t).ok()).filter(|t| (YEAR_1980..now_secs() + 86_400).contains(t))
+    }
+
     /// Whether the server serves byte ranges, i.e. whether this download can be resumed.
     pub fn resumable(&self) -> bool {
         self.resumable
@@ -470,6 +484,8 @@ struct Plan {
     other: bool,
     /// ...and the one this download has after it: both are there, on different machines.
     both: bool,
+    /// Where a player waits for bytes that nobody has fetched yet (see `play`).
+    wanted: Option<u64>,
 }
 
 /// One connection being served, counted in its [`Plan`] until dropped.
@@ -1013,6 +1029,17 @@ fn part_path(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// What `it`'s unfinished data is called in the folder it is kept in: a file, or for a video a
+/// folder. `n` tells it from one already there (see [`Manager::begin_part`]).
+fn part_name(it: &Item, n: u32) -> String {
+    let id = if n == 0 { it.id.to_string() } else { format!("{}.{n}", it.id) };
+    if it.request.media.is_some() {
+        return format!("video-{id}");
+    }
+    let name = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{id}-{name}.reidm")
+}
+
 /// The ranges a fresh download starts with: one per connection when the server serves ranges
 /// of a file large enough to be worth splitting, otherwise a single one.
 fn initial_segments(size: Option<u64>, resumable: bool, connections: u64) -> Vec<Segment> {
@@ -1065,11 +1092,23 @@ fn is_fatal(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ChangedOnServer>().is_some() || e.downcast_ref::<std::io::Error>().is_some()
 }
 
+/// The system refused to let reIDM write somewhere. What does that on Windows, in the user's own
+/// folders, is most often its protection against ransomware, which says nothing of it by itself.
+fn not_allowed() -> &'static str {
+    if cfg!(windows) {
+        "reIDM may not write there. Windows' Controlled folder access may be blocking it: allow reidm.exe in Windows Security › Virus & threat protection › Ransomware protection, or choose another folder; then resume the download"
+    } else {
+        "reIDM may not write there: choose another folder, or change that one's permissions, then resume the download"
+    }
+}
+
 /// A failed write to the part file, said in a way that tells the user what to do.
 fn write_error(e: std::io::Error, part: &Path) -> anyhow::Error {
     let what = match e.kind() {
+        std::io::ErrorKind::NotFound => "it isn't there: connect the drive it is on, then resume the download; if it was deleted, start the download again from the beginning",
         std::io::ErrorKind::StorageFull => "the disk is full: free some space, then resume the download; what it has so far is kept",
         std::io::ErrorKind::FileTooLarge => "the drive can't hold a file this large (FAT32 drives stop at 4 GB): choose a folder on another drive",
+        std::io::ErrorKind::PermissionDenied => not_allowed(),
         _ => "check the disk, then resume the download; what it has so far is kept",
     };
     anyhow::Error::new(e).context(format!("cannot write the download to {} — {what}", part.display()))
@@ -1202,6 +1241,8 @@ struct Prepared {
     hint: String,
     probe: Option<Probe>,
     listed: Listed,
+    /// The queue a rule puts it into, if it is new and nobody chose one.
+    queue: Option<u32>,
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
@@ -1213,7 +1254,8 @@ struct Prepared {
 struct Effects {
     pump: bool,
     delete: Vec<PathBuf>,
-    delete_dirs: Vec<PathBuf>,
+    /// The unfinished data of downloads that start again, or go.
+    parts: Vec<PathBuf>,
     /// Media downloads whose old pieces are to be found and deleted with their file. The scan
     /// reads the download folder, so it happens in `apply`, after the list is unlocked.
     leftovers_of: Vec<PathBuf>,
@@ -1522,19 +1564,93 @@ impl Manager {
         set.unwrap_or_else(|| self.data_dir().join("parts"))
     }
 
-    /// The part file of download `it`: the one it recorded, or for a download that has not
-    /// recorded one, in the temporary folder — unless a download begun before there was one
-    /// already has its part file beside the final file, where it carries on.
+    /// The unfinished data of download `it`, once there is some: its part file, or the folder
+    /// yt-dlp puts a video together in. Recorded since 0.8 (a video's since 0.31); one from
+    /// before is in the temporary folder, or beside the final file if older still, and carries
+    /// on there.
+    fn begun(&self, it: &Item) -> Option<PathBuf> {
+        if it.part.is_some() {
+            return it.part.clone();
+        }
+        [part_path(&it.path), self.temp_dir().join(part_name(it, 0))].into_iter().find(|p| p.exists())
+    }
+
+    /// The folder a download going to `dest` is put together in. With no temporary folder
+    /// chosen that is on the drive the download is for: in reIDM's data folder it would fill
+    /// the system's drive, and be written a second time when it is copied to its own.
+    fn unfinished_dir(&self, dest: &Path) -> PathBuf {
+        let (chosen, downloads) = {
+            let s = self.0.settings.lock().unwrap();
+            (s.temp_dir.clone(), s.default_dir.clone())
+        };
+        if let Some(d) = chosen {
+            return d;
+        }
+        let parts = self.data_dir().join("parts");
+        let drive = disk::volume(dest);
+        if drive.is_none() || drive == disk::volume(&parts) || disk::fills_with_zeros(dest) {
+            return parts;
+        }
+        // One folder for all that goes to the drive, where the download folder is on it.
+        let root = if disk::volume(&downloads) == drive { &downloads } else { dest };
+        root.join(disk::BESIDE)
+    }
+
+    /// Where the unfinished data of `it` is, or will be.
     fn part_for(&self, it: &Item) -> PathBuf {
-        if let Some(p) = &it.part {
-            return p.clone();
+        self.begun(it).unwrap_or_else(|| self.unfinished_dir(it.path.parent().unwrap_or(&it.path)).join(part_name(it, 0)))
+    }
+
+    /// Where the unfinished data of `item` goes from now on. Settled and recorded the first time
+    /// it runs, and made there and then: a folder beside the downloads may turn out not to take
+    /// it (a share that is read-only, another user's folder), and then it is in reIDM's own.
+    pub(crate) async fn begin_part(&self, item: &mut Item) -> Result<PathBuf> {
+        if let Some(p) = &item.part {
+            return Ok(p.clone());
         }
-        let beside = part_path(&it.path);
-        if beside.exists() {
-            return beside;
+        let (me, it) = (self.clone(), item.clone());
+        let part = tokio::task::spawn_blocking(move || {
+            let part = me.part_for(&it);
+            if !disk::is_beside(&part) {
+                return part;
+            }
+            // Another reIDM (another user's, a portable copy) may keep its parts in the same
+            // folder, under the same number and name: never one that is there already.
+            let made = (0..100).map(|n| part.with_file_name(part_name(&it, n))).find_map(|p| match disk::create_part(&p, it.request.media.is_some()) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                r => Some(r.map(|_| p)),
+            });
+            match made {
+                Some(Ok(p)) => p,
+                r => {
+                    if let Some(Err(e)) = r {
+                        tracing::info!("download {}: cannot put its unfinished data in {} ({e}), so it goes to reIDM's data folder", it.id, part.display());
+                    }
+                    disk::tidy(&part);
+                    me.data_dir().join("parts").join(part_name(&it, 0))
+                }
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+        item.part = Some(part.clone());
+        let mut db = self.0.db.lock().unwrap();
+        if let Some(slot) = db.items.get_mut(&item.id) {
+            slot.part = item.part.clone();
+        } else if let Some(l) = self.0.live.lock().unwrap().get(&item.id) {
+            // Removed a moment ago: what goes with it includes this.
+            if let Some((it, _)) = l.removed.lock().unwrap().as_mut() {
+                it.part = item.part.clone();
+            }
         }
-        let name = it.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.temp_dir().join(format!("{}-{name}.reidm", it.id))
+        Ok(part)
+    }
+
+    /// Delete a download's unfinished data, and the folder beside the downloads if that was the
+    /// last of it.
+    fn delete_part(part: &Path) {
+        let _ = if part.file_name().is_some_and(|n| n.to_string_lossy().starts_with("video-")) { std::fs::remove_dir_all(part) } else { std::fs::remove_file(part) };
+        disk::tidy(part);
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -1783,17 +1899,19 @@ impl Manager {
                 Some(_) => sanitize_filename(&u.query_pairs().find(|(k, _)| k == "v").map(|(_, v)| v.into_owned()).unwrap_or_else(|| filename_from_url(&u))),
                 None => sanitize_filename(&filename_from_url(&u)),
             });
-        let dir = req.dir.clone().unwrap_or_else(|| {
+        let (dir, queue) = {
             let s = self.0.settings.lock().unwrap();
-            match (&req.media, Category::of(&hint)) {
+            let rule = s.rule_for(&req, &hint);
+            let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
                 _ => s.folder_for(&hint),
-            }
-        });
+            });
+            (dir, rule.and_then(|r| r.queue))
+        };
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, hint, probe, listed: Listed::Unknown, candidates })
+        Ok(Prepared { key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
@@ -1802,7 +1920,7 @@ impl Manager {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, hint, probe, listed, candidates } = p;
+        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates } = p;
         let existing = match listed {
             Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
             // Unless it was removed since.
@@ -1862,6 +1980,10 @@ impl Manager {
             return AddOutcome { id, outcome: Outcome::Existing };
         }
 
+        let (opts, queue) = match by_rule.filter(|_| opts.queue.is_none()) {
+            Some(q) => (AddOptions { later: true, ..opts }, Some(q).filter(|q| *q != DEFAULT_QUEUE)),
+            None => (opts, queue),
+        };
         let id = db.next_id;
         db.next_id += 1;
         // The disk was read before the lock; an unusual list that has claimed all of the names
@@ -1992,8 +2114,8 @@ impl Manager {
                 let _ = std::fs::remove_file(f);
             }
         }
-        for d in &fx.delete_dirs {
-            let _ = std::fs::remove_dir_all(d);
+        for p in &fx.parts {
+            Self::delete_part(p);
         }
         for (t, path) in fx.forget {
             // From nothing: the torrent engine forgets it, and its files go.
@@ -2107,7 +2229,7 @@ impl Manager {
 
     /// Make `it` a download that has not begun, and say what of its old one to delete.
     fn reset_item(&self, it: &mut Item, fx: &mut Effects) {
-        fx.delete.push(self.part_for(it));
+        fx.parts.extend(self.begun(it));
         // The file there now is this download's own (finished, or failed its checksum), so the
         // new one may take its place.
         it.replace = it.owns_its_file();
@@ -2134,7 +2256,6 @@ impl Manager {
                 fx.delete.push(it.path.clone());
             }
             fx.leftovers_of.push(it.path.clone());
-            fx.delete_dirs.push(media::work_dir(&self.temp_dir(), it.id));
         }
         fx.pump = true;
     }
@@ -2244,12 +2365,13 @@ impl Manager {
     fn purge_files(&self, it: &Item, how: Delete) {
         // The part file is reIDM's own scratch space, so it always goes; leaving it behind
         // would make every later download of the same name pick "name (1).zip".
-        let _ = std::fs::remove_file(self.part_for(it));
+        if let Some(p) = self.begun(it) {
+            Self::delete_part(&p);
+        }
         if it.request.media.is_some() {
             for f in media::leftovers(&it.path) {
                 let _ = std::fs::remove_file(f);
             }
-            let _ = std::fs::remove_dir_all(media::work_dir(&self.temp_dir(), it.id));
         }
         if let Some(t) = &it.torrent {
             // The torrent engine owns a torrent's files (one, or a folder of them).
@@ -3015,6 +3137,7 @@ impl Manager {
         }
         // A file host one of the debrid accounts supports: this run fetches the account's direct
         // link (asked afresh each time, since they expire), and the list keeps the host's link.
+        let asked = item.request.clone();
         let (mut debrid_name, mut debrid_req, mut unasked) = (None, None, None);
         let accounts = self.settings().debrid;
         if !whole && accounts.iter().any(|a| a.enabled) {
@@ -3057,7 +3180,10 @@ impl Manager {
             let dir = match (&server_name, &item.request.dir) {
                 (None, _) => None,
                 (Some(_), Some(d)) => Some(d.clone()),
-                (Some(n), None) => Some(self.0.settings.lock().unwrap().folder_for(n)),
+                (Some(n), None) => {
+                    let s = self.0.settings.lock().unwrap();
+                    Some(s.rule_for(&asked, n).and_then(|r| r.folder.clone()).unwrap_or_else(|| s.folder_for(n)))
+                }
             };
             if let Some(d) = &dir {
                 std::fs::create_dir_all(d)?;
@@ -3099,22 +3225,13 @@ impl Manager {
             }
         }
 
-        let part = self.part_for(&item);
-        if item.part.as_ref() != Some(&part) {
-            item.part = Some(part.clone());
-            if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
-                slot.part = Some(part.clone());
-            }
-        }
+        let part = self.begin_part(&mut item).await?;
         let file = {
             let (path, size, resumable) = (part.clone(), item.size, item.resumable);
             let progressed = item.segments.iter().any(|s| s.done > 0 || s.finished);
             let need = item.segments.iter().map(|s| s.start + s.done).max().unwrap_or(0);
             let (file, lost) = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, bool)> {
-                if let Some(d) = path.parent() {
-                    std::fs::create_dir_all(d)?;
-                }
-                let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+                let f = disk::open_part(&path, progressed)?;
                 // Progress is recorded only once it is on disk (see `checkpoint`), so the list
                 // is never ahead of a part file that is still there. This catches the one
                 // that is not: deleted, or truncated, between runs.
@@ -3372,17 +3489,29 @@ impl Manager {
                     }
                     src = staging;
                 }
-                Err(e) => return Err(anyhow::Error::new(e).context(format!("cannot move the finished file to {}", dest.display()))),
+                Err(e) => {
+                    let hint = if e.kind() == std::io::ErrorKind::PermissionDenied { format!(" — {}", not_allowed()) } else { String::new() };
+                    return Err(anyhow::Error::new(e).context(format!("cannot move the finished file to {}{hint}", dest.display())));
+                }
             }
         };
         if src != part {
             let _ = tokio::fs::remove_file(part).await;
         }
+        let gone = part.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || disk::tidy(&gone)).await;
         if !self.placed(id, &placed, live) {
             return Ok(());
         }
-        if self.settings().mark_downloads {
+        let s = self.settings();
+        if s.mark_downloads {
             disk::mark_from_internet(&placed, &url, referer.as_deref());
+        }
+        if let Some(t) = self.get(id).filter(|_| s.keep_server_date).and_then(|i| i.server_date()) {
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(t);
+            if let Err(e) = disk::set_date(&placed, at) {
+                tracing::warn!("download {id}: the server's date could not be put on {}: {e}", placed.display());
+            }
         }
         Ok(())
     }
@@ -3398,6 +3527,7 @@ impl Manager {
                 Some(it) => {
                     it.path = path.to_path_buf();
                     it.placed = true;
+                    it.part = None;
                     None
                 }
                 None => live.removed.lock().unwrap().as_ref().map(|(_, how)| *how),
@@ -3439,7 +3569,7 @@ impl Manager {
                     p.workers -= 1;
                     return Ok(());
                 }
-                let next = if ctx.live.cancel.load(Ordering::SeqCst) { None } else { claim(&mut p.segs, ctx.splittable) };
+                let next = if ctx.live.cancel.load(Ordering::SeqCst) { None } else { p.claim_wanted().or_else(|| claim(&mut p.segs, ctx.splittable)) };
                 match next {
                     Some(i) => i,
                     None => {
@@ -3688,7 +3818,8 @@ impl Manager {
             /// The range is complete; the rest of this response belongs to someone else.
             Range,
             Cancelled,
-            /// The download's number of connections was lowered, and this one is over it.
+            /// The download's number of connections was lowered, and this one is over it; or it is
+            /// wanted elsewhere.
             Shed,
         }
         let host = hosts::host_of(&ctx.url);
@@ -3732,6 +3863,12 @@ impl Manager {
                 // Marked as leaving here, under the lock, so two connections can't both leave
                 // for the one too many. It is counted out once its last bytes are written.
                 if p.one_too_many() {
+                    p.leaving += 1;
+                    break Ok(End::Shed);
+                }
+                // One connection leaves its range for the place a player waits at: it stops as one
+                // too many does, and as it isn't, it goes on with that place.
+                if p.leaving == 0 && p.out_of_turn().is_some() {
                     p.leaving += 1;
                     break Ok(End::Shed);
                 }

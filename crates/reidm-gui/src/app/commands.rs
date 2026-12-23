@@ -210,9 +210,9 @@ impl App {
     pub(super) fn quit_completely(&mut self, ctx: &egui::Context) {
         self.prefs.close_explained = true;
         self.prefs.save();
-        let ctx = ctx.clone();
+        let (ctx, until_opened) = (ctx.clone(), self.prefs.quit_until_opened);
         self.cmd.run(move |c| {
-            let r = c.post("/api/shutdown", serde_json::json!({}));
+            let r = c.post("/api/shutdown", serde_json::json!({ "until_opened": until_opened }));
             reply(move |app: &mut App| match r {
                 Ok(_) => app.close_window(&ctx),
                 // Stopped already, which is what was asked for.
@@ -448,6 +448,11 @@ impl App {
                     *d = dir;
                 }
             }
+            PickFor::RuleDir(i) => {
+                if let Some(r) = self.options.form.rules.as_mut().and_then(|l| l.get_mut(i)) {
+                    r.folder = dir;
+                }
+            }
             PickFor::TempDir => self.options.form.temp = dir,
             PickFor::WatchDir => self.options.form.watch_dir = Some(dir),
             PickFor::WelcomeDir => self.save_settings(serde_json::json!({ "default_dir": dir }), |app, r| {
@@ -464,6 +469,8 @@ impl App {
                 }
                 self.prefs.save();
             }
+            PickFor::Backup { unfinished } => self.backup_to(path, unfinished),
+            PickFor::Restore => self.restore_picked(path),
             PickFor::Import => self.import_path(&path),
             PickFor::Export => self.export_list_to(path),
             PickFor::ExportWhole => self.export_whole_to(path),
@@ -581,6 +588,22 @@ impl App {
             return self.toast("Select a download first");
         };
         self.open_id(id, reveal);
+    }
+
+    /// Open a film or a song that is still being downloaded in the system's player.
+    pub(super) fn play(&mut self, id: u64) {
+        self.toast("Opening the player…");
+        self.cmd.run(move |c| {
+            // The service may have to ask the server first how large the file is.
+            let r = c.with_timeout(Duration::from_secs(30)).post(&format!("/api/downloads/{id}/play"), serde_json::json!({ "open": true }));
+            r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not play it: {e}"))))
+        });
+    }
+
+    /// Fetch a finished download whose file has gone once more.
+    pub(super) fn download_again(&mut self, id: u64) {
+        self.files.forget(id);
+        self.action(id, "restart");
     }
 
     pub(super) fn open_id(&mut self, id: u64, reveal: bool) {

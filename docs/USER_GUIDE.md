@@ -86,13 +86,15 @@ selection, or the row you drag.
 download; with several selected, how many and how big those are instead. It shows whether the browser extension is connected
 (*Browser: Chrome 153*; click it to set the extension up), the speed limit (click to change it),
 the total transfer rate, and the free space on the download folder's disk (hover for the
-temporary folder's too; it turns orange under 1 GB).
+drive unfinished downloads wait on, when that is another; it turns orange under 1 GB).
 
 **The notification area.** reIDM puts an icon there (the system tray on Windows, the menu bar on
 macOS, the panel on Linux desktops that show such icons). Closing the window hides it there —
 downloads carry on — and clicking the icon brings it back; the first time, reIDM says so. The
 icon's menu has Show reIDM, Add URL…, Pause all, Resume all, the speed limiter, *When done*, and
-**Quit reIDM**, which stops the service too (it asks first if anything is downloading). Its
+**Quit reIDM**, which stops the service too (it asks first if anything is downloading). After that, the next
+download in the browser starts reIDM again; the question has a box, *Not until I open it*, that leaves it
+closed (so does Options › General). Its
 tooltip says how many downloads are running and how fast. Options › General turns the icon, and
 closing into it, off; Advanced settings can make minimising hide the window there too. On a Linux
 desktop with nowhere to show the icon (GNOME without the AppIndicator extension), there is none,
@@ -135,6 +137,11 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
+- **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
+  page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
+  file. In the same places, and only when the link opens without signing in: what is shared with your
+  account alone is downloaded from the browser. Google Docs, shared Drive and SharePoint folders and personal
+  OneDrive links are left as they are.
 - **Start download** queues it now; **Download later** puts it in the scheduled queue without
   starting it.
 - *More options › Expected checksum* (one address only): paste the MD5, SHA-1, SHA-256 or SHA-512
@@ -323,6 +330,12 @@ in its Properties: *Open when it finishes*. Only documents, pictures, music and 
 way — never a program, a script, an archive or a web page, whatever is in the list, because a web page can
 start a download without asking you. At most three open at once, and only while reIDM's window
 or its icon is there.
+
+**Play while it downloads**, in the right-click menu and in Properties of an unfinished film or song, opens it
+in your player. The player can jump: a connection goes to fetch what it asks for next, and the player waits until
+that is there. If it stutters, the film needs more than your connection gives; pause it for a while. It works for
+files from a web server; what yt-dlp or a torrent puts together can be played once it is finished. The address the
+player gets works for this one download, on this computer, until reIDM's service stops.
 
 ## Expired links: refreshing the address
 
@@ -750,6 +763,17 @@ comes back as finished; the others come back paused, and start again from the be
 holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
 window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
+**Tasks › Back up…** puts the list, the options, queues, rules and feeds into one ZIP file, and, if you tick
+it, what unfinished downloads have so far. **Tasks › Restore a backup…** brings it back, here or on another
+computer: its downloads are added to the list, those that aren't finished paused, and carry on where they
+were if their data is in the file (videos and torrents start again). Nothing in the list is replaced. Its
+options replace yours unless you untick that; queues, rules and feeds are added to those there are, and a
+folder this computer doesn't have becomes one of that name in the download folder.
+
+Left out are passwords, tokens and cookies, and what belongs to one computer: the proxy, remote control, aria2
+RPC, the temporary and the watched folder. Finished files aren't in it either. The addresses are, and some hold a
+key to what they lead to, a private feed's for example: keep the file to yourself.
+
 ## Options
 
 Options has five tabs, each option with a line under it saying what it does. Save sends only what
@@ -772,12 +796,14 @@ or later.
 | Fill Add URL with links from the clipboard | |
 | Watch the clipboard for download links | off by default; see [Adding downloads](#adding-downloads) |
 | Browser | whether the extension is connected, and *Set up…* |
-| Updates | *Check now*. reIDM also checks once shortly after it starts |
+| A download in the browser starts reIDM again after I quit it | on. Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser |
+| Updates | *Check now*, and *Look for a new version when reIDM opens* (on). Off, reIDM asks GitHub nothing until you press *Check now* |
 | Language | the system's, or one of the [thirteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
 | One folder per type | each defaults to the folder of that name under the download folder (shown greyed), and follows it if the download folder moves; *Browse…* puts it anywhere, *Default* puts it back |
+| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder, a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |
@@ -811,6 +837,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
+| Give files the server's date | off | a finished file is dated when the server last changed it, not when it was downloaded; in a folder sorted by date it may then not be on top. Videos too, where the site gives a date. Properties shows the *Server's date* either way |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
@@ -829,8 +856,9 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Answer Click'n'Load (port 9666) | off | |
 | Look up names through the SOCKS5 proxy · Torrents use the proxy · Videos use the proxy | on · off · on | with a manual proxy; torrents can only use a SOCKS5 one |
 | Minimising the window hides it in the notification area too | off | |
+| Icon in the notification area | in colour | or a plain arrow, white for a dark bar and black for a light one (on macOS in the menu bar's own colour) |
 | Say so when a download fails, as when one finishes | on | |
-| Temporary folder | `parts` in the [data folder](#where-reidm-keeps-things) | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. On another drive, that move is a copy |
+| Temporary folder | none | where unfinished downloads wait; each moves to its folder when complete, so the download folder only ever holds finished files. With none chosen that is `parts` in the [data folder](#where-reidm-keeps-things), and for downloads to another drive a hidden folder `.reidm-parts` there, so that they don't fill the system's drive and aren't copied at the end. From a folder chosen here to another drive, the move is a copy |
 
 ## Keyboard shortcuts
 
@@ -886,9 +914,13 @@ In the data folder:
 | `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
 | `parts/` | unfinished downloads (below) |
 
-An unfinished download is written to the temporary folder (`parts/` in the data folder, or the
-one set in Options › Advanced) as `<id>-<name>.reidm`, and moved to its folder when it completes;
-a video's pieces wait in `parts/video-<id>/`. Removing an unfinished download deletes them. A download
+An unfinished download is written to the temporary folder set in Options › Advanced, as
+`<id>-<name>.reidm`, and moved to its folder when it completes; a video's pieces wait in
+`video-<id>/` there. With no folder set, that is `parts/` in the data folder, or, for a download to
+another drive, a hidden folder `.reidm-parts` in the download folder on that drive, which goes when
+it is empty. (USB sticks and memory cards formatted as FAT or exFAT can't take a file in parts: for
+them it is `parts/`, and the finished file is copied.) A download begun stays where it is when you
+change this. Removing an unfinished download deletes its data. A download
 begun before reIDM 0.6 carries on beside its file, where it started.
 
 **The web view.** `reidm ui` opens the same list in a web browser at `http://127.0.0.1:61002/` —

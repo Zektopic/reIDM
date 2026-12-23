@@ -1366,3 +1366,101 @@ fn unused() -> usize {
     static N: AtomicUsize = AtomicUsize::new(0);
     N.fetch_add(1, Ordering::SeqCst)
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_link_to_a_shared_file_is_the_file_without_the_page_s_cookies() {
+    let (m, _dl, _dir) = manager("shared", 1);
+    let ask = |url: &str, name: Option<&str>| m.pasted(Request { url: url.into(), filename: name.map(str::to_string), cookie: Some("SID=1".into()), ..Default::default() });
+    let r = ask("https://drive.google.com/file/d/abc/view?usp=sharing", Some("view"));
+    assert!(r.url.starts_with("https://drive.usercontent.google.com/download?id=abc&"), "{}", r.url);
+    assert_eq!((r.cookie, r.filename, r.media.is_some()), (None, None, false), "another host, and the page's name is not the file's");
+    let r = ask("https://github.com/a/b/blob/main/c.txt", Some("mine.txt"));
+    assert_eq!((r.url.as_str(), r.cookie.as_deref(), r.filename.as_deref()), ("https://github.com/a/b/raw/main/c.txt", Some("SID=1"), Some("mine.txt")));
+    let r = ask("https://example.com/file/d/abc/view", None);
+    assert_eq!((r.url.as_str(), r.cookie.as_deref()), ("https://example.com/file/d/abc/view", Some("SID=1")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_gets_the_server_s_date_when_that_is_wanted() {
+    let srv = serve(Cfg::default());
+    for n in 1..=3 {
+        srv.cfg.files.lock().unwrap().insert(format!("/{n}.bin"), body(3 << 20, n));
+    }
+    *srv.cfg.last_modified.lock().unwrap() = Some("Mon, 05 Oct 2020 10:00:00 GMT".into());
+    let (m, _dl, _dir) = manager("dated", 2);
+    let dated = |id: u64| m.get(id).unwrap().path.metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let get = |n: u32| {
+        let id = m.add(Request { url: srv.url(&format!("/{n}.bin")), ..Default::default() }).unwrap();
+        wait_until("done", || state(&m, id) == Status::Done);
+        id
+    };
+    let a = get(1);
+    assert_eq!(m.get(a).unwrap().server_date(), Some(1_601_892_000));
+    assert!(dated(a) > 1_700_000_000, "as it is, unless asked for: the time it was downloaded");
+    m.update_settings(SettingsPatch { keep_server_date: Some(true), ..Default::default() }).unwrap();
+    assert_eq!(dated(get(2)), 1_601_892_000);
+    // A server without a clock.
+    *srv.cfg.last_modified.lock().unwrap() = Some("Thu, 01 Jan 1970 00:00:00 GMT".into());
+    let c = get(3);
+    assert_eq!(m.get(c).unwrap().server_date(), None);
+    assert!(dated(c) > 1_700_000_000);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_reidm_may_not_write_to_is_said_to_be_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = serve(Cfg::default());
+    srv.cfg.files.lock().unwrap().insert("/a.bin".into(), body(10_000, 1));
+    let (m, _dl, dir) = manager("refused", 1);
+    let shut = dir.join("shut");
+    std::fs::create_dir_all(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(shut.join("probe"), b"").is_ok() {
+        return; // root, whom no mode stops
+    }
+    let id = m.add(Request { url: srv.url("/a.bin"), dir: Some(shut.clone()), ..Default::default() }).unwrap();
+    wait_until("failed", || failed_with(&m, id).is_some());
+    let why = failed_with(&m, id).unwrap();
+    assert!(why.contains("may not write there") && why.contains("choose another folder"), "{why}");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    m.resume(id).unwrap();
+    wait_until("done", || state(&m, id) == Status::Done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_by_site_and_name_come_before_the_type() {
+    use reidm_core::rules::Rule;
+    let srv = serve(Cfg::default());
+    for n in ["/Show.S01E02.mkv", "/plain.zip", "/keep.zip", "/night.iso"] {
+        srv.cfg.files.lock().unwrap().insert(n.into(), body(9_000, 1));
+    }
+    let (m, dl, dir) = manager("rules", 2);
+    let rule = |site: &str, name: &str, folder: Option<&Path>, queue| Rule { site: site.into(), name: name.into(), folder: folder.map(Path::to_path_buf), queue };
+    let (series, rest) = (dir.join("Series"), dir.join("Local"));
+    m.update_settings(SettingsPatch {
+        queues: Some(vec![serde_json::from_value(serde_json::json!({ "id": 2, "name": "Night" })).unwrap()]),
+        rules: Some(vec![rule("", "keep", None, None), rule("", "*S??E??*", Some(&series), None), rule("", "*.iso", None, Some(2)), rule("127.0.0.1", "", Some(&rest), None)]),
+        ..Default::default()
+    })
+    .unwrap();
+    let get = |name: &str, to: Option<PathBuf>| m.add(Request { url: srv.url(name), dir: to, ..Default::default() }).unwrap();
+    let folder = |id: u64| m.get(id).unwrap().path.parent().unwrap().to_path_buf();
+    assert_eq!(folder(get("/Show.S01E02.mkv", None)), series, "the first that fits, though the last does too");
+    let plain = get("/plain.zip", None);
+    assert_eq!(folder(plain), rest);
+    wait_until("done", || state(&m, plain) == Status::Done);
+    assert_eq!(folder(plain), rest, "nor does the server's answer change it");
+    assert_eq!(folder(get("/keep.zip", None)), dl.join("Compressed"), "an exception: by type");
+    let night = get("/night.iso", None);
+    let it = m.get(night).unwrap();
+    assert_eq!((it.status, it.scheduled, it.queue), (Status::Paused, true, Some(2)));
+    // Asked for again, it starts: the rule is for new ones.
+    assert_eq!(get("/night.iso", None), night);
+    wait_until("done", || state(&m, night) == Status::Done);
+    srv.cfg.files.lock().unwrap().insert("/S01E03.x".into(), body(9_000, 1));
+    assert_eq!(folder(get("/S01E03.x", Some(dir.join("mine")))), dir.join("mine"), "a folder that was asked for wins");
+    // A queue that is deleted is no longer a rule's.
+    m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
+    assert_eq!(m.settings().rules[2].queue, None);
+}

@@ -326,6 +326,9 @@ pub struct Settings {
     /// pattern has a `/`.
     #[serde(default)]
     pub torrent_leave_out: Vec<String>,
+    /// Finished files keep the date the server gives them, instead of when they were downloaded.
+    #[serde(default)]
+    pub keep_server_date: bool,
     /// Mark finished downloads as from the internet (Windows' Mark of the Web, macOS's
     /// quarantine), as the browser would have, so the system warns before running them.
     #[serde(default = "yes")]
@@ -435,6 +438,9 @@ pub struct Settings {
     /// Named queues besides *Download Later*.
     #[serde(default)]
     pub queues: Vec<QueueDef>,
+    /// Folders and queues by site and name, before sorting by type; the first that fits.
+    #[serde(default)]
+    pub rules: Vec<crate::rules::Rule>,
     /// RSS and Atom feeds to watch.
     #[serde(default)]
     pub feeds: Vec<crate::feeds::FeedDef>,
@@ -570,6 +576,7 @@ impl Settings {
             torrent_dht: true,
             torrent_watch_dir: None,
             torrent_leave_out: Vec::new(),
+            keep_server_date: false,
             mark_downloads: true,
             keep_statistics: true,
             performance: Performance::Balanced,
@@ -604,6 +611,7 @@ impl Settings {
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
             queues: Vec::new(),
+            rules: Vec::new(),
             feeds: Vec::new(),
             debrid: Vec::new(),
             browser_cookies: CookiePolicy::default(),
@@ -743,6 +751,10 @@ impl Settings {
                 bail!("videos can be saved as {}, not {:?}", crate::media::CONTAINERS.join(", "), v.container);
             }
         }
+        if let Some(rs) = &patch.rules {
+            let queues = patch.queues.as_ref().unwrap_or(&self.queues);
+            crate::rules::validate(rs, |q| q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q))?;
+        }
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
         }
@@ -795,6 +807,9 @@ impl Settings {
         }
         if let Some(v) = patch.torrent_watch_dir {
             self.torrent_watch_dir = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.keep_server_date {
+            self.keep_server_date = v;
         }
         if let Some(v) = patch.mark_downloads {
             self.mark_downloads = v;
@@ -898,6 +913,9 @@ impl Settings {
         if let Some(q) = patch.queues {
             self.queues = q;
         }
+        if let Some(r) = patch.rules {
+            self.rules = r.into_iter().map(crate::rules::Rule::tidy).collect();
+        }
         if let Some(f) = patch.feeds {
             self.feeds = f;
         }
@@ -915,6 +933,10 @@ impl Settings {
         }
         if let Some(v) = patch.data_quota_per {
             self.data_quota_per = v;
+        }
+        // A rule whose queue was deleted no longer names one.
+        for r in &mut self.rules {
+            r.queue = r.queue.filter(|q| *q == DEFAULT_QUEUE || self.queues.iter().any(|d| d.id == *q));
         }
         // A feed whose queue was deleted fills Download Later instead.
         for f in &mut self.feeds {
@@ -973,6 +995,7 @@ pub struct SettingsPatch {
     #[serde(default)]
     pub torrent_leave_out: Option<Vec<String>>,
     #[serde(default)]
+    pub keep_server_date: Option<bool>,
     pub mark_downloads: Option<bool>,
     #[serde(default)]
     pub keep_statistics: Option<bool>,
@@ -1049,6 +1072,9 @@ pub struct SettingsPatch {
     /// downloads move to *Download Later*).
     #[serde(default)]
     pub queues: Option<Vec<QueueDef>>,
+    /// Every rule, all at once and in order.
+    #[serde(default)]
+    pub rules: Option<Vec<crate::rules::Rule>>,
     /// Every feed, all at once; one left out is deleted.
     #[serde(default)]
     pub feeds: Option<Vec<crate::feeds::FeedDef>>,

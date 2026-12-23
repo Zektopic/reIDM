@@ -7,6 +7,7 @@ mod launch;
 mod logfile;
 mod lookups;
 mod offers;
+mod play;
 #[cfg(windows)]
 mod registry;
 mod remote;
@@ -140,6 +141,23 @@ enum Cmd {
         /// otherwise. Don't share such a file.
         #[arg(long)]
         with_passwords: bool,
+    },
+    /// The list, options, queues, rules and feeds in one ZIP file, for `reidm restore` here or on
+    /// another computer. Passwords, tokens and cookies are left out.
+    Backup {
+        /// The file to write; it must not exist.
+        file: PathBuf,
+        /// What unfinished downloads have so far, too.
+        #[arg(long)]
+        unfinished: bool,
+    },
+    /// Put back what `reidm backup` wrote: its downloads are added to the list, the unfinished ones
+    /// paused, and nothing in it is replaced.
+    Restore {
+        file: PathBuf,
+        /// The list only: the options stay as they are here.
+        #[arg(long)]
+        list_only: bool,
     },
     /// Show or set the global speed limit: `reidm limit 500K`, `reidm limit off`.
     Limit {
@@ -275,6 +293,30 @@ enum Cmd {
         site: Option<String>,
         /// For `set`: the user name.
         user: Option<String>,
+    },
+    /// Rules by site and name: list them, `add` one, or `remove` one by its number. The first that
+    /// fits a new download decides its folder and queue.
+    Rule {
+        /// `list` (the default), `add` or `remove`.
+        action: Option<String>,
+        /// For `remove`: the rule's number in the list.
+        number: Option<usize>,
+        /// For `add`: `example.com`, its subdomains included: where the file is, or the page it came from.
+        #[arg(long)]
+        site: Option<String>,
+        /// For `add`: `*S??E??*`, or a word that is anywhere in the file's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// For `add`: the folder. With neither this nor `--queue`, what fits is left out of the rules
+        /// below.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// For `add`: the queue to wait in, by name or number.
+        #[arg(long)]
+        queue: Option<String>,
+        /// For `add`: its place in the list; the last when left out.
+        #[arg(long)]
+        at: Option<usize>,
     },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
@@ -538,6 +580,48 @@ async fn sign_in_command(action: &str, site: Option<&str>, user: Option<&str>) -
             println!("{site}: removed");
         }
         other => bail!("{other:?}: use list, set or remove"),
+    }
+    Ok(())
+}
+
+async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rules::Rule, queue: Option<&str>, at: Option<usize>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    let mut list = v["rules"].as_array().cloned().context("this service knows no rules; restart it to use the one you have installed")?;
+    match action {
+        "list" | "ls" => {
+            if list.is_empty() {
+                println!("no rules: `reidm rule add --site example.com --dir FOLDER`");
+            }
+            for (i, r) in list.iter().enumerate() {
+                let or = |k: &str, none: &str| r[k].as_str().unwrap_or(none).to_string();
+                let queue = match r["queue"].as_u64() {
+                    None => String::new(),
+                    Some(1) => "  queue Download Later".into(),
+                    Some(q) => format!("  queue {}", v["queues"].as_array().into_iter().flatten().find(|d| d["id"] == q).and_then(|d| d["name"].as_str()).unwrap_or("?")),
+                };
+                println!("{:>3}  {:<28} {:<24} {}{queue}", i + 1, or("site", "any site"), or("name", "any name"), or("folder", "(by type)"));
+            }
+        }
+        "add" => {
+            let mut new = new;
+            new.queue = queue_number(queue).await?;
+            // Where this command was given, not where the service runs.
+            new.folder = new.folder.map(std::path::absolute).transpose()?;
+            let at = at.map_or(list.len(), |n| n.saturating_sub(1).min(list.len()));
+            list.insert(at, serde_json::to_value(new)?);
+            api_post_empty("/api/settings", serde_json::json!({ "rules": list })).await?;
+            println!("rule {} added", at + 1);
+        }
+        "remove" | "delete" | "rm" => {
+            let n = number.context("which one? `reidm rule` numbers them")?;
+            if n == 0 || n > list.len() {
+                bail!("there is no rule {n}; `reidm rule` lists them");
+            }
+            list.remove(n - 1);
+            api_post_empty("/api/settings", serde_json::json!({ "rules": list })).await?;
+            println!("rule {n} removed");
+        }
+        other => bail!("{other:?}: use list, add or remove"),
     }
     Ok(())
 }
@@ -1154,6 +1238,9 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
     })?;
 
     let mgr = Manager::open(&data, dir.unwrap_or_else(default_download_dir), connections)?;
+    let _ = std::fs::remove_file(data.join(web::NOT_UNTIL_OPENED));
+    // Playlists with addresses of the last run.
+    let _ = std::fs::remove_dir_all(data.join("play"));
     mgr.carry_on();
     mgr.spawn_scheduler();
     // Finished torrents go on sharing where they left off.
@@ -1484,6 +1571,25 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Backup { file, unfinished } => {
+            let path = std::path::absolute(&file)?;
+            // However long the unfinished data takes to copy.
+            let text = api_call(reqwest::Method::POST, "/api/backup", Some(serde_json::json!({ "path": path, "unfinished": unfinished })), Duration::from_secs(6 * 3600)).await?;
+            let r: reidm_core::backup::BackupReport = serde_json::from_str(&text)?;
+            println!("wrote {}: {} download(s), the data of {} unfinished", path.display(), r.downloads, r.parts);
+            if r.passwords_left_out > 0 {
+                eprintln!("the password in {} address(es) is left out", r.passwords_left_out);
+            }
+        }
+        Cmd::Restore { file, list_only } => {
+            let path = std::path::absolute(&file)?;
+            let text = api_call(reqwest::Method::POST, "/api/restore", Some(serde_json::json!({ "path": path, "options": !list_only })), Duration::from_secs(6 * 3600)).await?;
+            let r: reidm_core::backup::RestoreReport = serde_json::from_str(&text)?;
+            println!("{} finished, {} paused to download ({} with what they had), {} already in the list", r.list.finished, r.list.paused, r.carried_on, r.list.already);
+            for f in &r.list.failed {
+                eprintln!("not restored: {f}");
+            }
+        }
         Cmd::Limit { rate } => {
             let body = match rate.as_deref().map(str::trim) {
                 None => {
@@ -1712,6 +1818,10 @@ async fn main() -> Result<()> {
             if let Some(h) = st["hold"].as_str() {
                 println!("downloads are waiting: {h}");
             }
+        }
+        Cmd::Rule { action, number, site, name, dir, queue, at } => {
+            let new = reidm_core::rules::Rule { site: site.unwrap_or_default(), name: name.unwrap_or_default(), folder: dir, queue: None };
+            rule_command(action.as_deref().unwrap_or("list"), number, new, queue.as_deref(), at).await?
         }
         Cmd::SignIn { action, site, user } => sign_in_command(action.as_deref().unwrap_or("list"), site.as_deref(), user.as_deref()).await?,
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,

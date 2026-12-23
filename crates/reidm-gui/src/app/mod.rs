@@ -7,6 +7,7 @@
 
 mod about;
 mod add;
+mod backup;
 mod banners;
 mod browser_links;
 mod commands;
@@ -42,7 +43,7 @@ use crate::api::{open_external, BatchResult, Client, Pace, Poller, Snapshot};
 use crate::icons;
 use crate::model::{date_full, date_short, duration_human, eta_human, now_secs, rate_human, since_human, size_human, Category, GrabOptions, Item, Status, View, CATEGORIES};
 use crate::options::OptionsForm;
-use crate::prefs::{Prefs, Sound, ThemeChoice};
+use crate::prefs::{Prefs, Sound, ThemeChoice, TrayLook};
 use crate::theme::{self, Palette};
 use crate::view::{SortKey, ViewModel};
 use crate::worker::{Reply, Worker};
@@ -72,7 +73,7 @@ enum Confirm {
     /// The window is closing for the first time: say that downloads carry on, in the tray or
     /// without the window.
     Close { tray: bool },
-    /// Quit everything while this many downloads are running.
+    /// Quit everything while this many downloads are running (or none, to say what starts it again).
     Quit(usize),
     /// Forget the statistics, which a data quota counts by.
     ClearStatistics,
@@ -115,6 +116,8 @@ pub struct App {
     confirm: Option<Confirm>,
     /// *Remove*'s "Delete for good, not to the Trash", while the dialog is open.
     delete_for_good: bool,
+    /// The box in the question about quitting: *Not until I open it*.
+    until_opened: bool,
     about: bool,
     refresh: Option<RefreshState>,
     sched: SchedEdit,
@@ -126,6 +129,9 @@ pub struct App {
     // "Download complete" windows, oldest first, and what each download was last seen doing.
     completed: Vec<u64>,
     watch: crate::notify::Watch,
+    backup: backup::BackupState,
+    /// Whether finished files are still there.
+    files: crate::presence::Files,
     /// Ticked in their Properties to open when they finish.
     open_when_done: HashSet<u64>,
     /// Notifications on their way, with what to show instead if they can't be.
@@ -292,6 +298,8 @@ impl App {
             ctx: ctx.clone(),
             completed: Vec::new(),
             watch: Default::default(),
+            backup: Default::default(),
+            files: crate::presence::Files::start(ctx.clone()),
             open_when_done: HashSet::new(),
             notifying: Vec::new(),
             noted_rev: 0,
@@ -330,6 +338,7 @@ impl App {
             playlist: Default::default(),
             torrent: Default::default(),
             delete_for_good: false,
+            until_opened: false,
             grab: GrabState::default(),
             links: Default::default(),
             models: Default::default(),
@@ -700,6 +709,7 @@ impl eframe::App for App {
         }
         self.about_dialog(&ctx, &p);
         self.confirm_dialog(&ctx, &p);
+        self.backup_window(&ctx, &p);
         self.grabber_window(&ctx, &p);
         self.browser_links_window(&ctx, &p);
         self.models_window(&ctx, &p);

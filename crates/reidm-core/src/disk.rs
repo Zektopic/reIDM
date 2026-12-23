@@ -188,6 +188,122 @@ fn c_path(p: &Path) -> io::Result<std::ffi::CString> {
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
+/// The folder unfinished downloads wait in on a drive other than reIDM's data folder's: in the
+/// download folder there, hidden, and gone when it is empty.
+pub(crate) const BESIDE: &str = ".reidm-parts";
+
+/// Whether `part`, a download's unfinished data, is in such a folder.
+pub(crate) fn is_beside(part: &Path) -> bool {
+    part.parent().is_some_and(|d| d.ends_with(BESIDE))
+}
+
+/// Take away the folder `part` was in, when it is one of those and nothing else is in it
+/// (`remove_dir` refuses otherwise).
+pub(crate) fn tidy(part: &Path) {
+    if let Some(d) = part.parent().filter(|_| is_beside(part)) {
+        let _ = std::fs::remove_dir(d);
+    }
+}
+
+/// Make the folder of `part`, then do `open` in it. Another download that finishes in between
+/// takes the folder away as empty: it is made again then.
+fn in_its_folder<T>(part: &Path, open: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        if let Some(d) = part.parent().filter(|d| !d.is_dir()) {
+            std::fs::create_dir_all(d)?;
+            #[cfg(windows)]
+            if is_beside(part) {
+                hide(d);
+            }
+        }
+        match open() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && tries < 5 => tries += 1,
+            r => return r,
+        }
+    }
+}
+
+/// Make the unfinished data `part` of a new download, a file or a folder. One that is there
+/// already is someone else's: that is an error.
+pub(crate) fn create_part(part: &Path, folder: bool) -> io::Result<()> {
+    in_its_folder(part, || if folder { std::fs::create_dir(part) } else { File::create_new(part).map(drop) })
+}
+
+/// Open the part file `part`, making it when it isn't there. With `some` of the download in it,
+/// its folder beside the downloads can't have gone as empty: then its drive isn't connected, and
+/// the download must wait for it rather than start again on whatever drive is there now.
+pub(crate) fn open_part(part: &Path, some: bool) -> io::Result<File> {
+    if some && is_beside(part) && !part.parent().is_some_and(Path::is_dir) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    in_its_folder(part, || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(part))
+}
+
+#[cfg(windows)]
+fn hide(dir: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
+    }
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated path that outlives the call.
+    unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+/// Whether the drive `path` is on fills a file with zeros up to where it is written: FAT and
+/// exFAT, on USB sticks and memory cards. A connection that begins in the middle of a large file
+/// would wait there until the server gives up on it.
+pub(crate) fn fills_with_zeros(path: &Path) -> bool {
+    let Some(p) = existing(path) else { return false };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let Ok(c) = c_path(p) else { return false };
+        // SAFETY: a NUL-terminated path and a structure for the call to fill, read only when it did.
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            const EXFAT: u32 = 0x2011_BAB0;
+            st.f_type == libc::MSDOS_SUPER_MAGIC || st.f_type as u32 == EXFAT
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let name: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            matches!(&name[..], b"msdos" | b"exfat")
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::null_mut;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetVolumePathNameW(name: *const u16, volume: *mut u16, len: u32) -> i32;
+            fn GetVolumeInformationW(root: *const u16, name: *mut u16, name_len: u32, serial: *mut u32, longest: *mut u32, flags: *mut u32, fs: *mut u16, fs_len: u32) -> i32;
+        }
+        const FILE_SUPPORTS_SPARSE_FILES: u32 = 0x40;
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut root, mut flags) = (vec![0u16; wide.len() + 8], 0u32);
+        // SAFETY: NUL-terminated paths and buffers of the lengths given, all outliving the calls;
+        // null where an answer isn't wanted.
+        let known = unsafe {
+            GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+                && GetVolumeInformationW(root.as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) != 0
+        };
+        known && flags & FILE_SUPPORTS_SPARSE_FILES == 0
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = p;
+        false
+    }
+}
+
 /// The nearest folder that exists at or above `path`: a download's folder may not have been
 /// created yet, and the space that matters is that of the drive it will be on.
 fn existing(path: &Path) -> Option<&Path> {
@@ -301,8 +417,14 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     {
         let mut ads = path.as_os_str().to_owned();
         ads.push(":Zone.Identifier");
+        // Writing the mark counts as a change to the file, whose date may be the server's or an
+        // archive's.
+        let dated = path.metadata().and_then(|m| m.modified());
         if let Err(e) = std::fs::write(std::path::PathBuf::from(ads), zone_identifier(url, referrer)) {
             tracing::debug!("cannot mark {} as downloaded: {e}", path.display());
+        }
+        if let Ok(t) = dated {
+            let _ = set_date(path, t);
         }
     }
     #[cfg(target_os = "macos")]
@@ -320,6 +442,11 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (url, referrer);
+}
+
+/// Date the file at `path`.
+pub(crate) fn set_date(path: &Path, at: std::time::SystemTime) -> io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(path)?.set_modified(at)
 }
 
 /// [`mark_from_internet`] for every file in `dir`: what an archive held came from where the

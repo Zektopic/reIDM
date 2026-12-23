@@ -235,15 +235,17 @@ Restart the browser afterwards, to use the new extension.
 
 ### How do I move to another computer?
 
-**Tasks › Export the whole list (.json)…** on the old one, **Tasks › Import a list…** on the new one. Copy
-your files to the same folders first: a download whose file is where the list says comes back as finished.
-Others start again. Settings aren't in that file.
+**Tasks › Back up…** on the old one, **Tasks › Restore a backup…** on the new one. Tick *What unfinished
+downloads have so far* to carry on with them there. Copy your finished files to the same folders first: a
+download whose file is where the list says comes back as finished, the others paused. Then enter your
+passwords, tokens and the proxy again; those are never in the file. [What is in it](USER_GUIDE.md#options)
+is in the user guide, just above *Options*.
 
 ### How do I remove reIDM?
 
 1. Remove the extension in each browser.
 2. In reIDM, turn off *Start reIDM when you sign in* (Options › General), then choose *File › Quit reIDM
-   completely*.
+   completely* and tick *Not until I open it* if it asks.
 3. Remove what reIDM registered with your browsers. In a terminal:
    - Windows: `& "$env:LOCALAPPDATA\Programs\reIDM\reidm.exe" uninstall-host` (in PowerShell)
    - macOS: `/Applications/reIDM.app/Contents/MacOS/reidm uninstall-host`

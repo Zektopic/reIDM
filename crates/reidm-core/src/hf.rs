@@ -71,16 +71,28 @@ pub fn parse(s: &str) -> Result<ModelRef> {
 
 /// Does `name` match the shell-style `pattern` (`*`, `?`), ignoring case?
 pub fn glob(pattern: &str, name: &str) -> bool {
-    fn m(p: &[u8], n: &[u8]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => m(&p[1..], n) || (!n.is_empty() && m(p, &n[1..])),
-            (Some(b'?'), Some(_)) => m(&p[1..], &n[1..]),
-            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => m(&p[1..], &n[1..]),
-            _ => false,
+    let chars = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<Vec<char>>();
+    let (p, n) = (chars(pattern), chars(name));
+    // Only the last `*` met is ever tried again, a character further on: names come from servers,
+    // and trying them all would take for ever on one made for it.
+    let (mut i, mut j, mut star) = (0, 0, None);
+    while j < n.len() {
+        match p.get(i) {
+            Some('*') => {
+                star = Some((i, j));
+                i += 1;
+            }
+            Some(c) if *c == '?' || *c == n[j] => (i, j) = (i + 1, j + 1),
+            _ => match &mut star {
+                Some((s, from)) => {
+                    *from += 1;
+                    (i, j) = (*s + 1, *from);
+                }
+                None => return false,
+            },
         }
     }
-    m(pattern.as_bytes(), name.as_bytes())
+    p[i..].iter().all(|c| *c == '*')
 }
 
 fn ext(p: &str) -> String {

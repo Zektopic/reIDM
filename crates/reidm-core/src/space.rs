@@ -2,7 +2,7 @@
 //! drive with less free space than the user asked to keep, and starts again by itself once
 //! there is room.
 
-use crate::{disk, human, media, Item, Manager, Status, SPACE_RETRY_EVERY};
+use crate::{disk, human, Item, Manager, Status, SPACE_RETRY_EVERY};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -16,18 +16,14 @@ impl Manager {
             // The torrent engine writes straight into the download's folder.
             return vec![(dest, left)];
         }
-        // Files and videos are put together in the temporary folder, then moved.
-        let (temp, here) = if it.request.media.is_some() {
-            (media::work_dir(&self.temp_dir(), it.id), left)
-        } else {
-            let part = self.part_for(it);
-            let here = match it.size {
-                // Space already reserved for the part file is not needed again.
-                Some(size) if part.exists() => disk::unreserved(&part, size, it.downloaded),
-                _ => left,
-            };
-            (part.parent().map(PathBuf::from).unwrap_or_else(|| self.temp_dir()), here)
+        // Files and videos are put together in a folder for unfinished ones, then moved.
+        let part = self.part_for(it);
+        let here = match it.size {
+            // Space already reserved for the part file is not needed again.
+            Some(size) if it.request.media.is_none() && part.exists() => disk::unreserved(&part, size, it.downloaded),
+            _ => left,
         };
+        let temp = part.parent().map(PathBuf::from).unwrap_or(part);
         if disk::volume(&temp) == disk::volume(&dest) {
             // Moved within the drive: the move itself takes no room.
             vec![(temp, here)]
@@ -75,8 +71,12 @@ impl Manager {
 
     /// The free space where downloads go and where unfinished ones are kept, for the status bar.
     pub fn free_space(&self) -> Vec<(PathBuf, Option<u64>)> {
-        let dirs = [self.settings().default_dir, self.temp_dir()];
-        dirs.into_iter().map(|d| (d.clone(), disk::free_space(&d).ok())).collect()
+        let downloads = self.settings().default_dir;
+        let unfinished = self.unfinished_dir(&downloads);
+        // Beside the downloads is on their own drive.
+        let other = (!unfinished.ends_with(disk::BESIDE)).then_some(unfinished);
+        let dirs = [Some(downloads), other].into_iter().flatten();
+        dirs.map(|d| (d.clone(), disk::free_space(&d).ok())).collect()
     }
 
     /// Start the downloads stopped for want of space that now fit, first in the queue first.

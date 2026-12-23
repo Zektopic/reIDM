@@ -121,13 +121,14 @@ Every download, in the order they were added. Cookies are never included.
 |---|---|
 | `id` | the download's number |
 | `request` | what is fetched: address, and the referrer, user agent, file name and folder it was added with |
-| `path` | where the finished file goes; while it runs, the data is in the temporary folder |
+| `path` | where the finished file goes; while it runs, the data is in the temporary folder, or on the drive it is for ([where](ARCHITECTURE.md#persistence)) |
 | `size` | total bytes, or `null` while unknown |
 | `downloaded` | bytes so far |
 | `status` | `{"state": "Queued" \| "Running" \| "Paused" \| "Done"}`, or `{"state": "Failed", "error": "…"}`: what happened and what to do about it, for people to read; it never contains the address |
 | `segments` | the byte ranges (`end` inclusive) and each one's progress; `active` while a connection is writing to it |
 | `resumable` | whether the server serves byte ranges |
 | `added`, `last_try`, `finished_at` | Unix times, in seconds |
+| `server_date` | when the server says the file was last changed, in `GET /api/downloads/rows` (from 0.31); missing when it doesn't say |
 | `etag`, `last_modified` | the validators reIDM checks when it resumes |
 | `speed_limit` | this download's own cap in bytes per second, or `null` |
 | `scheduled` | in the scheduled queue (*Download Later*) |
@@ -337,9 +338,9 @@ the download isn't finished, or is a torrent of several files.
 ### Not enough space
 
 Before a download starts, and every few seconds while it runs, reIDM checks that what it still has
-to write fits on its drives above `min_free_space_mib`: the temporary folder's drive for what is
+to write fits on its drives above `min_free_space_mib`: the drive its unfinished data is on for what is
 not yet written (space already reserved for the part file counts as written), and the download
-folder's drive for the whole file when it is on another drive (the finished file is copied
+folder's drive for the whole file when that is another drive (the finished file is copied
 there). When it doesn't fit, the download stops — keeping everything it has — as `Paused` with
 `waiting_for_space: true` and a `note` such as `not enough space on /home/me/Downloads: needs
 528.8 MiB more free space, 900.0 MiB free (reIDM keeps 200.0 MiB free; it carries on by itself
@@ -352,6 +353,19 @@ instead; resuming it checks again at once.
 
 Stop the service, as *Quit reIDM completely* in the window does. Downloads stop where they are
 and continue from there the next time it starts. Answers `202 Accepted`.
+
+With the body `{ "until_opened": true }` (from 0.31) the browser's helper doesn't start reIDM again when a
+download comes along: only opening reIDM, or *Start reIDM* in the extension's popup, does.
+
+#### `POST /api/downloads/{id}/play`
+
+An address that plays a film or music while it is downloaded, and after (from 0.31):
+`{ "url": "http://127.0.0.1:61002/play/<code>/film.mp4" }`. With the body `{ "open": true }` reIDM opens it in the
+system's player too. A download that is paused is resumed. `409`, with the reason, for anything that is no video
+or music by its name, and for an unfinished video from yt-dlp, torrent or FTP download.
+
+The address needs no token: its code opens that one download, on this computer, until the service stops. It
+answers `Range` requests; bytes that aren't there yet are waited for, and a connection goes to fetch them.
 
 ### Refreshing an address
 
@@ -469,7 +483,7 @@ finished download or a queue that isn't there; `204` when done.
     "temp_dir": "/home/me/.local/share/reidm/parts",
     "temp_custom": false
   },
-  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [], "mark_downloads": true,
+  "seed_ratio": 1.0, "upload_limit": 0, "torrent_port": 6881, "torrent_dht": true, "torrent_watch_dir": "", "torrent_leave_out": [], "keep_server_date": false, "mark_downloads": true,
   "performance": "balanced",
   "profiles": {
     "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },
@@ -506,7 +520,7 @@ a new speed limit included, to transfers already running.
 | `schedule.days` | Monday = 0 … Sunday = 6; empty means every day |
 | `sort_by_category` | file downloads into their category's folder |
 | `category_dirs` | `{ "Video": "/full/path", … }` — replaces every choice: a category left out, or empty, goes back to its default (under the download folder). Paths must be absolute; they are created |
-| `temp_dir` | where unfinished downloads wait; `""` is the default (`parts` in the data folder) |
+| `temp_dir` | where unfinished downloads wait; `""` is the default: `parts` in the data folder, or for a download to another drive a hidden `.reidm-parts` on it |
 | `seed_ratio`, `upload_limit`, `torrent_port`, `torrent_dht`, `torrent_watch_dir`, `torrent_leave_out` | torrents (the port and DHT from the next time the torrent session starts); see [Torrents](#torrents) |
 | `performance` | `light`, `balanced` (the default), `maximum` or `custom`. A preset sets `connections`, `max_concurrent` and `write_buffer_kib` (and the peers per torrent, from the next torrent session) in the same change; any of those three given in the same request wins, and makes it `custom`, as does changing one later. A file from before presets whose numbers aren't a preset's reads as `custom` |
 | `write_buffer_kib` | what each connection collects before writing it, 64–4096 |
@@ -530,8 +544,10 @@ a new speed limit included, to transfers already running.
 | `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
 | `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
+| `rules` | folders and queues by site and name, all at once and in order: `[{ "site": "uni.example", "name": "*.pdf", "folder": "/home/me/Study", "queue": 2 }]` (from 0.31). Each needs `site` (its subdomains count; where the file is, or the page it came from) or `name` (a pattern with `*` and `?`, or a word in the name). The first that fits a new download decides, before sorting by type; with neither `folder` nor `queue` it is an exception. A `dir` or `queue` in the request that adds it wins |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
+| `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
@@ -596,7 +612,7 @@ What the service is able to do right now.
 | `extension_dir` | the folder to load in the browser |
 | `refresh_armed` | the download waiting for a new address from the browser, if any |
 | `warnings` | problems to tell the user about — the list was damaged and restored from its backup, saving is failing, or a when-done action failed. The window shows them as a banner |
-| `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and the temporary folder's, for the status bar |
+| `free_space` | the free space (bytes, or `null` when it can't be read) on the download folder's drive and, when it is another, the one unfinished downloads wait on; for the status bar |
 | `when_done` | as [`GET /api/when-done`](#get-apiwhen-done) |
 | `hold` | why downloads are waiting (a metered connection, a used-up data quota), or `null` (from 0.21) |
 | `exiting` | the service is stopping because everything is done and the action was `exit`: a window should quit too. It stops a few seconds later |
@@ -652,6 +668,16 @@ Also `referer`, `media`, `torrent_files`, `checksum` and `queue` (a named queue,
 cookies or user agent. The password in an address (`ftp://me:password@…`) is left out, and
 `passwords_left_out` says of how many addresses (from 0.31); `&passwords=true` keeps them. The plain list
 does the same, and says so in a comment.
+
+#### `POST /api/backup` and `POST /api/restore`
+
+From 0.31. `{ "path": "/home/me/reidm.zip", "unfinished": true, "replace": false }` writes a ZIP file on this
+computer with the list, the options and, with `unfinished`, the data of unfinished downloads. Answers
+`{ "downloads": 12, "parts": 2, "passwords_left_out": 0 }`. Without `replace`, a file that is there is an error.
+
+`{ "path": "/home/me/reidm.zip", "options": true }` restores one: the answer is that of `/api/import`, with
+`carried_on` (unfinished downloads that kept what they had) and `options`. Without `options`, only the list.
+Either answers `400` with the reason, and once it is done, which can take minutes.
 
 #### `POST /api/import`
 
@@ -785,10 +811,13 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.30.1", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.30.1", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
+
+`extension` is the version of the extension that comes with this reIDM (from 0.31): the popup says which of
+the two is older.
 
 `recent_folders` are the folders used lately that are no category's, each with the number that chooses it
 in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (both from 0.31).

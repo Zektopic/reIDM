@@ -583,3 +583,58 @@ fn an_expired_link_can_be_looked_for_on_its_page() {
     w.settle();
     assert!(w.shows("Open the download page"), "{:?}", w.texts);
 }
+
+#[test]
+fn quitting_says_once_that_the_browser_starts_reidm_again() {
+    let mut w = Window::new(four());
+    let mut s = w.app.snap.clone();
+    s.rev = 99;
+    s.service = Arc::new(crate::api::Service { extension: Some(Default::default()), ..(*s.service).clone() });
+    w.list.send(s).unwrap();
+    w.settle();
+    let ctx = w.ctx.clone();
+    w.app.ask_quit(&ctx);
+    w.settle();
+    assert!(w.shows("The next download in the browser starts reIDM again"));
+    let not = "Not until I open it: until then, downloads stay with the browser";
+    w.click(w.at(not));
+    w.click(w.at("Cancel"));
+    assert!(!w.app.prefs.quit_until_opened, "the box belongs to the answer");
+    w.app.ask_quit(&ctx);
+    w.settle();
+    w.click(w.at(not));
+    w.click(w.at("Quit"));
+    assert!(w.app.prefs.quit_until_opened && w.app.prefs.quit_explained);
+    assert!(w.app.confirm.is_none());
+    // Said once: nothing is running, so nothing is asked.
+    w.app.ask_quit(&ctx);
+    assert!(w.app.confirm.is_none());
+}
+
+#[test]
+fn no_look_for_a_new_version_when_it_is_off() {
+    let mut w = Window::new(four());
+    (w.app.checked_on_start, w.app.prefs.look_for_updates) = (false, false);
+    w.settle();
+    assert!(w.app.checked_on_start && w.app.update_rx.is_none() && w.app.update.is_none());
+}
+
+#[test]
+fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
+    let d = std::env::temp_dir().join(format!("reidm-headless-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("a.zip"), b"x").unwrap();
+    let mut rows = vec![row(1, "a.zip", "Done", 1000), row(2, "b.zip", "Done", 1000)];
+    rows[0].path = d.join("a.zip");
+    rows[1].path = d.join("b.zip");
+    let mut w = Window::new(rows);
+    w.wait_for("File missing");
+    assert_eq!(w.texts.iter().filter(|(t, _)| t == "File missing").count(), 1, "only the one that has gone");
+    let at = w.at("b.zip");
+    w.right_click(at);
+    w.settle();
+    assert!(!w.shows("Open file"));
+    w.click(w.at("Download again"));
+    assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
+    let _ = std::fs::remove_dir_all(&d);
+}

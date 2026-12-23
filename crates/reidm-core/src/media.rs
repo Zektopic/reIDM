@@ -902,12 +902,6 @@ async fn unless_stopped<T>(cancel: &AtomicBool, fut: impl std::future::Future<Ou
     }
 }
 
-/// Where yt-dlp keeps download `id`'s pieces until the file is complete: a folder of its own
-/// in the temporary folder, so they never fill the download folder.
-pub(crate) fn work_dir(temp: &Path, id: u64) -> PathBuf {
-    temp.join(format!("video-{id}"))
-}
-
 /// yt-dlp's leftovers for a download saved as `path`: its `.part` files, the unmerged video
 /// and audio (`name.f137.mp4`), and its resume notes.
 pub(crate) fn leftovers(path: &Path) -> Vec<PathBuf> {
@@ -1185,7 +1179,7 @@ impl Manager {
     }
 
     /// Run a [`Media`] download through yt-dlp. Ok(true) when finished, Ok(false) when stopped.
-    pub(crate) async fn run_media(&self, id: u64, live: Live, item: Item) -> Result<bool> {
+    pub(crate) async fn run_media(&self, id: u64, live: Live, mut item: Item) -> Result<bool> {
         let media = item.request.media.clone().context("not a media download")?;
         let data_dir = self.data_dir().to_path_buf();
         let tools = tools_dir(&data_dir);
@@ -1202,7 +1196,10 @@ impl Manager {
         let Some(js) = unless_stopped(&live.cancel, js_runtime(&self.http(), &data_dir)).await else { return Ok(false) };
         // What applies to every video: subtitles beside it, and YouTube sponsor segments cut out
         // (which ffmpeg does).
-        let mut extras = VideoExtras::from_settings(&self.0.settings.lock().unwrap());
+        let (mut extras, server_date) = {
+            let s = self.0.settings.lock().unwrap();
+            (VideoExtras::from_settings(&s), s.keep_server_date)
+        };
         // Languages chosen for this video win over the setting's.
         if let Some(l) = &media.subtitles {
             extras.subtitles = subtitle_languages(l);
@@ -1246,10 +1243,13 @@ impl Manager {
             // would take the first file for the second and download nothing.
             (None, None) => "%(title).150B [%(id)s] %(height&{}p|audio)s.%(ext)s".to_string(),
         };
-        // Pieces in a folder of their own in the temporary folder, the finished file in `dir`.
-        // A download begun before there was a temporary folder carries on beside its file.
-        let work = work_dir(&self.temp_dir(), id);
+        // Pieces in a folder of their own among the unfinished downloads, the finished file in
+        // `dir`. A download begun before there was a temporary folder carries on beside its file.
         let beside = !leftovers(&item.path).is_empty() && !media.subtitles_only;
+        let work = self.begin_part(&mut item).await?;
+        // Cookies and the proxy's password stay among the user's own files: another drive may be
+        // one everybody reads.
+        let private = if beside || disk::is_beside(&work) { data_dir.clone() } else { work.clone() };
         // Subtitles alone go into a folder of their own first: whatever appears there is them.
         let subs_dir = work.join("subtitles");
         if !beside {
@@ -1286,7 +1286,7 @@ impl Manager {
                     cmd.args(["--extractor-args", "youtube:formats=dashy"]);
                 }
             }
-            cmd.args(["--newline", "--no-colors", "--no-playlist", "--continue", "--no-mtime", "--progress", "--encoding", "utf-8"])
+            cmd.args(["--newline", "--no-colors", "--no-playlist", "--continue", if server_date { "--mtime" } else { "--no-mtime" }, "--progress", "--encoding", "utf-8"])
                 // yt-dlp's default skips a piece it can't get and joins the rest, which makes a
                 // video with a hole in it that reIDM would call finished. Stopping instead lets
                 // the next run fetch that piece from fresh addresses.
@@ -1349,18 +1349,18 @@ impl Manager {
             // In the download's own folder when there is one, so it goes with it; written
             // private from the start, never readable by other users even for a moment.
             let cookies = item.request.cookie.as_deref().filter(|c| !c.is_empty()).map(|c| {
-                let p = if beside { data_dir.join(format!("cookies-{id}.txt")) } else { work.join("cookies.txt") };
+                let p = if private == data_dir { data_dir.join(format!("cookies-{id}.txt")) } else { work.join("cookies.txt") };
                 if let Err(e) = write_private(&p, &cookie_file(c, &page)) {
                     tracing::warn!("cannot write the cookies for yt-dlp: {e}");
                 }
                 p
             });
             // Without the browser's: the settings' cookies file, if there is one.
-            let jar = if cookies.is_none() { self.video_cookies(if beside { &data_dir } else { &work }) } else { None };
+            let jar = if cookies.is_none() { self.video_cookies(&private) } else { None };
             if let Some(p) = cookies.as_ref().or(jar.as_ref().map(|j| &j.0)) {
                 cmd.arg("--cookies").arg(p);
             }
-            let proxy = self.ytdlp_proxy(if beside { &data_dir } else { &work });
+            let proxy = self.ytdlp_proxy(&private);
             if let Some(p) = &proxy {
                 cmd.arg("--config-locations").arg(&p.0);
             }
@@ -1402,12 +1402,12 @@ impl Manager {
                     let me = self.clone();
                     let (from, to) = (subs_dir.clone(), dir.clone());
                     let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to)).await.map_err(|e| anyhow!("{e}"))?;
-                    let _ = std::fs::remove_dir_all(&work);
+                    Self::delete_part(&work);
                     placed?;
                     return Ok(true);
                 }
                 Ended::Done(path) => {
-                    let _ = std::fs::remove_dir_all(&work);
+                    Self::delete_part(&work);
                     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     live.progress.store(len, Ordering::Relaxed);
                     if !self.placed(id, &path, &live) {

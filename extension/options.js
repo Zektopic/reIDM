@@ -45,7 +45,15 @@ function syncEnabled() {
  *  (the popup's switches) is shown here, so Save cannot quietly undo it. */
 let dirty = false;
 const load = async () => show({ ...DEFAULTS, ...(await chrome.storage.sync.get(DEFAULTS)) });
-load();
+load().then(() => {
+  // From the popup, which says that this setting kept a download in the browser.
+  const wanted = location.hash.length > 1 && $(location.hash.slice(1));
+  if (!wanted) return;
+  const fold = wanted.closest('details');
+  if (fold) fold.open = true;
+  wanted.scrollIntoView({ block: 'center' });
+  wanted.focus();
+});
 document.addEventListener('input', () => (dirty = true));
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync' && !dirty) load();

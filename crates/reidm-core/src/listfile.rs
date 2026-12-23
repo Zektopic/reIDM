@@ -99,9 +99,22 @@ pub struct ImportReport {
 
 /// The file name in a path written on any system: a list from Windows names `C:\…\a.zip`, which
 /// elsewhere is one long name.
-fn name_of(p: &Path) -> Option<String> {
+pub(crate) fn name_of(p: &Path) -> Option<String> {
     let s = p.to_string_lossy();
     s.rsplit(['/', '\\']).next().map(str::to_string).filter(|n| !n.is_empty())
+}
+
+impl ListFile {
+    /// Whether this is a list, and one this reIDM can read.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.format != FORMAT {
+            bail!("this is not a reIDM list (it says {:?})", self.format);
+        }
+        if self.version > 1 {
+            bail!("this list was written by a newer reIDM (format {}); update reIDM to import it", self.version);
+        }
+        Ok(())
+    }
 }
 
 impl Manager {
@@ -148,18 +161,19 @@ impl Manager {
 
     /// Add a [`ListFile`]'s downloads to the list, each once.
     pub fn import_list(&self, file: &ListFile) -> Result<ImportReport> {
-        if file.format != FORMAT {
-            bail!("this is not a reIDM list (it says {:?})", file.format);
-        }
-        if file.version > 1 {
-            bail!("this list was written by a newer reIDM (format {}); update reIDM to import it", file.version);
-        }
+        self.import_list_with(file, |_, _, _| {})
+    }
+
+    /// The same; `new` hears of each download added: its place in the file, its number here, and
+    /// whether it came back finished.
+    pub(crate) fn import_list_with(&self, file: &ListFile, mut new: impl FnMut(usize, u64, bool)) -> Result<ImportReport> {
+        file.check()?;
         let queues = self.settings().queues;
         // What is listed already is left exactly as it is. Asking `add` would not do: a
         // finished download whose file has moved would be set to download again.
         let mut known: HashSet<String> = self.list().iter().filter_map(|i| link_key(&i.request.url)).collect();
         let mut report = ImportReport::default();
-        for e in &file.downloads {
+        for (n, e) in file.downloads.iter().enumerate() {
             let key = link_key(&e.url);
             if key.as_ref().is_some_and(|k| known.contains(k)) {
                 report.already += 1;
@@ -168,16 +182,18 @@ impl Manager {
             known.extend(key);
             match self.import_entry(e, &queues) {
                 Ok(None) => report.already += 1,
-                Ok(Some(true)) => report.finished += 1,
-                Ok(Some(false)) => report.paused += 1,
+                Ok(Some((id, done))) => {
+                    new(n, id, done);
+                    *(if done { &mut report.finished } else { &mut report.paused }) += 1;
+                }
                 Err(err) => report.failed.push(format!("{}: {err:#}", e.url)),
             }
         }
         Ok(report)
     }
 
-    /// `None` when it is already in the list; otherwise whether it came back finished.
-    fn import_entry(&self, e: &Entry, queues: &[QueueDef]) -> Result<Option<bool>> {
+    /// `None` when it is already in the list; otherwise its number, and whether it came back finished.
+    fn import_entry(&self, e: &Entry, queues: &[QueueDef]) -> Result<Option<(u64, bool)>> {
         // Its folder, if this computer has it; otherwise the download folder, by type.
         let dir = e.path.parent().filter(|d| d.is_absolute() && d.is_dir()).map(Path::to_path_buf);
         let req = Request {
@@ -223,7 +239,7 @@ impl Manager {
             }
         }
         self.save_now();
-        Ok(Some(here))
+        Ok(Some((o.id, here)))
     }
 }
 

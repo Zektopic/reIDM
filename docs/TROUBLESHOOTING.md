@@ -27,18 +27,22 @@ says, for each download the browser kept, why:
 
 | Reason | What to do |
 |---|---|
-| *capture is off* | turn on **Take over browser downloads** |
-| *site is on the never-capture list* | remove the site in Options |
-| *file type not on the list* | turn on **Every download, whatever its type**, or add the type |
-| *smaller than the minimum size* | lower *Leave downloads smaller than* in Options |
-| *incognito* | turn on *Also in incognito windows*, and *Allow in incognito* on the extension's details page |
-| *a form submission (POST) cannot be repeated by reIDM* | by design: the server answers a form once |
-| *made by the page itself (blob/data)* | by design: the file exists only inside the page |
-| *the user asked the browser to keep it* | an Alt+click — or a clicked link reIDM couldn't take, which was handed back to the browser |
-| *started by an extension* | another extension (or reIDM's own fallback) asked for the browser's downloader |
+| *taking over downloads is off* | turn on **Take over browser downloads** |
+| *the site is on your never-take list*, *its address is on your list never to capture* | take it off the list |
+| *paused on this site until the browser closes* | untick **Pause here until the browser closes** |
+| *its type is not on your list* | turn on **Every download, whatever its type**, or add the type |
+| *smaller than … KB* | lower *Leave downloads smaller than* |
+| *only what you Alt+click is taken* | change *Which ones* at the top of the options |
+| *the browser warns about this file* | by design: the browser's own warning applies |
+| *sent with a form, which reIDM cannot repeat* | by design: the server answers a form once |
+| *an Alt+click, or a link reIDM could not take* | you left it to the browser, or it was handed back to it |
 | an error from reIDM | reIDM tried and couldn't fetch the file — the link needs something the browser has and reIDM doesn't, or it can be used only once. The browser carried on, so nothing is lost |
 
-If a download doesn't appear in *Just now* at all, the extension never saw it: check that it is
+**your setting** after a reason leads to it in the extension's options.
+
+Not listed: downloads in incognito windows while *Also in incognito windows* is off, files a page made
+itself (`blob:`, `data:`), and those another extension started. If another one doesn't appear in *Just now*,
+the extension never saw it: check that it is
 enabled, and that no other download-manager extension is installed alongside it. Two extensions
 that both take over downloads interfere with each other; disable one.
 
@@ -188,8 +192,8 @@ that drive with less free space than reIDM keeps (200 MiB; Options › Advanced 
 the disk has less free than*). Nothing
 it downloaded is lost. Free some space — or choose another download or temporary folder — and it
 carries on by itself within half a minute; *Resume* checks at once. Pausing it means it waits for
-you instead. When the download folder is on another drive than the temporary folder, that drive
-needs room for the whole file, which is copied there at the end.
+you instead. When you chose a temporary folder on another drive than the download folder, the
+download folder's drive needs room for the whole file too, which is copied there at the end.
 
 **"checksum mismatch: expected …, got …".** The file downloaded is not the one the checksum
 describes. It is kept where it was saved. Check that the expected value is the right one (the
@@ -236,6 +240,21 @@ rest wait. Raise it, or stop something.
 carry on where they started; newer ones wait in the temporary folder (Options › Advanced) and
 appear in the download folder only when complete. One that belongs to no download in the list is safe
 to delete.
+
+**A hidden folder `.reidm-parts` in the download folder.** Unfinished downloads for a drive other
+than the system's wait there, on the drive they are for. It goes with the last of them. If a
+download says that its data *isn't there: connect the drive it is on*, do that and press *Resume*;
+if the folder was deleted, *Restart from the beginning* fetches the file again.
+
+**The status says *File missing*.** The finished file was moved, renamed or deleted; *Download again*, in its
+right-click menu, fetches it once more. If it went within a minute of finishing and you didn't touch it, a
+security program probably removed it: look in *Windows Security › Protection history*, or in your antivirus,
+first. A file whose folder is gone too is not reported: its drive may only be unplugged.
+
+**"reIDM may not write there".** On Windows, *Controlled folder access* stops programs it doesn't know from
+writing to Documents, Pictures and the like. Allow `reidm.exe` in *Windows Security › Virus & threat
+protection › Ransomware protection › Allow an app through Controlled folder access*, or choose another
+folder. Then press *Resume*: what was downloaded is kept.
 
 **A finished file isn't where I expected.** reIDM files downloads by type — `Video`,
 `Compressed`, `Programs`… under the download folder. Right-click › *Open containing folder* shows where one

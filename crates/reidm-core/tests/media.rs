@@ -268,6 +268,35 @@ async fn stopping_a_video_stops_ytdlp_at_once() {
     assert_eq!(m.get(id).unwrap().downloaded, frozen, "nothing is still writing progress");
 }
 
+/// For another drive (Linux's `/dev/shm`), yt-dlp works on that drive too, so that the finished
+/// video isn't copied; the browser's cookies stay among reIDM's own files.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_for_another_drive_is_put_together_there() {
+    let (m, home, tools, _dir) = setup("drive", "slow");
+    let there = AutoCleanDir::create(Path::new("/dev/shm").join(format!("reidm-media-drive-{}", std::process::id())));
+    let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&p.metadata().unwrap());
+    if dev(&tools) == dev(&there) {
+        return;
+    }
+    let dl = there.join("dl");
+    m.update_settings(reidm_core::SettingsPatch { min_free_space_mib: Some(0), ..Default::default() }).unwrap();
+    let id = m.add(Request { cookie: Some("SID=secret".into()), ..video(&dl, "18") }).unwrap();
+    wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded > 0)).await;
+    let work = dl.join(".reidm-parts").join(format!("video-{id}"));
+    assert!(work.is_dir());
+    let args = std::fs::read_to_string(tools.join("args.txt")).unwrap();
+    assert!(args.lines().any(|a| a == format!("temp:{}", work.display())), "{args}");
+    assert!(args.contains(&format!("cookies-{id}.txt")) && !work.join("cookies.txt").exists(), "{args}");
+    m.remove(id, true);
+    let end = Instant::now() + Duration::from_secs(5);
+    while dl.join(".reidm-parts").exists() || tools.parent().unwrap().join(format!("cookies-{id}.txt")).exists() {
+        assert!(Instant::now() < end, "something of it was left");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!home.exists() && !m.temp_dir().join(format!("video-{id}")).exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_running_video_stops_ytdlp_and_removes_its_pieces() {
     // A playlist item deleted while it downloads: the run must stop yt-dlp (the whole process
