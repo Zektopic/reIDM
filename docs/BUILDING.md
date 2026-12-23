@@ -39,7 +39,9 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-CI runs both on Linux, Windows and macOS for every pull request and every push to `main`.
+CI runs both on Linux, Windows and macOS for every pull request and every push to `main`, and on
+Linux also the end-to-end suites below that need no other program: the browser extension in a real
+Chromium, the API and command line, aria2 and Click'n'Load, remote control, and MCP.
 
 | Suite | Where | What |
 |---|---|---|
