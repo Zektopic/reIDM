@@ -559,3 +559,27 @@ fn a_long_file_name_ends_where_its_column_does() {
     let (_, drawn) = w.texts.iter().find(|(t, _)| t.starts_with("a very long")).expect("the name is there");
     assert!(drawn.right() <= size.left(), "the name reaches {} and the next column begins at {}", drawn.right(), size.left());
 }
+
+#[test]
+fn a_pasted_video_page_is_offered_as_the_video_and_its_playlist() {
+    let mut w = Window::new(four());
+    w.app.open_add();
+    w.app.add.urls = "https://example.com/file.zip".into();
+    w.settle();
+    assert!(!w.shows("This is a video"));
+    w.app.add.urls = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc".into();
+    w.settle();
+    assert!(w.shows("This is a video: download it, not the web page") && w.shows("Choose videos from the playlist…"), "{:?}", w.texts);
+    w.click(w.at("Choose videos from the playlist…"));
+    assert!(w.app.playlist.open && !w.app.add.open);
+}
+
+#[test]
+fn an_expired_link_can_be_looked_for_on_its_page() {
+    let mut items = four();
+    items[1].request.referer = Some("https://example.com/downloads".into());
+    let mut w = Window::new(items);
+    w.app.open_refresh(2);
+    w.settle();
+    assert!(w.shows("Open the download page"), "{:?}", w.texts);
+}
