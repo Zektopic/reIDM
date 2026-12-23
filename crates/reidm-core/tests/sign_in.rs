@@ -164,3 +164,26 @@ async fn a_short_lived_address_is_renewed_from_where_the_browser_started() {
     assert!(it.downloaded > 0, "and what is here is kept");
     assert!(it.request.url.ends_with("t=99"));
 }
+
+/// A password written in the address itself, and a server that sends the request on within itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_in_the_address_stays_with_its_site_along_redirects() {
+    let data = vec![4; 300_000];
+    let sent = data.clone();
+    let other = http(|a, _, s| ranged(a, s, b"elsewhere"));
+    let away = other.url("/f.bin");
+    let srv = http(move |a, _, s| match (a.header("authorization") == Some(RIGHT), a.path.as_str()) {
+        (false, _) => reply(s, "401 Unauthorized", "WWW-Authenticate: Basic realm=\"nas\"\r\n", b""),
+        (_, "/go") => reply(s, "302 Found", "Location: /f.bin\r\n", b""),
+        (_, "/away") => reply(s, "302 Found", &format!("Location: {away}\r\n"), b""),
+        _ => ranged(a, s, &sent),
+    });
+    let (m, _d) = manager("in-address");
+    let with = |path: &str| srv.url(path).replace("http://", "http://me:s3cret@");
+    let it = ended(&m, m.add(Request { url: with("/go"), ..Default::default() }).unwrap()).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(std::fs::read(&it.path).unwrap() == data);
+    let it = ended(&m, m.add(Request { url: with("/away"), ..Default::default() }).unwrap()).await;
+    assert_eq!(it.status, Status::Done);
+    assert!(other.asked.lock().unwrap().iter().all(|a| a.header("authorization").is_none()));
+}

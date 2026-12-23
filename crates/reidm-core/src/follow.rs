@@ -12,6 +12,7 @@
 //! - of the page's address, another site is told only the origin, and an unsafe one nothing.
 
 use crate::{Request, Trouble};
+use base64::Engine;
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{redirect, Client, Response};
@@ -87,9 +88,19 @@ fn same_place(a: &Url, b: &Url) -> bool {
 
 impl Asker {
     /// For `req`, with the `headers` it is asked with.
-    pub(crate) fn new(req: &Request, headers: HeaderMap) -> Self {
+    pub(crate) fn new(req: &Request, mut headers: HeaderMap) -> Self {
         let jar = Jar::default();
         if let Ok(u) = Url::parse(req.url.trim()) {
+            // A password in the address itself. The client would send it with the first request
+            // only, since the address of an answer no longer has it.
+            if !headers.contains_key(header::AUTHORIZATION) && (!u.username().is_empty() || u.password().is_some()) {
+                let plain = |s: &str| percent_encoding::percent_decode_str(s).collect::<Vec<u8>>();
+                let both = [plain(u.username()), plain(u.password().unwrap_or_default())].join(&b':');
+                if let Ok(mut v) = HeaderValue::from_str(&format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(both))) {
+                    v.set_sensitive(true);
+                    headers.insert(header::AUTHORIZATION, v);
+                }
+            }
             let plain = |s: &str| !s.contains([';', '\r', '\n', '\0']);
             for c in req.site_cookies.iter().filter(|c| plain(&c.name) && plain(&c.value) && plain(&c.domain) && plain(&c.path)) {
                 let path = if c.path.starts_with('/') { &c.path } else { "/" };
