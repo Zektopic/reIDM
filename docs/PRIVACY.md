@@ -28,7 +28,7 @@ Besides that, and only when used:
   finished torrent is shared with others until it has sent as much as its own size, unless you
   change that in Options › Torrents.
 - **AI models:** the Hugging Face Hub, with your token when you give one.
-- **Debrid accounts:** the service you set up (Real-Debrid, AllDebrid, Premiumize or TorBox), with
+- **Debrid accounts:** the service you set up (Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link), with
   your token and the links you download through it.
 - **RSS feeds:** the feeds you add.
 

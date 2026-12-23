@@ -582,7 +582,7 @@ impl App {
         if ui.button(tr("Debrid accounts…")).clicked() {
             asked.debrid = true;
         }
-        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize or TorBox: file hosts' links at full speed through your own account.");
+        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link: file hosts' links at full speed through your own account.");
 
         section(ui, "Schedule");
         if ui.button(tr("Queues and schedules…")).clicked() {

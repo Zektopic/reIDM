@@ -637,7 +637,7 @@ hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
 
 ## Debrid accounts
 
-A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox) downloads from file hosts —
+A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link) downloads from file hosts —
 1fichier, Rapidgator, Uploaded and hundreds more — through your paid account, at full speed and
 without the hosts' waiting pages. **Tasks › Debrid accounts…** (also in Options › Downloads): paste the
 API token from the service's site (**Get token** opens the page), tick **On**, **Save**, then

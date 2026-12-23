@@ -1,6 +1,6 @@
 //! Debrid accounts: a file host's link (1fichier, Rapidgator, Uploaded and hundreds more)
 //! downloaded at full speed through the user's own account with Real-Debrid, AllDebrid,
-//! Premiumize or TorBox.
+//! Premiumize, TorBox or Debrid-Link.
 //!
 //! The list keeps the file host's link. Each time such a download starts or resumes, the account
 //! turns it into a direct link on the service's servers (`unrestrict`), and that run fetches the
@@ -40,10 +40,12 @@ pub enum Service {
     Premiumize,
     #[serde(rename = "torbox")]
     TorBox,
+    #[serde(rename = "debrid-link")]
+    DebridLink,
 }
 
 impl Service {
-    pub const ALL: [Service; 4] = [Service::RealDebrid, Service::AllDebrid, Service::Premiumize, Service::TorBox];
+    pub const ALL: [Service; 5] = [Service::RealDebrid, Service::AllDebrid, Service::Premiumize, Service::TorBox, Service::DebridLink];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -51,6 +53,7 @@ impl Service {
             Service::AllDebrid => "AllDebrid",
             Service::Premiumize => "Premiumize",
             Service::TorBox => "TorBox",
+            Service::DebridLink => "Debrid-Link",
         }
     }
 
@@ -67,6 +70,7 @@ impl Service {
             Service::AllDebrid => "https://api.alldebrid.com/v4",
             Service::Premiumize => "https://www.premiumize.me/api",
             Service::TorBox => "https://api.torbox.app/v1/api",
+            Service::DebridLink => "https://debrid-link.com/api/v2",
         }
     }
 
@@ -77,6 +81,7 @@ impl Service {
             Service::AllDebrid => "https://alldebrid.com/apikeys/",
             Service::Premiumize => "https://www.premiumize.me/account",
             Service::TorBox => "https://torbox.app/settings",
+            Service::DebridLink => "https://debrid-link.com/webapp/apikey",
         }
     }
 }
@@ -181,8 +186,33 @@ fn domains(v: &serde_json::Value, out: &mut HashSet<String>) {
     }
 }
 
+/// Debrid-Link's errors are bare codes; what its documentation says of them.
+fn debrid_link_error(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "floodDetected" => "too many requests; it answers again in about an hour",
+        "unverifiedEmail" => "confirm your e-mail address on its site first",
+        "infringingFile" => "the file is not available, for legal reasons",
+        "notDebrid" => "it can't make a link for this file now; try again later",
+        "hostNotValid" => "it doesn't support this site",
+        "fileNotFound" => "the file is no longer at its host",
+        "fileNotAvailable" => "the file's host can't give it now; try again later",
+        "badFileUrl" => "the link is not one of a file",
+        "badFilePassword" => "the file wants a password",
+        "notFreeHost" => "this site needs a premium account",
+        "freeServerOverload" => "its free servers are busy; try again later",
+        "maintenanceHost" => "it is working on its support of this site; try again later",
+        "maxLink" | "maxLinkHost" => "today's number of links is used up",
+        "maxData" | "maxDataHost" => "today's amount of data is used up",
+        "server_error" | "internalError" => "it made a mistake; try again later",
+        _ => return None,
+    })
+}
+
 /// The message a service's error answer carries.
 fn service_error(service: Service, v: &serde_json::Value, status: reqwest::StatusCode) -> anyhow::Error {
+    if let Some(why) = v["error"].as_str().filter(|_| service == Service::DebridLink).and_then(debrid_link_error) {
+        return anyhow!("Debrid-Link: {why}");
+    }
     let msg = v["error"]["message"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).or(v["detail"].as_str()).unwrap_or("");
     let code = v["error_code"].as_i64().map(|c| c.to_string()).or(v["error"]["code"].as_str().map(str::to_string));
     match (msg.is_empty(), code) {
@@ -202,7 +232,8 @@ async fn call(a: &Account, rq: reqwest::RequestBuilder) -> Result<serde_json::Va
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
     let failed = !status.is_success() || v["status"].as_str() == Some("error") || v["success"].as_bool() == Some(false);
     if failed {
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN && v.is_null() {
+        let bad = a.service == Service::DebridLink && matches!(v["error"].as_str(), Some("badToken" | "access_denied" | "expired_token"));
+        if bad || status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN && v.is_null() {
             bail!("{} refused the token: paste a new one from {}", a.service.name(), a.service.token_page());
         }
         return Err(service_error(a.service, &v, status));
@@ -228,6 +259,7 @@ pub(crate) async fn fetch_hosts(http: &reqwest::Client, a: &Account) -> Result<H
             v["directdl"].clone()
         }
         Service::TorBox => call(a, get(http, a, "/webdl/hosters")).await?["data"].clone(),
+        Service::DebridLink => call(a, get(http, a, "/downloader/hosts?keys=domains")).await?["value"].clone(),
     };
     let mut out = HashSet::new();
     domains(&v, &mut out);
@@ -263,6 +295,12 @@ pub async fn account_info(http: &reqwest::Client, a: &Account) -> Result<Account
             let v = call(a, get(http, a, "/user/me")).await?;
             let d = &v["data"];
             AccountInfo { service: a.service, user: s(&d["email"]), premium: d["plan"].as_i64().unwrap_or(0) > 0, expires: s(&d["premium_expires_at"]) }
+        }
+        Service::DebridLink => {
+            let v = call(a, get(http, a, "/account/infos")).await?;
+            // 0 is free, 1 premium, 2 premium for life, for which no time is left to say.
+            let (u, left) = (&v["value"], v["value"]["premiumLeft"].as_u64().unwrap_or(0));
+            AccountInfo { service: a.service, user: s(&u["username"]), premium: u["accountType"].as_i64().unwrap_or(0) > 0, expires: (left > 0).then(|| chrono::Local::now() + chrono::Duration::seconds(left.min(1 << 32) as i64)).map(|t| t.format("%Y-%m-%d").to_string()) }
         }
     })
 }
@@ -321,6 +359,26 @@ pub async fn unrestrict(http: &reqwest::Client, a: &Account, link: &str) -> Resu
                     _ => tokio::time::sleep(Duration::from_secs(5)).await,
                 }
             }
+        }
+        Service::DebridLink => {
+            // A folder's link gives a list, a file's one.
+            let one = |v: &serde_json::Value| match v.as_array() {
+                Some(all) => all.iter().max_by_key(|f| n(&f["size"]).unwrap_or(0)).cloned().unwrap_or_default(),
+                None => v.clone(),
+            };
+            let mut f = one(&call(a, post(http, a, "/downloader/add", &[("url", link)])).await?["value"]);
+            // Some files it has to work on first: ask about this one until it is done.
+            let until = Instant::now() + READY_WITHIN;
+            while f["isProcessing"].as_bool() == Some(true) {
+                if Instant::now() > until {
+                    bail!("Debrid-Link took longer than {} minutes to get the file ready", READY_WITHIN.as_secs() / 60);
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let id = s(&f["id"]).context("Debrid-Link gave no number for the file")?;
+                f = one(&call(a, get(http, a, &format!("/downloader/list?ids={}", urlencode(&id)))).await?["value"]);
+            }
+            // Its size may be an estimate: left to the server to say.
+            Direct { link: s(&f["downloadUrl"]).context("Debrid-Link gave no download link")?, filename: s(&f["name"]), size: None, service: a.service }
         }
     };
     match url::Url::parse(&direct.link) {

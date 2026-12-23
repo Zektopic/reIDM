@@ -208,3 +208,47 @@ async fn a_file_host_link_downloads_through_the_account() {
     let two = vec![account(Service::TorBox, &base), account(Service::TorBox, &base)];
     assert!(m.update_settings(SettingsPatch { debrid: Some(two), ..Default::default() }).is_err());
 }
+
+/// As its API's documentation shows the answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn debrid_link_makes_links_waits_for_slow_ones_and_explains_its_codes() {
+    let polls = Arc::new(Mutex::new(0));
+    let seen = polls.clone();
+    let (base, log) = serve(Box::new(move |s| {
+        let refused = |e: &str| Some((400, serde_json::json!({ "success": false, "error": e }).to_string().into_bytes()));
+        let file = |working: bool| serde_json::json!({ "id": "ab03", "name": "film.mkv", "downloadUrl": "https://dl6.debrid.link/dl/film.mkv", "expired": false, "chunk": 8, "size": 125_002, "isProcessing": working });
+        match (s.method.as_str(), s.path.as_str()) {
+            ("GET", "/downloader/hosts?keys=domains") => json(serde_json::json!({ "success": true, "value": [{ "domains": ["uploaded.net", "ul.to"] }] })),
+            ("GET", "/account/infos") => json(serde_json::json!({ "success": true, "value": { "username": "Amy", "accountType": 1, "premiumLeft": 3_628_800 } })),
+            ("POST", "/downloader/add") if s.body.contains("slow") => json(serde_json::json!({ "success": true, "value": file(true) })),
+            ("POST", "/downloader/add") if s.body.contains("folder") => json(serde_json::json!({ "success": true, "value": [{ "name": "a.nfo", "size": 9, "downloadUrl": "https://dl6.debrid.link/a" }, file(false)] })),
+            ("POST", "/downloader/add") if s.body.contains("gone") => refused("fileNotFound"),
+            ("POST", "/downloader/add") if s.body.contains("odd") => refused("somethingNew"),
+            ("POST", "/downloader/add") if s.body.contains("token") => refused("badToken"),
+            ("POST", "/downloader/add") => json(serde_json::json!({ "success": true, "value": file(false) })),
+            ("GET", "/downloader/list?ids=ab03") => {
+                *seen.lock().unwrap() += 1;
+                json(serde_json::json!({ "success": true, "value": [file(false)], "pagination": { "page": 0, "pages": 1 } }))
+            }
+            _ => None,
+        }
+    }));
+    let http = reqwest::Client::new();
+    let a = account(Service::DebridLink, &base);
+    let d = unrestrict(&http, &a, "https://ul.to/abc").await.unwrap();
+    assert_eq!((d.link.as_str(), d.filename.as_deref()), ("https://dl6.debrid.link/dl/film.mkv", Some("film.mkv")));
+    {
+        let log = log.lock().unwrap();
+        assert_eq!((log[0].auth.as_deref(), log[0].body.as_str()), (Some("Bearer tok123"), "url=https%3A%2F%2Ful.to%2Fabc"));
+    }
+    assert_eq!(unrestrict(&http, &a, "https://ul.to/folder").await.unwrap().filename.as_deref(), Some("film.mkv"), "a folder's largest");
+    unrestrict(&http, &a, "https://ul.to/slow").await.unwrap();
+    assert_eq!(*polls.lock().unwrap(), 1);
+    for (link, says) in [("gone", "no longer at its host"), ("odd", "somethingNew"), ("token", "paste a new one from https://debrid-link.com/webapp/apikey")] {
+        let e = format!("{:#}", unrestrict(&http, &a, link).await.unwrap_err());
+        assert!(e.contains(says), "{e}");
+    }
+    let i = account_info(&http, &a).await.unwrap();
+    assert!(i.premium && i.user.as_deref() == Some("Amy") && i.expires.unwrap().starts_with("20"));
+    assert_eq!(Service::from_name("DebridLink"), Some(Service::DebridLink));
+}

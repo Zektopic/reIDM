@@ -417,7 +417,7 @@ reidm debrid check [SERVICE]        # does the token work; premium until when
 reidm debrid test LINK              # the direct link an account gives for LINK
 ```
 
-`SERVICE` is `real-debrid`, `alldebrid`, `premiumize` or `torbox`. The token is never an argument,
+`SERVICE` is `real-debrid`, `alldebrid`, `premiumize`, `torbox` or `debrid-link`. The token is never an argument,
 since other users can read a command line. With an account on, a file host's link it supports
 downloads through it whenever it starts or resumes.
 

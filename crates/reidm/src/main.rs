@@ -306,13 +306,13 @@ enum Cmd {
     Metered {
         action: Option<String>,
     },
-    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox) for file hosts' links: list
+    /// Debrid accounts (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link) for file hosts' links: list
     /// them, `set` one's token (read from standard input, or REIDM_DEBRID_TOKEN), turn one `on` or
     /// `off`, `remove` it, `check` it, or `test` a link.
     Debrid {
         /// `list` (the default), `set`, `on`, `off`, `remove`, `check` or `test`.
         action: Option<String>,
-        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`); for `test`, a link.
+        /// The service (`real-debrid`, `alldebrid`, `premiumize`, `torbox`, `debrid-link`); for `test`, a link.
         target: Option<String>,
     },
     /// User names and passwords for sites that ask for them (HTTP Basic, FTP): list them, `set` a
@@ -723,8 +723,8 @@ async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rule
 async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
     use reidm_core::debrid::Service;
     let service = || -> Result<Service> {
-        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize or torbox"))?;
-        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize or torbox"))
+        let t = target.ok_or_else(|| anyhow::anyhow!("which service? real-debrid, alldebrid, premiumize, torbox or debrid-link"))?;
+        Service::from_name(t).ok_or_else(|| anyhow::anyhow!("{t:?} is not a service reIDM knows: real-debrid, alldebrid, premiumize, torbox or debrid-link"))
     };
     let saved = || async {
         let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
@@ -773,7 +773,7 @@ async fn debrid_command(action: &str, target: Option<&str>) -> Result<()> {
                 None => saved().await?.iter().filter_map(|a| serde_json::from_value(a["service"].clone()).ok()).collect(),
             };
             if services.is_empty() {
-                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox)");
+                println!("no debrid accounts: `reidm debrid set real-debrid` (or alldebrid, premiumize, torbox, debrid-link)");
             }
             for svc in services {
                 match api_post("/api/debrid/check", serde_json::json!({ "service": svc })).await {

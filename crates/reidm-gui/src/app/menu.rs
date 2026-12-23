@@ -32,7 +32,7 @@ impl App {
                             self.open_gallery();
                             ui.close();
                         }
-                        if ui.button(tr("Debrid accounts…")).on_hover_text("File hosts' links through Real-Debrid, AllDebrid, Premiumize or TorBox").clicked() {
+                        if ui.button(tr("Debrid accounts…")).on_hover_text("File hosts' links through Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link").clicked() {
                             self.open_debrid();
                             ui.close();
                         }

@@ -1,4 +1,4 @@
-//! *Debrid accounts…*: a token per service (Real-Debrid, AllDebrid, Premiumize, TorBox), each
+//! *Debrid accounts…*: a token per service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link), each
 //! account turned on or off and checked. Tokens are never shown again once saved: the field is
 //! empty, and an empty field keeps the saved token.
 
