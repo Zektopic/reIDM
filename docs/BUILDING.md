@@ -187,8 +187,9 @@ rustup toolchain install nightly --profile minimal -c rust-src
 cargo +nightly build --release -p reidm -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
 ```
 
-`RUSTFLAGS="--cfg windows_raw_dylib"` is needed too: the `windows` crates ship import libraries only
-for the standard target names. `.github/workflows/win7.yml` does this on GitHub's Windows runners
+`RUSTFLAGS="--cfg windows_raw_dylib -C target-feature=+crt-static"` is needed too: the `windows` crates
+ship import libraries only for the standard target names, and the variable replaces
+`.cargo/config.toml`, which puts Microsoft's C runtime into the programs (a fresh Windows has none). `.github/workflows/win7.yml` does this on GitHub's Windows runners
 (run it from the Actions tab) and keeps the programs as an artifact. **What builds:** the service
 and command line (`reidm.exe`) — on Windows 7, use them with the web view (`reidm ui`) or the
 phone page. **What doesn't yet:** the window — `glutin`, its OpenGL layer, doesn't compile for the

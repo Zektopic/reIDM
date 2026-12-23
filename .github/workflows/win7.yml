@@ -17,8 +17,8 @@ jobs:
     timeout-minutes: 120
     env:
       # The `windows` crates' import libraries are found only for the standard target names;
-      # raw-dylib links without them.
-      RUSTFLAGS: --cfg windows_raw_dylib
+      # raw-dylib links without them. crt-static is .cargo/config.toml's, which this replaces.
+      RUSTFLAGS: --cfg windows_raw_dylib -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
       - name: Nightly with the standard library's source

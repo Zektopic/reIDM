@@ -1,0 +1,5 @@
+# Microsoft's C runtime goes into the programs themselves on Windows. Linked the usual way they need
+# VCRUNTIME140.dll, which a fresh Windows may not have: neither reIDM nor the browser's helper then
+# starts at all. RUSTFLAGS in the environment replaces this line, so win7.yml repeats it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
