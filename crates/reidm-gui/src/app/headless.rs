@@ -462,7 +462,7 @@ fn the_menus_and_statuses_follow_the_language() {
 fn a_long_list_is_ticked_by_the_range_and_filtered() {
     let mut w = Window::new(four());
     w.app.open_grabber();
-    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
+    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new(), folder: String::new() };
     (w.app.grab.found, w.app.grab.selected) = ((0..8).map(file).collect(), vec![true; 8]);
     w.settle();
     w.click(w.at("song 1.jpg"));
@@ -478,6 +478,19 @@ fn a_long_list_is_ticked_by_the_range_and_filtered() {
 }
 
 #[test]
+fn a_whole_folder_shows_where_each_file_goes_and_what_was_left_out() {
+    let mut w = Window::new(four());
+    w.app.open_grabber();
+    let file = |folder: &str| crate::model::Found { url: "https://h/pub/a.zip".into(), filename: "a.zip".into(), ext: "zip".into(), size: Some(5), found_on: String::new(), folder: folder.into() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok((vec![file("pub"), file("pub/old")], Some("2 folder(s) could not be read".to_string())))).unwrap();
+    (w.app.grab.rx, w.app.grab.whole) = (Some(rx), true);
+    w.settle();
+    assert!(w.shows("pub/a.zip") && w.shows("pub/old/a.zip") && w.shows("2 folder(s) could not be read"));
+    assert_eq!(w.app.grab.selected, [true, true]);
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();
@@ -486,7 +499,7 @@ fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     w.key(Key::Escape);
     w.app.open_grabber();
     w.app.grab.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
-    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new() };
+    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new(), folder: String::new() };
     (w.app.grab.found, w.app.grab.selected) = (vec![file(Some(u64::MAX / 4)), file(None)], vec![true, true]);
     w.wait_for("Doesn't fit");
     w.app.grab.selected[0] = false;

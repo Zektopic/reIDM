@@ -1817,6 +1817,17 @@ struct BatchBody {
     /// files either way.
     #[serde(default)]
     media: Option<AskMedia>,
+    /// Files of a whole folder instead of `urls`: each goes into its own folder under `dir`.
+    #[serde(default)]
+    items: Vec<BatchItem>,
+}
+
+#[derive(Deserialize)]
+struct BatchItem {
+    url: String,
+    /// As `POST /api/folder` gives it: `pub/iso`, always inside the folder they are saved to.
+    #[serde(default)]
+    folder: String,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1824,8 +1835,11 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    if b.urls.len() > MAX_BATCH {
-        return (StatusCode::BAD_REQUEST, format!("{} addresses is more than one batch may hold ({MAX_BATCH}); add them in parts", b.urls.len())).into_response();
+    if b.urls.len() + b.items.len() > MAX_BATCH {
+        return (StatusCode::BAD_REQUEST, format!("{} addresses is more than one batch may hold ({MAX_BATCH}); add them in parts", b.urls.len() + b.items.len())).into_response();
+    }
+    if !b.items.is_empty() && !b.urls.is_empty() {
+        return (StatusCode::BAD_REQUEST, "a batch has either urls or items").into_response();
     }
     let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     let single = b.urls.len() == 1;
@@ -1860,15 +1874,38 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
         }
     }
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
-        .await
-        .into_iter()
-        .map(|(url, r)| match r {
-            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
-            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
-        })
-        .collect();
+    let opts = AddOptions { later, queue, ..Default::default() };
+    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder)).collect(), dir, opts) }).await;
+    let results: Vec<serde_json::Value> = match added {
+        Ok(l) => l
+            .into_iter()
+            .map(|(url, r)| match r {
+                Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+                Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+            })
+            .collect(),
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
     Json(serde_json::json!({ "results": results })).into_response()
+}
+
+#[derive(Deserialize)]
+struct FolderBody {
+    url: String,
+    /// How many folders further down; 0 for this folder's own files only.
+    #[serde(default)]
+    depth: Option<u32>,
+}
+
+/// The files of a whole folder: an "Index of" page, or an FTP folder. Nothing is queued by this call.
+async fn list_folder(State(app): State<App>, h: HeaderMap, Json(b): Json<FolderBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.mgr.list_folder(&b.url, b.depth).await {
+        Ok(f) => Json(f).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
 }
 
 /// A page to scan, and how.
@@ -2913,6 +2950,7 @@ pub fn router(app: App) -> Router {
         .route("/api/certificate", post(certificate))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
+        .route("/api/folder", post(list_folder))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))

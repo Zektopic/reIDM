@@ -627,6 +627,19 @@ JavaScript, or that need you signed in, use the browser extension's **Resource g
 it sees the page as you do. reIDM says so when a page looks script-built rather than reporting
 "nothing found".
 
+### A whole folder
+
+Many servers show a folder as a page called *Index of …*. Tick **The whole folder** in the site
+grabber, and reIDM lists every file in it and in the folders below, whatever its type, and saves them
+in the same folders inside *Save to*. An `ftp://` or `ftps://` address is always taken like that. Untick
+what you don't want before you download.
+
+It looks at nothing above the address you give, nor on another site, whatever the page links to. It
+goes ten folders deep and stops at 10,000 files, 2,000 folders or two and a half minutes; when that cuts
+something off, or a folder can't be read or shows a page of its own, a line above the list says so. The
+sizes are the server's own, often rounded. Folder pages that scripts draw, and Google Drive or other
+cloud folders, are not lists of this kind.
+
 ## Links from the browser
 
 Another download manager's browser extension (Prism's, Mister Download Manager's, Awesome

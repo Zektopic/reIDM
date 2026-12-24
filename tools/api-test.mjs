@@ -67,6 +67,13 @@ const site = http.createServer((req, res) => {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="nas"' });
     return res.end();
   }
+  if (u.pathname.startsWith('/pub/')) {
+    const lists = { '/pub/': ['../', 'f.bin', 'in%20here/', '/slow.bin'], '/pub/in%20here/': ['../', 'f.bin'] };
+    if (u.pathname.endsWith('/f.bin')) return serve(F, req, res, false);
+    const l = lists[u.pathname];
+    res.writeHead(l ? 200 : 404, { 'Content-Type': 'text/html' });
+    return res.end(l && `<title>Index of /pub/</title>${l.map((h) => `<a href="${h}">${h}</a>\n`).join('')}`);
+  }
   if (u.pathname === '/long.bin') return serve(LONG, req, res, true);
   res.writeHead(404); res.end();
 });
@@ -283,6 +290,15 @@ try {
 
   // 11. Killed, as by a power cut, and started again: the download goes on by itself, from where
   // it was, and the paused one stays paused.
+  // 0.33: a whole folder, into the same folders.
+  const folder = await cli(['folder', `http://127.0.0.1:${SITE}/pub/`, '--add', '--dir', path.join(run, 'whole')]);
+  check('cli folder finds the files and adds them', folder.code === 0 && folder.out.includes('pub/in here/f.bin') && folder.out.includes('2 queued') && !folder.out.includes('slow'), folder.out);
+  const inside = path.join(run, 'whole', 'pub', 'in here', 'f.bin');
+  await until('the file in its folder', () => fs.existsSync(inside) && fs.existsSync(path.join(run, 'whole', 'pub', 'f.bin')));
+  check('each file is in its folder', fs.readFileSync(inside).equals(F));
+  const out = await api('POST', '/api/downloads/batch', { items: [{ url: `http://127.0.0.1:${SITE}/f.bin?up`, folder: '../up' }] });
+  check('a folder that leads out is refused', out.status === 400, `${out.status}`);
+
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
   const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
   await api('POST', `/api/downloads/${held}/pause`);

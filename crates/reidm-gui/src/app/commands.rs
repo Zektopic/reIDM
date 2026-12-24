@@ -354,6 +354,12 @@ impl App {
         self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later }), later, None);
     }
 
+    /// Files of a whole folder, each into its folder.
+    pub(super) fn queue_files(&mut self, files: Vec<(String, String)>, later: bool, dir: Option<String>) {
+        let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder)| serde_json::json!({ "url": url, "folder": folder })).collect();
+        self.queue_batch(serde_json::json!({ "items": items, "dir": dir, "later": later }), later, None);
+    }
+
     /// `typed`: the Add URL dialog this came from, to go back to if the service refuses it all.
     pub(super) fn queue_batch(&mut self, body: serde_json::Value, later: bool, typed: Option<AddState>) {
         self.toast("Adding…");
@@ -565,8 +571,17 @@ impl App {
 
     pub(super) fn start_grab(&mut self) {
         let url = self.grab.url.trim().to_string();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            self.grab.error = Some("Enter an http or https page address".into());
+        let ftp = reidm_core::ftp::is_ftp(&url);
+        if !url.starts_with("http://") && !url.starts_with("https://") && !ftp {
+            self.grab.error = Some("Enter an http or https page address, or an ftp folder".into());
+            return;
+        }
+        // An FTP server has no pages, only folders.
+        self.grab.whole |= ftp;
+        self.grab.note = None;
+        if self.grab.whole {
+            self.grab.rx = Some(self.client.folder_async(&url));
+            (self.grab.scanning, self.grab.error) = (true, None);
             return;
         }
         let opts = GrabOptions {
@@ -588,12 +603,13 @@ impl App {
         self.grab.rx = None;
         self.grab.scanning = false;
         match result {
-            Ok(files) => {
+            Ok((files, note)) => {
+                self.grab.note = note;
                 self.grab.selected = vec![true; files.len()];
                 self.grab.pick = Default::default();
                 self.grab.found = files;
                 if self.grab.found.is_empty() {
-                    self.grab.error = Some("No downloadable files found on that page".into());
+                    self.grab.error = Some(if self.grab.whole { "There are no files in that folder" } else { "No downloadable files found on that page" }.into());
                 }
             }
             Err(e) => {

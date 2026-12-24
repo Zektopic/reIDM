@@ -814,6 +814,9 @@ pub struct Found {
     pub size: Option<u64>,
     #[serde(default)]
     pub found_on: String,
+    /// Of a whole folder: the folder it goes into, under the one files are saved to.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// How long ago a unix timestamp was, for the "Last Try" column.

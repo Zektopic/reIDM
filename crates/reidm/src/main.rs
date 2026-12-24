@@ -459,6 +459,27 @@ enum Cmd {
         #[arg(long)]
         add: bool,
     },
+    /// A whole folder, from a server's "Index of" page or an ftp:// address: list the files in it and
+    /// in its folders, or download them into the same folders.
+    Folder {
+        /// The folder's address.
+        url: String,
+        /// How many folders further down to go; 0 for this folder's own files only.
+        #[arg(long, default_value_t = reidm_core::listing::DEPTH)]
+        depth: u32,
+        /// Download everything that was found.
+        #[arg(long)]
+        add: bool,
+        /// With `--add`: where to make the folder (default: reIDM's download folder).
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+        /// With `--add`: put them in the scheduled queue without starting.
+        #[arg(long)]
+        later: bool,
+        /// With `--add`: put them in this queue (its name or number) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
+    },
     /// List downloads known to the daemon.
     List,
     /// Pause a download.
@@ -2152,6 +2173,28 @@ async fn main() -> Result<()> {
                 println!("queueing {} file(s)…", urls.len());
                 let v = api_post("/api/downloads/batch", serde_json::json!({ "urls": urls })).await?;
                 report_batch(&v);
+            }
+        }
+        Cmd::Folder { url, depth, add, dir, later, queue } => {
+            let queue = queue_number(queue.as_deref()).await?;
+            eprintln!("looking into {url} …");
+            let v = api_call(reqwest::Method::POST, "/api/folder", Some(serde_json::json!({ "url": url, "depth": depth })), Duration::from_secs(300)).await?;
+            let f: reidm_core::listing::FolderFiles = serde_json::from_str(&v).context("decoding the daemon's reply")?;
+            for x in &f.files {
+                println!("{:>12}  {}/{}", x.size.map_or("-".into(), human), x.folder, x.filename);
+            }
+            eprintln!("{} file(s) in {} folder(s)", f.files.len(), f.folders);
+            if f.skipped > 0 {
+                eprintln!("{} folder(s) could not be read, or show a page of their own", f.skipped);
+            }
+            if let Some(why) = &f.stopped {
+                eprintln!("these are not all of them: {why}");
+            }
+            if add && !f.files.is_empty() {
+                let items: Vec<serde_json::Value> = f.files.iter().map(|x| serde_json::json!({ "url": x.url, "folder": x.folder })).collect();
+                // Where this command was given, not where the service runs.
+                let dir = dir.map(std::path::absolute).transpose()?;
+                report_batch(&api_post("/api/downloads/batch", serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": queue })).await?);
             }
         }
         Cmd::List => {

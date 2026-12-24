@@ -21,6 +21,9 @@ pub fn is_ftp(url: &str) -> bool {
     l.starts_with("ftp://") || l.starts_with("ftps://")
 }
 
+/// A signed-in connection.
+pub(crate) type Session = AsyncRustlsFtpStream;
+
 /// What signing in and finding the file needs, from the address.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Target {
@@ -33,6 +36,14 @@ pub(crate) struct Target {
 }
 
 pub(crate) fn target(url: &str) -> Result<Target> {
+    let t = parts(url)?;
+    if t.path.is_empty() || t.path.ends_with('/') {
+        bail!("the address names a folder, not a file: Site Grabber takes a whole folder");
+    }
+    Ok(t)
+}
+
+fn parts(url: &str) -> Result<Target> {
     let u = url::Url::parse(url.trim()).context("invalid URL")?;
     let secure = match u.scheme() {
         "ftp" => false,
@@ -42,9 +53,6 @@ pub(crate) fn target(url: &str) -> Result<Target> {
     let host = u.host_str().context("the address has no server")?.trim_matches(['[', ']']).to_string();
     let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned();
     let path = decode(u.path());
-    if path.is_empty() || path.ends_with('/') {
-        bail!("the address names a folder, not a file");
-    }
     let user = if u.username().is_empty() { "anonymous".to_string() } else { decode(u.username()) };
     let password = match u.password() {
         Some(p) => decode(p),
@@ -113,7 +121,7 @@ fn said<T>(answer: suppaftp::FtpResult<T>) -> Result<Option<T>> {
 }
 
 /// End a session without letting a server that never says goodbye hold anything up.
-async fn leave(mut ftp: AsyncRustlsFtpStream) {
+pub(crate) async fn leave(mut ftp: AsyncRustlsFtpStream) {
     let _ = tokio::time::timeout(GOODBYE, ftp.quit()).await;
 }
 
@@ -171,14 +179,74 @@ async fn check(t: Target, within: Duration) -> Result<Option<u64>> {
     Ok(size)
 }
 
+/// The most of a folder's list that is read.
+const MOST_LIST: u64 = 16 << 20;
+
+/// The lines a listing command answers with.
+async fn lines(ftp: &mut Session, command: &str) -> suppaftp::FtpResult<Vec<String>> {
+    let (_, stream) = ftp.custom_data_command(command, &[suppaftp::Status::AboutToSend, suppaftp::Status::AlreadyOpen]).await?;
+    let mut stream = stream.take(MOST_LIST);
+    let mut all = Vec::new();
+    stream.read_to_end(&mut all).await.map_err(suppaftp::FtpError::ConnectionError)?;
+    stream.into_inner().finish().await?;
+    // Each line by itself, as one name in an old encoding is no reason to misread the others.
+    Ok(all.split(|b| *b == b'\n').map(|l| text_of(l.strip_suffix(b"\r").unwrap_or(l))).filter(|l| !l.is_empty()).collect())
+}
+
+/// A line of `MLSD`: `type=file;size=12;modify=20261201120000; name`.
+fn mlsd_entry(line: &str) -> Option<crate::listing::Entry> {
+    let (facts, name) = line.split_once(' ')?;
+    let fact = |want: &str| facts.split(';').filter_map(|f| f.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(want)).map(|(_, v)| v);
+    let kind = fact("type")?.to_ascii_lowercase();
+    // `cdir` and `pdir` are the folder itself and the one above; `OS.unix=slink` is a link.
+    let folder = kind == "dir";
+    ((folder || kind == "file") && crate::listing::plain_name(name)).then(|| crate::listing::Entry { name: name.to_string(), folder, size: fact("size").filter(|_| !folder).and_then(|s| s.parse().ok()) })
+}
+
+/// A line of `LIST`, which every system writes its own way: Unix' or Windows'.
+fn list_entry(line: &str) -> Option<crate::listing::Entry> {
+    use suppaftp::list::ListParser;
+    let f = ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line)).ok()?;
+    ((f.is_directory() || f.is_file()) && crate::listing::plain_name(f.name())).then(|| crate::listing::Entry { name: f.name().to_string(), folder: f.is_directory(), size: f.is_file().then(|| f.size() as u64) })
+}
+
 impl Manager {
     /// [`target`], with the password saved for the site where the address has none.
     fn ftp_target(&self, url: &str) -> Result<Target> {
-        let mut t = target(url)?;
+        Ok(self.with_saved_password(target(url)?, url))
+    }
+
+    fn with_saved_password(&self, mut t: Target, url: &str) -> Target {
         if let Some(s) = signin::find(&self.0.settings.lock().unwrap().sign_ins, url) {
             (t.user, t.password) = (s.user.clone(), s.password.clone());
         }
-        Ok(t)
+        t
+    }
+
+    /// What the folder at `url` holds. Links on the server are left out: they may lead anywhere,
+    /// in a circle among other places. `session` is used when there is one, and kept for the next.
+    pub(crate) async fn ftp_folder(&self, session: &mut Option<Session>, url: &str) -> Result<Vec<crate::listing::Entry>> {
+        let t = self.with_saved_password(parts(url)?, url);
+        let within = self.settings().connect_timeout();
+        let mut ftp = match session.take() {
+            Some(s) => s,
+            None => open(&t, within).await?,
+        };
+        // A server says no to one folder and goes on; one that says nothing is out of step.
+        let quiet = |_| silent(within);
+        if let Err(e) = tokio::time::timeout(within, ftp.cwd(&t.path)).await.map_err(quiet)? {
+            *session = Some(ftp);
+            return Err(failed(format_args!("the server would not open {}", t.path), e));
+        }
+        // Without its name in the command: some servers take a name with a space or a dash apart.
+        let precise = tokio::time::timeout(within, lines(&mut ftp, "MLSD")).await.map_err(quiet)?;
+        let list = match precise {
+            Ok(l) => l.iter().filter_map(|l| mlsd_entry(l)).collect(),
+            Err(suppaftp::FtpError::ConnectionError(e)) => return Err(failed("the connection broke off", suppaftp::FtpError::ConnectionError(e))),
+            Err(_) => tokio::time::timeout(within, lines(&mut ftp, "LIST")).await.map_err(quiet)?.map_err(|e| failed(format_args!("the server would not list {}", t.path), e))?.iter().filter_map(|l| list_entry(l)).collect(),
+        };
+        *session = Some(ftp);
+        Ok(list)
     }
 
     pub(crate) async fn check_ftp(&self, url: &str, within: Duration) -> Result<Option<u64>> {

@@ -315,6 +315,10 @@ pub(super) struct GrabState {
     pub(super) include: String,
     pub(super) exclude: String,
     pub(super) sizes: bool,
+    /// All the files of a folder, in the folders they are in there.
+    pub(super) whole: bool,
+    /// What was left out of the folder, and why.
+    pub(super) note: Option<String>,
     pub(super) folder: SaveTo,
     pub(super) scanning: bool,
     pub(super) error: Option<String>,
@@ -323,5 +327,5 @@ pub(super) struct GrabState {
     pub(super) selected: Vec<bool>,
     pub(super) pick: crate::ticks::Ticks,
     /// A scan runs on its own thread because it is network-bound and can take a while.
-    pub(super) rx: Option<Receiver<Result<Vec<Found>, String>>>,
+    pub(super) rx: Option<Receiver<crate::api::Grabbed>>,
 }
