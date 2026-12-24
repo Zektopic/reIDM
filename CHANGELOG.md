@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.0
 
 ### Added
 * **Move downloads to another folder**: right-click › *Move to folder…*, or `reidm move 12 13 --to FOLDER`.
