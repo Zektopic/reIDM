@@ -1569,6 +1569,10 @@ struct ExtAdd {
     /// holding a browser download: a refusal hands the download back to the browser intact.
     #[serde(default)]
     verify: bool,
+    /// Check it as `verify` does, for a link that the browser isn't downloading: `url` is still taken for
+    /// what it looks like, a video's page or a shared file.
+    #[serde(default)]
+    check: bool,
     /// With `verify`: refuse an address that turns out to be a web page.
     #[serde(default)]
     refuse_html: bool,
@@ -1614,7 +1618,11 @@ fn ext_error(e: anyhow::Error) -> Response {
 }
 
 fn ext_refusal(e: anyhow::Error) -> (StatusCode, serde_json::Value) {
-    (StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false, "error": format!("{e:#}") }))
+    let mut v = serde_json::json!({ "ok": false, "error": format!("{e:#}") });
+    if e.is::<reidm_core::Forbidden>() {
+        v["forbidden"] = true.into();
+    }
+    (StatusCode::BAD_REQUEST, v)
 }
 
 async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) -> Response {
@@ -1711,7 +1719,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
     }
 
     let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)) };
-    let r = if b.verify {
+    let r = if b.verify || b.check {
         app.mgr.add_checked(req, opts).await
     } else {
         let mgr = app.mgr.clone();
@@ -3136,6 +3144,9 @@ mod tests {
         let sound = post("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "quality": "mp3", "part": { "from": 80, "to": "3:05" } } })).await;
         let media = s.mgr.get(sound["id"].as_u64().unwrap()).unwrap().request.media.unwrap();
         assert_eq!((media.audio.as_deref(), media.part), (Some("mp3"), reidm_core::cut::Part::typed("1:20", "3:05", false).unwrap()));
+        // One the browser isn't downloading, looked at all the same: a video's page is still the video.
+        let looked = post("/ext/add", serde_json::json!({ "url": PAGE, "later": true, "check": true })).await;
+        assert!(s.mgr.get(looked["id"].as_u64().unwrap()).unwrap().request.media.is_some(), "{looked}");
         // The browser is getting a file from there (an answer reIDM can check against): that file.
         let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
         assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");

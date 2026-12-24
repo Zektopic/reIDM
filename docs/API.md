@@ -928,7 +928,8 @@ out unless somebody chose it: with one, the server's own name for the file is no
 
 `outcome` is `refreshed` when the address became the new address of a download waiting in
 [`refresh-capture`](#post-apidownloadsidrefresh-capture). A refusal is `400` with
-`{ "ok": false, "error": "the link answers with a web page, not a file" }`.
+`{ "ok": false, "error": "the link answers with a web page, not a file" }`, and `"forbidden": true` when the server
+refused reIDM (403, or a site that wants a browser), which it may not refuse the browser (from 0.33).
 
 Optional fields (an extension that sends none of them gets the behaviour above):
 
@@ -943,7 +944,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `expect_size` | with `verify`: the file's size in bytes, when the browser knows it. An address that answers with another size is refused: a used one-time link or a sign-in page often answers with something (from 0.31) |
 | `site_cookies` | those of the cookies that are for a whole domain: `[{ "name", "value", "domain", "path", "secure" }]`. Sent on to another machine of that domain, reIDM gives it these, and never the rest (from 0.32) |
 | `origin` | `{ "url", "cookie", "referer" }`: the address the browser asked for, when redirects led it to `url`. Once `url` has expired, reIDM asks this one for a new address of the same file (from 0.32) |
-| `within_ms` | with `verify`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
+| `check` | `true`: look at the address first, as with `verify`, for a link that the browser isn't downloading: a video's page is still taken as the video (from 0.33) |
+| `within_ms` | with `verify` or `check`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
 #### `POST /ext/add-batch`
 

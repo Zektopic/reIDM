@@ -420,6 +420,10 @@ const site = http.createServer((req, res) => {
     res.writeHead(403);
     return res.end('no');
   }
+  if (u.pathname === '/dl/never') {
+    res.writeHead(403);
+    return res.end('no');
+  }
   if (u.pathname === '/dl/once' && req.headers.range) {
     // The browser used the link; whoever asks next gets a page about it.
     res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -1896,6 +1900,17 @@ async function nameChecks() {
   await rightClick(`${onRoot()}/get?id=1`, '/links');
   let name = await nameOf(await added(before));
   check('right-click, no dialog: the server’s name', name === 'Report 1.pdf', name);
+
+  // Some sites give a file only to the browser. What they give nobody is in reIDM's list, with the reason.
+  before = await ids();
+  await rightClick(`${onRoot()}/dl/refuse`, '/links');
+  check('right-click, reIDM is refused: the browser downloads it, intact', !!(await browserHas('refuse.bin', FILES['/dl/refuse'], 15000)), browserFiles().join(', '));
+  const said = await waitFor('the hand-off to be noted', async () => (await recent()).find((x) => /dl\/refuse/.test(x.url)));
+  check('and it says so, with nothing in reIDM', !!said && /only to the browser/.test(said.error) && !said.nothing && (await ids()).size === before.size, JSON.stringify(said));
+  await rightClick(`${onRoot()}/dl/never`, '/links');
+  const none = await added(before);
+  check('refused to the browser too: it is in reIDM, and nothing is left in the browser', !!none && none.request.url.endsWith('/dl/never') && !(await browserDownloads()).some((d) => d.url.endsWith('/dl/never')), JSON.stringify(none && none.request.url));
+  if (none) await deleteItem(none);
 
   const pop = await popupOver('/links');
   before = await ids();

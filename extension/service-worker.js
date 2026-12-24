@@ -81,6 +81,8 @@ const DIALOG_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long reIDM may take to accept a link (it checks the first byte within 12 s). */
 const ADD_TIMEOUT_MS = 25000;
 const BATCH_TIMEOUT_MS = 60000;
+/** How long reIDM may look at a link before it is simply added. */
+const CHECK_MS = 5000;
 /** A submitted form's address is remembered this long: its server may take minutes to make the
  *  file. A link to the same address stays with the browser meanwhile, which does no harm. */
 const POST_MEMORY_MS = 30 * 60 * 1000;
@@ -253,7 +255,7 @@ async function post(path, body, timeoutMs = ADD_TIMEOUT_MS) {
     });
     const j = await r.json().catch(() => ({}));
     if (!status.up) publishStatus({ ...status, up: true });
-    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}` };
+    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}`, forbidden: j.forbidden };
     return j;
   } catch (e) {
     if (e && e.name === 'AbortError') return { ok: false, timedOut: true, error: 'reIDM did not answer in time' };
@@ -829,6 +831,7 @@ async function recordCapture(entry) {
 /** Record what came of a hand-off that has no browser copy behind it. */
 function recordResult(url, filename, r) {
   if (r.cancelled) recordCapture({ url, filename, outcome: 'cancelled' });
+  else if (r.outcome === 'browser') recordCapture({ url, filename, error: 'the site gives this file only to the browser' });
   else if (r.ok) recordCapture({ url, filename, outcome: r.outcome, id: r.id });
   else recordCapture({ url, filename, error: r.error || 'refused', nothing: true });
 }
@@ -862,7 +865,8 @@ function announce(r, name) {
   const what = r.name || name || 'the download';
   const offer = r.offered;
   const target = (offer && offer.name) || 'The download waiting for a new address';
-  if (r.outcome === 'already_complete') toast('Already downloaded', `${what} is already in reIDM, finished.`, `reidm-${r.id}`);
+  if (r.outcome === 'browser') toast('Downloading in the browser', `${what}: the site gives this file only to the browser.`);
+  else if (r.outcome === 'already_complete') toast('Already downloaded', `${what} is already in reIDM, finished.`, `reidm-${r.id}`);
   else if (r.outcome === 'existing') toast('reIDM carries on', `${what} was already in reIDM; it continues from where it stopped.`, `reidm-${r.id}`);
   else if (r.outcome === 'refreshed') toast('Address refreshed', `${target} continues from this link.`, `reidm-${r.id}`);
   else if (offer && offer.answer === 'yes') {
@@ -1362,6 +1366,51 @@ async function captureMagnet(msg, sender) {
   return r;
 }
 
+/**
+ * Hand over a link that the browser isn't downloading. Some sites give a file to nobody but the browser
+ * (403 to all others), and then it would only fail in reIDM's list: so reIDM looks first, and the browser
+ * downloads what only it can have. Anything else that is wrong is reIDM's to say and to try again.
+ */
+async function sendOrBrowser(details, ctx) {
+  // One that waits is asked for when its time comes; and many at once would all be asked for now.
+  if (details.later || details.queue || details.refresh_id || ctx.many) return send(details);
+  const r = await send({ ...details, check: true, within_ms: CHECK_MS });
+  if (r.ok || r.unreachable || r.quit) return r;
+  if (r.forbidden && (await browserTakes(details, ctx))) return { ok: true, outcome: 'browser', name: details.filename };
+  return send(details);
+}
+
+/** Have the browser download `details.url` itself, as a download of this extension's, which `keepReason`
+ *  leaves alone. True once it is coming; false, with nothing left behind, if the site refuses the browser too. */
+async function browserTakes({ url, filename, referer }, ctx) {
+  if (ctx.incognito && !FIREFOX) return false; // Chrome would fetch it with the normal profile
+  const what = { url, saveAs: false };
+  if (FIREFOX) {
+    Object.assign(what, { incognito: !!ctx.incognito, cookieStoreId: ctx.storeId || undefined });
+    if (referer) what.headers = [{ name: 'Referer', value: referer }];
+  }
+  let id = null;
+  // Once more without the name, should the browser object to that.
+  for (const name of new Set([baseName(filename) || undefined, undefined])) {
+    id = id ?? (await chrome.downloads.download({ ...what, filename: name }).catch(() => null));
+  }
+  if (id == null) return false;
+  for (let i = 0; i < 60; i++) {
+    const [d] = await chrome.downloads.search({ id }).catch(() => []);
+    if (!d || d.error === 'USER_CANCELED') return true; // the user has seen it, and decided
+    // A page that says no, saved under the file's name, is no file.
+    const page = isHtml(d.mime) && !/\.x?html?$/i.test(nameFromUrl(url) || '');
+    if (d.state === 'interrupted' || (page && (d.bytesReceived > 0 || d.state === 'complete'))) {
+      if (d.state === 'complete') await callback((done) => chrome.downloads.removeFile(id, done));
+      await cancelAndErase(id);
+      return false;
+    }
+    if (d.state === 'complete' || d.bytesReceived > 0) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return true; // still asking, or the user is being asked where to
+}
+
 /** A link the user handed over explicitly — a menu, the popup — so there is no browser copy:
  *  a refusal means nothing was downloaded, and says so. `from` is the page it was on, if any. */
 async function addLink(url, ctx, { from, filename } = {}) {
@@ -1379,7 +1428,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
     return r;
   }
   const name = choice.filename || proposed;
-  const r = await deliver(choice, async () => send({
+  const r = await deliver(choice, async () => sendOrBrowser({
     url,
     referer: refererFor(from, url),
     filename: choice.typed || filename, // see `captureLink`
@@ -1387,7 +1436,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
     user_agent: navigator.userAgent,
     ...whereTo(choice),
     ...refreshFields(choice, armed),
-  }).then((res) => noteOffer(res, armed, choice)));
+  }, ctx).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
   return r;
 }
@@ -2012,7 +2061,7 @@ async function downloadFormat(msg, sender) {
     return r;
   }
   const name = choice.filename || proposed;
-  const r = await deliver(choice, async () => send({
+  const r = await deliver(choice, async () => sendOrBrowser({
     url,
     filename: name,
     referer: refererFor(frameUrl, url),
@@ -2020,7 +2069,7 @@ async function downloadFormat(msg, sender) {
     user_agent: navigator.userAgent,
     ...whereTo(choice),
     ...refreshFields(choice, armed),
-  }).then((res) => noteOffer(res, armed, choice)));
+  }, ctx).then((res) => noteOffer(res, armed, choice)));
   recordResult(url, listedName(r, name), r);
   return { ...r, name };
 }
@@ -2031,6 +2080,7 @@ async function downloadFormat(msg, sender) {
 async function queueMedia(items, tabId, incognito = false) {
   const ctx = await tabContext(tabId, incognito);
   const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS_PER_MESSAGE).filter((it) => it && okUrl(it.url));
+  ctx.many = list.length > 1;
   await mediaReady;
   const seen = mediaByTab.get(tabId) || new Map();
   const results = await Promise.all(list.map((it) => {

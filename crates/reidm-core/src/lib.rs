@@ -336,6 +336,18 @@ pub fn url_key(u: &url::Url) -> String {
     format!("{}{host}{port}{}{query}", u.scheme(), u.path())
 }
 
+/// Why a checked download wasn't added: its server answered 403, which some do to anybody but the browser.
+#[derive(Debug)]
+pub struct Forbidden(String);
+
+impl std::fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Forbidden {}
+
 /// Whether `i`, already known to have the right address, is the download `media` describes.
 /// The same page in two formats, or two parts of its video, are two downloads.
 fn same_media(i: &Item, media: Option<&Media>) -> bool {
@@ -1963,7 +1975,13 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await.map_err(|e| anyhow!(trouble::explain(&e, false, &self.settings().proxy)))?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| {
+            let why = trouble::explain(&e, false, &self.settings().proxy);
+            if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
+                return Forbidden(why).into();
+            }
+            anyhow!(why)
+        })?;
         self.persisted().await;
         Ok(out)
     }
