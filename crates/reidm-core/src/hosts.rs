@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a learnt limit is kept.
 pub const KEPT: Duration = Duration::from_secs(14 * 24 * 3600);
@@ -25,7 +25,12 @@ pub struct Limit {
 pub struct Hosts {
     file: PathBuf,
     map: Mutex<BTreeMap<String, Limit>>,
+    /// How many downloads a host served when it refused another, and when that was.
+    crowds: Mutex<BTreeMap<String, (usize, Instant)>>,
 }
+
+/// How long a host that refused a download beside others is given no more of them.
+const CROWDED_FOR: Duration = Duration::from_secs(30 * 60);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -40,7 +45,7 @@ impl Hosts {
     pub fn load(data_dir: &Path) -> Hosts {
         let file = data_dir.join("hosts.json");
         let map: BTreeMap<String, Limit> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Hosts { file, map: Mutex::new(map) }
+        Hosts { file, map: Mutex::new(map), crowds: Mutex::default() }
     }
 
     fn fresh(l: &Limit, at: u64) -> bool {
@@ -82,6 +87,18 @@ impl Hosts {
             tracing::info!("{host} allows {working} connection(s) after all");
             self.save(&map);
         }
+    }
+
+    /// `host` refused a download while `others` from it were being served: so many it allows at once, for as
+    /// long as that isn't an old story. Only in memory, as the limit may be the visitor's of the moment.
+    pub fn crowded(&self, host: &str, others: usize) {
+        tracing::info!("{host} serves {others} download(s) at once; its others wait for those");
+        self.crowds.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), (others, Instant::now()));
+    }
+
+    /// How many downloads `host` serves at once, if it was seen to refuse more lately.
+    pub fn at_once(&self, host: &str) -> Option<usize> {
+        self.crowds.lock().unwrap_or_else(|p| p.into_inner()).get(host).filter(|(_, at)| at.elapsed() < CROWDED_FOR).map(|(n, _)| *n)
     }
 
     /// Forget what was learnt about `host` (all hosts for `None`).

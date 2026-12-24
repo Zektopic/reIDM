@@ -811,6 +811,8 @@ struct Live {
     retarget: Arc<tokio::sync::Notify>,
     /// It goes on, but doesn't count as one of those running at once: a torrent nobody shares.
     aside: Arc<AtomicBool>,
+    /// The server refused it beside its other downloads: it goes back into the queue, to wait for those.
+    makes_way: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -826,6 +828,7 @@ impl Live {
             queue_limiter: None,
             retarget: Arc::default(),
             aside: Arc::default(),
+            makes_way: Arc::default(),
         }
     }
 
@@ -2485,10 +2488,16 @@ impl Manager {
                     *running.entry(q).or_default() += 1;
                 }
             }
+            let host = |it: &Item| hosts::host_of(&it.request.url);
+            let mut served: Vec<String> = live.keys().filter_map(|id| host(db.items.get(id)?)).collect();
             let mut started = 0;
             for (_, it) in waiting {
                 if started >= free {
                     break;
+                }
+                let h = host(it);
+                if h.as_ref().is_some_and(|h| self.0.hosts.at_once(h).is_some_and(|n| served.iter().filter(|s| *s == h).count() >= n)) {
+                    continue;
                 }
                 let q = queue_of(it);
                 let def = q.and_then(|q| queues.iter().find(|d| d.id == q));
@@ -2504,6 +2513,7 @@ impl Manager {
                 }
                 live.insert(it.id, l.clone());
                 to_start.push((it.id, l));
+                served.extend(h);
                 started += 1;
             }
         }
@@ -3300,6 +3310,10 @@ impl Manager {
                 // Told to stop at that very moment: it has stopped, and starts when it is told to.
                 Err(e) if live.cancel.asked.load(Ordering::SeqCst) && trouble::may_pass(&e) => {
                     tracing::info!("download {id}: {e:#}, as it was being stopped");
+                    Status::Paused
+                }
+                Err(_) if live.makes_way.load(Ordering::SeqCst) => {
+                    live.requeue.store(true, Ordering::SeqCst);
                     Status::Paused
                 }
                 Err(e) => {
@@ -4333,14 +4347,19 @@ impl Manager {
                     // are working, give the range back at once rather than after a minute of
                     // retries.
                     if is_busy(&e) {
-                        let mut p = ctx.live.plan.lock().unwrap();
-                        if p.workers > 1 {
-                            return Err(Yielded(e).into());
+                        {
+                            let mut p = ctx.live.plan.lock().unwrap();
+                            if p.workers > 1 {
+                                return Err(Yielded(e).into());
+                            }
+                            // Alone and refused all the same: it isn't their number.
+                            p.refused = None;
+                            // Nor will it give a part to one that has none from it yet.
+                            if ctx.fresh && matches!(e.downcast_ref(), Some(Trouble::NoParts)) && p.nothing_further_on() {
+                                return Err(e);
+                            }
                         }
-                        // Alone and refused all the same: it isn't their number.
-                        p.refused = None;
-                        // Nor will it give a part to one that has none from it yet.
-                        if ctx.fresh && matches!(e.downcast_ref(), Some(Trouble::NoParts)) && p.nothing_further_on() {
+                        if self.makes_way(ctx.id, &ctx.live, &e) {
                             return Err(e);
                         }
                     }
@@ -5084,6 +5103,49 @@ mod tests {
         assert_eq!(it.status, Status::Done);
         assert!(std::fs::read(&it.path).unwrap() == data);
         assert_eq!(srv.count(), 2, "one look and one transfer: the server was never at fault");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that gives one file at a time, over two connections: the downloads take turns.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn many_downloads_from_a_server_of_few_connections_all_arrive() {
+        let data: Vec<u8> = (0..2u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        // Which file it is giving, over how many connections, and when it last did.
+        let giving = Mutex::new((String::new(), 0, Instant::now()));
+        let srv = http_server::http(move |a, _, s| {
+            let mine = {
+                let mut g = giving.lock().unwrap();
+                if g.1 == 0 && (g.0.is_empty() || g.2.elapsed() > Duration::from_millis(500)) {
+                    g.0 = a.path.clone();
+                }
+                let mine = g.0 == a.path && g.1 < 2;
+                g.1 += i32::from(mine);
+                mine
+            };
+            if !mine {
+                return http_server::reply(s, "503 Service Unavailable", "", b"");
+            }
+            trickle(a, &sent, s, 16 << 10, |_| false);
+            let mut g = giving.lock().unwrap();
+            (g.1, g.2) = (g.1 - 1, Instant::now());
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-crowd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 8).unwrap();
+        m.update_settings(SettingsPatch { max_concurrent: Some(3), retries: Some(3), retry_wait_secs: Some(1), ..Default::default() }).unwrap();
+        let ids: Vec<u64> = (0..6).map(|i| m.add(Request { url: srv.url(&format!("/{i}.bin")), dir: Some(dir.join("dl")), ..Default::default() }).unwrap()).collect();
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let all = m.list();
+            assert!(!all.iter().any(|i| matches!(i.status, Status::Failed(_) | Status::Paused)), "{:?}", all.iter().map(|i| &i.status).collect::<Vec<_>>());
+            if all.iter().all(|i| i.status == Status::Done) {
+                break;
+            }
+            assert!(Instant::now() < end);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ids.iter().all(|id| std::fs::read(&m.get(*id).unwrap().path).unwrap() == data));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

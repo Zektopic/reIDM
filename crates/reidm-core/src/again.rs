@@ -4,7 +4,7 @@
 //! times, further and further apart. What the user paused is never started here.
 
 use crate::trouble::{self, Trouble};
-use crate::{nap, now_secs, Item, Live, Manager, Settings, Status, DEFAULT_QUEUE};
+use crate::{hosts, nap, now_secs, Item, Live, Manager, Settings, Status, DEFAULT_QUEUE};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -71,6 +71,9 @@ impl Manager {
                 _ = live.cancel.cancelled() => return Ok(None),
             };
             attempt += 1;
+            if self.makes_way(id, live, &e) {
+                return Err(e);
+            }
             if !trouble::may_pass(&e) || opts.out_of_retries(attempt) {
                 return Err(e);
             }
@@ -79,6 +82,30 @@ impl Manager {
             self.set_note(id, Some(&format!("{}; trying again in {} s", trouble::what(&e, &opts.proxy), wait.as_secs())));
             nap(wait, &live.cancel).await;
         }
+    }
+
+    /// Whether the server refused download `id` (with `e`) because it is serving others of the user's: then
+    /// this one's run ends, and it waits in the queue until they are done. It hasn't failed: the server only
+    /// said how many at once, and trying again meanwhile would say the same.
+    pub(crate) fn makes_way(&self, id: u64, live: &Live, e: &anyhow::Error) -> bool {
+        // A long wait it asks for itself is about something else.
+        if !trouble::is_busy(e) || matches!(e.downcast_ref(), Some(Trouble::NoParts)) || e.downcast_ref::<Trouble>().and_then(Trouble::after).is_some_and(|d| d > IN_PLACE) {
+            return false;
+        }
+        let (host, others) = {
+            let db = self.0.db.lock().unwrap();
+            let host = |id: &u64| db.items.get(id).and_then(|i| hosts::host_of(&i.request.url));
+            let Some(mine) = host(&id) else { return false };
+            let lives = self.0.live.lock().unwrap();
+            let others = lives.iter().filter(|(o, l)| **o != id && host(o).as_ref() == Some(&mine) && l.plan.lock().unwrap().served > 0).count();
+            (mine, others)
+        };
+        if others == 0 {
+            return false;
+        }
+        self.0.hosts.crowded(&host, others);
+        live.makes_way.store(true, Ordering::SeqCst);
+        true
     }
 
     /// When download `id`, which has just failed with `e`, is started again, and what its row
