@@ -9,6 +9,16 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Proxy scripts on macOS, and who has the keyboard (0.34)
+
+**macOS** runs a proxy script itself (`CFNetworkCopyProxiesForAutoConfigurationScript`), given its text and an address; no JavaScript in
+reIDM, as on Windows. The text is fetched with the system's `curl`, directly: the script is what names the proxy. As the HTTP library does on
+macOS, the environment comes first. yt-dlp can't run a script on any system, so the answer for the video's page is handed to it
+(`sysproxy::by_script`). Linux has nothing that every desktop has to run one with; a JavaScript engine for that alone isn't worth it.
+
+**The keyboard.** `tools/desktop-test.mjs` sends the window into the notification area, brings another program to the front, copies a link, and looks
+whose window is in front once reIDM's has come up. Where the system doesn't let the test do that, it says so instead of passing.
+
 ## 2026-12-24 — Run for real on Windows and macOS, and another way to draw (0.33)
 
 **What the first run on Windows found:** `reidm.exe` ended at once, in a build that isn't optimised. Windows gives a program's first thread

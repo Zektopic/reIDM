@@ -748,6 +748,91 @@ if (!WIN && !MAC && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
   }
 }
 
+// ── the keyboard ─────────────────────────────────────────────────────────
+
+/** Whose window has the keyboard, by process, and whether `pid` has a window to be seen. */
+function windows(pid) {
+  if (WIN) {
+    const r = powershell(`Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class W {
+  public delegate bool F(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(F f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+  public static string Look(uint pid) {
+    uint front; GetWindowThreadProcessId(GetForegroundWindow(), out front); bool seen = false;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && GetWindowTextLength(h) > 0) seen = true; return true; }, IntPtr.Zero);
+    return front + " " + seen;
+  }
+}
+'@
+[W]::Look(${pid})`);
+    const m = /^(\d+) (True|False)$/m.exec(r.out);
+    if (!m) throw new Error(`Windows didn't say which window is in front: ${short(r)}`);
+    return { front: Number(m[1]), seen: m[2] === 'True' };
+  }
+  const r = spawnSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+    const l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+    JSON.stringify({ front: $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, seen: l.some((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowLayer === 0) })`], { encoding: 'utf8', timeout: 30000 });
+  try {
+    return JSON.parse(r.stdout);
+  } catch {
+    throw new Error(`macOS didn't say which window is in front: ${short(`${r.stdout}${r.stderr}`)}`);
+  }
+}
+/** Close the window of `pid` into the notification area, as its X does; not ending the program. */
+function closeToTray(pid) {
+  if (WIN) return askToClose(pid);
+  const r = spawnSync('osascript', ['-e', `tell application "System Events" to tell (first process whose unix id is ${pid})`, '-e', 'set frontmost to true', '-e', 'delay 1', '-e', 'keystroke "w" using command down', '-e', 'end tell'], { encoding: 'utf8', timeout: 30000 });
+  return `${r.stdout}${r.stderr}`.trim();
+}
+
+if (WIN || MAC) {
+  await about('A window that comes up by itself', async () => {
+    const prefs = fs.existsSync(guiPrefs) ? JSON.parse(fs.readFileSync(guiPrefs, 'utf8')) : {};
+    fs.writeFileSync(guiPrefs, JSON.stringify({ ...prefs, welcomed: true, close_explained: true, tray_notified: true, tray: true, close_to_tray: true, watch_clipboard: true, look_for_updates: false }));
+    const p = start('reidm-gui', [], { as: 'window in the tray' });
+    let other = null;
+    try {
+      await until('the window is there', () => { if (over(p)) throw new Error(`${how(p)}: ${p.said.slice(-800)}`); return windows(p.pid).seen; }, 90000);
+      await sleep(5000);
+      const asked = closeToTray(p.pid);
+      const hidden = await until('it has gone into the notification area', () => !over(p) && !windows(p.pid).seen, 20000).catch(() => false);
+      if (!hidden) return note(`the window could not be sent to the notification area here (${asked || how(p)}), so what comes up from there wasn't looked at`);
+      // Somebody at work in another program.
+      if (WIN) {
+        other = spawn('notepad.exe', [], { stdio: 'ignore' });
+        await sleep(3000);
+        powershell(`$s = New-Object -ComObject WScript.Shell; $s.SendKeys('%'); [void]$s.AppActivate(${other.pid})`);
+      } else {
+        spawnSync('open', ['-a', 'TextEdit', '-n']);
+      }
+      await sleep(4000);
+      const before = windows(p.pid);
+      if (before.front === p.pid || (other && before.front !== other.pid)) return note(`no other program could be brought to the front here (${short(before)})`);
+      const link = url('/small.bin?copied');
+      if (WIN) powershell(`Set-Clipboard -Value '${link}'`);
+      else spawnSync('pbcopy', [], { input: link });
+      const seen = await until('it comes up for a copied link', () => windows(p.pid).seen, 40000).catch((e) => e.message);
+      check('it comes up for a copied link', seen === true, 'a window to be seen', seen);
+      await sleep(2000);
+      const after = windows(p.pid);
+      screenshot('window that came up by itself');
+      same('and the keyboard stays where it was', after.front, before.front);
+    } finally {
+      if (!over(p)) p.kill('SIGKILL');
+      if (other) other.kill();
+      else if (MAC) spawnSync('pkill', ['-x', 'TextEdit']);
+      await until('the window has gone', () => over(p), 10000).catch(() => {});
+      await stopService().catch(() => {});
+      fs.writeFileSync(guiPrefs, JSON.stringify(prefs));
+    }
+  });
+}
+
 // ── the rest ─────────────────────────────────────────────────────────────
 
 await about('A portable copy', async () => {

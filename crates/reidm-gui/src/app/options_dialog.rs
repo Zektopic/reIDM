@@ -668,7 +668,7 @@ impl App {
         caption(ui, p, if cfg!(windows) {
             "As Windows is set, a proxy script (PAC) it names included. A script it is to find by itself (“Automatically detect settings”) isn't followed: enter the proxy below."
         } else if cfg!(target_os = "macos") {
-            "The proxies in System Settings. A proxy script (automatic proxy configuration, PAC) isn't followed: enter the proxy it names below."
+            "The proxies in System Settings, a proxy script (automatic proxy configuration, PAC) included. “Auto proxy discovery” isn't followed: enter the proxy below."
         } else {
             "The http_proxy, https_proxy and no_proxy variables. The desktop's own proxy settings and proxy scripts (PAC) aren't followed: enter the proxy below."
         });

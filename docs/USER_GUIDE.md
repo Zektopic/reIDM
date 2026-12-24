@@ -381,7 +381,7 @@ it wait for you).
 **Proxy.** reIDM follows the system's proxy by default, can connect directly, or through a proxy
 you set (HTTP, HTTPS or SOCKS5, with a user name and password, a list of hosts to reach
 directly, and if you like the only sites to use it for). The system's proxy script (PAC) is followed on
-Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too, and so do fetching the video tools and
+Windows and macOS; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too, and so do fetching the video tools and
 looking for a new reIDM; torrents only through SOCKS5, if asked. The password is kept in the
 settings file, readable by your user only, and never shown again.
 

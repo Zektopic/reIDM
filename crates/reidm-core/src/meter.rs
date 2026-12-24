@@ -37,7 +37,7 @@ impl Manager {
     /// computer names, would be left out by it. None then, and none when there can't be one.
     pub(crate) async fn meter(&self, live: &Live, page: &str) -> Option<Meter> {
         let direct = {
-            let told = self.0.settings.lock().unwrap().proxy.for_videos(page);
+            let told = self.settings().proxy.for_videos(page);
             match told {
                 Some(said) => said.is_empty(),
                 None => crate::sysproxy::none_is_set(),
