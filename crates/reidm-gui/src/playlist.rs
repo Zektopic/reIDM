@@ -249,6 +249,18 @@ impl PlaylistWindow {
         }
     }
 
+    /// The clipboard's playlist, which arrives after the window has opened: unless the address has been
+    /// changed since from `was`.
+    pub fn offer(&mut self, link: String, was: &str) {
+        if self.open && self.url == was {
+            self.url = link;
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.url
+    }
+
     /// Draw the window. Returns a message for the status bar when something was queued.
     pub fn show(&mut self, ctx: &egui::Context, api: &Client, p: &Palette) -> Option<String> {
         if !self.open {

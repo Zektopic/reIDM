@@ -50,7 +50,7 @@ impl App {
         self.when_done_logic(ctx);
         self.browser_links_logic(ctx);
         self.outside_logic();
-        self.clipboard_logic(ctx);
+        self.clipboard_logic();
         self.ask_for_attention(ctx);
         crate::model::RATE_IN_BITS.store(self.prefs.speed_in_bits, std::sync::atomic::Ordering::Relaxed);
         self.handle_close(ctx);

@@ -11,6 +11,7 @@ mod api;
 mod app;
 mod autostart;
 mod checksum;
+mod clip;
 mod dropped;
 mod i18n;
 mod icons;

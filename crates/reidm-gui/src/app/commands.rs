@@ -407,12 +407,12 @@ impl App {
     /// Open the Add URL dialog, with whatever links are on the clipboard.
     pub(super) fn open_add(&mut self) {
         if self.add.urls.trim().is_empty() && self.prefs.clipboard {
-            if let Some(text) = clipboard_text() {
-                let urls = reidm_core::grabber::parse_url_list(&text);
-                if !urls.is_empty() {
-                    self.add.urls = urls.join("\n");
+            // The dialog doesn't wait for them, and they give way to what was typed meanwhile.
+            self.clip().text(|app, text| {
+                if app.add.open && app.add.urls.trim().is_empty() {
+                    app.add.urls = reidm_core::grabber::parse_url_list(&text).join("\n");
                 }
-            }
+            });
         }
         let mut folder = std::mem::take(&mut self.add.folder);
         folder.follow(self.default_dir());
@@ -733,15 +733,13 @@ impl App {
             n if n == wanted => return self.toast("Those files are no longer where they were saved"),
             n => format!("; {n} are no longer where they were saved"),
         };
-        // Kept while the window is open: on X11 the program that copied serves every paste.
-        if self.copied_files.is_none() {
-            self.copied_files = arboard::Clipboard::new().ok();
-        }
-        let r = self.copied_files.as_mut().ok_or("no clipboard".to_string()).and_then(|c| c.set().file_list(&files).map_err(|e| e.to_string()));
-        self.toast(match (r, files.len()) {
-            (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
-            (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
-            (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+        let n = files.len();
+        self.clip().put_files(files, move |app, r| {
+            app.toast(match (r, n) {
+                (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
+                (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
+                (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+            })
         });
     }
 
@@ -890,7 +888,13 @@ impl App {
         let s = self.known_settings().unwrap_or_default();
         let dir = |n: &str| s.folders.dirs.get(n).cloned().unwrap_or_else(|| s.default_dir.clone());
         let (video, music) = if s.folders.sort { (dir("Video"), dir("Music")) } else { (s.default_dir.clone(), s.default_dir.clone()) };
-        let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).map(|t| t.trim().to_string()).filter(|t| t.starts_with("http") && (t.contains("list=") || t.contains("/@") || t.contains("/channel/")));
-        self.playlist.open_with(clip, video, music, s.video_name());
+        self.playlist.open_with(None, video, music, s.video_name());
+        let was = self.playlist.address().to_string();
+        self.clip().text(move |app, t| {
+            let t = t.trim();
+            if t.starts_with("http") && (t.contains("list=") || t.contains("/@") || t.contains("/channel/")) {
+                app.playlist.offer(t.to_string(), &was);
+            }
+        });
     }
 }

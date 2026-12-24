@@ -4,64 +4,6 @@
 use super::*;
 use crate::dropped::{classify, Dropped};
 use crate::opened::{self, Opened};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::Arc;
-
-/// Reads the clipboard about once a second on a thread of its own, only while watching is on,
-/// and tells the window only when the text changed — so an unchanged clipboard costs the window
-/// nothing, and a switched-off watcher costs nothing at all.
-pub(super) struct ClipboardWatcher {
-    on: Arc<AtomicBool>,
-    wake: Sender<()>,
-    texts: Receiver<Option<String>>,
-}
-
-impl ClipboardWatcher {
-    fn start(ctx: egui::Context) -> ClipboardWatcher {
-        let on = Arc::new(AtomicBool::new(false));
-        let (wake, woken) = std::sync::mpsc::channel::<()>();
-        let (tx, texts) = std::sync::mpsc::channel();
-        let flag = on.clone();
-        std::thread::Builder::new()
-            .name("reidm-clipboard".into())
-            .spawn(move || {
-                let mut clip: Option<arboard::Clipboard> = None;
-                let mut last: Option<Option<String>> = None;
-                loop {
-                    if !flag.load(Ordering::Relaxed) {
-                        // Off: sleep until switched on (or the window goes).
-                        last = None;
-                        if woken.recv().is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    if clip.is_none() {
-                        clip = arboard::Clipboard::new().ok();
-                    }
-                    let text = clip.as_mut().and_then(|c| c.get_text().ok());
-                    if last.as_ref() != Some(&text) {
-                        last = Some(text.clone());
-                        if tx.send(text).is_err() {
-                            return;
-                        }
-                        ctx.request_repaint();
-                    }
-                    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = woken.recv_timeout(Duration::from_secs(1)) {
-                        return;
-                    }
-                }
-            })
-            .ok();
-        ClipboardWatcher { on, wake, texts }
-    }
-
-    fn set(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
-        let _ = self.wake.send(());
-    }
-}
 
 /// How long the buttons of a dialog that something outside opened do nothing: it comes up by
 /// itself, perhaps right under a click that was meant for something else.
@@ -72,43 +14,53 @@ impl App {
     /// clipboard doesn't offer it back.
     pub(super) fn copy_text(&mut self, ctx: &egui::Context, text: String) {
         self.clip_seen.copied_here(&text);
+        if let Some(c) = &self.clip {
+            c.leave();
+        }
         ctx.copy_text(text);
     }
 
+    /// The thread that has the clipboard, started at its first use.
+    pub(super) fn clip(&mut self) -> &crate::clip::Clip<App> {
+        let ctx = self.ctx.clone();
+        self.clip.get_or_insert_with(|| crate::clip::Clip::start(crate::clip::System::default(), move || ctx.request_repaint()))
+    }
+
     /// Follow Options › General's *Watch the clipboard*, and take in what the watcher saw.
-    pub(super) fn clipboard_logic(&mut self, ctx: &egui::Context) {
+    pub(super) fn clipboard_logic(&mut self) {
         let want = self.prefs.watch_clipboard;
         if want != self.clip_on {
             self.clip_on = want;
-            let w = self.clip_watcher.get_or_insert_with(|| ClipboardWatcher::start(ctx.clone()));
-            w.set(want);
+            self.clip().watch(want.then_some(App::clipboard_changed));
             // The first text after switching on is what was there already: not news.
             self.clip_priming = want;
         }
-        let Some(w) = &self.clip_watcher else { return };
-        let texts: Vec<Option<String>> = w.texts.try_iter().collect();
-        for text in texts {
-            if self.clip_priming {
-                self.clip_priming = false;
-                self.clip_seen.prime(text);
-                continue;
-            }
-            let Some(link) = text.as_deref().and_then(|t| self.clip_seen.offer(t)) else { continue };
-            // One already in the list, by the same reckoning the service uses (the order of a
-            // query's parameters, a fragment), isn't offered again.
-            let key = reidm_core::link_key(&link);
-            if key.is_some() && self.snap.items.iter().any(|i| reidm_core::link_key(&i.request.url) == key) {
-                continue;
-            }
-            if self.hidden {
-                // Shown, but not taking the keyboard from what the user is doing.
-                self.hidden = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            }
-            self.clip_offers.push_back(link);
-            self.attention = true;
+        for r in self.clip.as_ref().map(|c| c.replies()).unwrap_or_default() {
+            r(self);
         }
+    }
+
+    /// Another text is on the clipboard than before.
+    fn clipboard_changed(&mut self, text: Option<String>) {
+        if self.clip_priming {
+            self.clip_priming = false;
+            return self.clip_seen.prime(text);
+        }
+        let Some(link) = text.as_deref().and_then(|t| self.clip_seen.offer(t)) else { return };
+        // One already in the list, by the same reckoning the service uses (the order of a
+        // query's parameters, a fragment), isn't offered again.
+        let key = reidm_core::link_key(&link);
+        if key.is_some() && self.snap.items.iter().any(|i| reidm_core::link_key(&i.request.url) == key) {
+            return;
+        }
+        if self.hidden {
+            // Shown, but not taking the keyboard from what the user is doing.
+            self.hidden = false;
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        self.clip_offers.push_back(link);
+        self.attention = true;
     }
 
     /// *Download this link?* for the oldest link copied, with Download, Later and Dismiss.

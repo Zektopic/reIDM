@@ -179,11 +179,10 @@ pub struct App {
     /// The file or folder picker open, if any.
     picker: Picker<PickFor>,
 
-    /// Files copied from the list, for as long as they may be pasted.
-    copied_files: Option<arboard::Clipboard>,
+    /// The clipboard, and files copied to it for as long as they may be pasted.
+    clip: Option<crate::clip::Clip<App>>,
 
     // watching the clipboard
-    clip_watcher: Option<intake::ClipboardWatcher>,
     clip_on: bool,
     clip_priming: bool,
     clip_seen: crate::dropped::ClipboardSeen,
@@ -236,11 +235,6 @@ fn on_wayland(_cc: &eframe::CreationContext<'_>) -> bool {
     }
     #[allow(unreachable_code)]
     false
-}
-
-/// The text on the clipboard, if any. Read only when the user opens a dialog that uses it.
-fn clipboard_text() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
 impl App {
@@ -327,8 +321,7 @@ impl App {
             countdown_seen: None,
             rooms: Default::default(),
             picker: Picker::default(),
-            copied_files: None,
-            clip_watcher: None,
+            clip: None,
             clip_on: false,
             clip_priming: false,
             clip_seen: Default::default(),
