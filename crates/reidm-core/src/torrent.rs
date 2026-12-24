@@ -463,6 +463,30 @@ impl Manager {
         }
     }
 
+    /// Take away the empty files the engine made for those that weren't chosen, once torrent `id` is
+    /// finished and not shared.
+    ///
+    /// The engine opens every file of a torrent and keeps it open: one deleted under it would take
+    /// what is fetched for it later into nothing, and a session that starts again would make it anew. So
+    /// the engine lets go of the torrent first. Sharing it again, or choosing more of its files, gives
+    /// it back, as after a restart.
+    pub(crate) async fn drop_empty_files(&self, id: u64) {
+        let _one_at_a_time = self.0.adding_torrent.lock().await;
+        let Some(s) = self.0.torrents.get() else { return };
+        // Looked at once it is this one's turn: it may be shared, downloaded or gone by now.
+        let it = self.get(id).filter(|i| i.status == Status::Done && !self.0.live.lock().unwrap().contains_key(&id));
+        let Some((t, path)) = it.and_then(|i| Some((i.torrent?, i.path))).filter(|(t, _)| !t.seeding && t.files.iter().any(|f| !f.selected)) else { return };
+        if let Some(h) = Self::handle(&s, &t.info_hash) {
+            let id = librqbit::api::TorrentIdOrHash::Id(h.id());
+            drop(h);
+            if let Err(e) = bounded(s.delete(id, false)).await {
+                tracing::warn!("the torrent engine keeps {}: {e:#}", t.name);
+                return;
+            }
+        }
+        let _ = tokio::task::spawn_blocking(move || remove_empty_files(&t, &path)).await;
+    }
+
     /// Mark a finished torrent as no longer shared, and say why in the log.
     fn stop_sharing(&self, id: u64, why: &str) {
         if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()).filter(|t| t.seeding) {
@@ -949,6 +973,8 @@ impl Manager {
             }
         }
         let s = self.session().await?;
+        // Not while the engine is letting go of it: see `drop_empty_files`.
+        let one_at_a_time = self.0.adding_torrent.lock().await;
         let h = match Self::handle(&s, &t.info_hash) {
             Some(h) => h,
             // Not in the session any more: add it again over the files it has, where it put them.
@@ -963,7 +989,6 @@ impl Manager {
                 let trackers = Some(self.settings().torrent_trackers).filter(|t| public && !t.is_empty());
                 let folder = t.folder.clone().or_else(|| it.path.parent().map(Path::to_path_buf)).context("no folder")?;
                 let opts = AddTorrentOptions { output_folder: Some(folder.to_string_lossy().into_owned()), only_files: req.files.clone(), overwrite: true, trackers, ..Default::default() };
-                let _one_at_a_time = self.0.adding_torrent.lock().await;
                 bounded(s.add_torrent(add, Some(opts))).await?.into_handle().context("the torrent could not be added")?
             }
             None => return Ok(()),
@@ -982,6 +1007,10 @@ impl Manager {
             }
         }
         self.save();
+        drop(one_at_a_time);
+        if !on {
+            self.drop_empty_files(id).await;
+        }
         Ok(())
     }
 
@@ -1077,6 +1106,7 @@ impl Manager {
         // The engine first. It keeps its own record of which files it fetches and would carry
         // on with the old choice when it next starts, so it is started now if need be.
         let s = self.session().await?;
+        let one_at_a_time = self.0.adding_torrent.lock().await;
         if let Some(h) = Self::handle(&s, &t.info_hash) {
             if matches!(h.stats().state, librqbit::TorrentStatsState::Initializing { .. }) {
                 bail!("it is checking what is already on disk; choose its files once that is done");
@@ -1106,6 +1136,7 @@ impl Manager {
             it.size = Some(size);
             more
         };
+        drop(one_at_a_time);
         self.save_now();
         if more {
             self.pump();
@@ -1285,6 +1316,25 @@ fn trash_torrent(t: &TorrentStatus, item_path: &Path) {
     trash_or_keep(&target);
 }
 
+/// Delete the files that weren't chosen and hold nothing, and the folders that are empty without them.
+/// One that shares a piece with a chosen file has a part of itself, and stays.
+fn remove_empty_files(t: &TorrentStatus, item_path: &Path) {
+    // Without a folder of its own the torrent has one file, and that was chosen.
+    let Some(folder) = t.folder.as_deref().filter(|f| *f == item_path) else { return };
+    for rel in t.files.iter().filter(|f| !f.selected).filter_map(|f| safe_relative_path(&f.path)) {
+        let file = folder.join(&rel);
+        if !file.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) || std::fs::remove_file(&file).is_err() {
+            continue;
+        }
+        for dir in rel.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+            // Refused while anything is in it.
+            if std::fs::remove_dir(folder.join(dir)).is_err() {
+                break;
+            }
+        }
+    }
+}
+
 fn delete_recorded_files(t: &TorrentStatus, item_path: &Path) {
     let Some(folder) = &t.folder else { return };
     // Those not chosen as well: the engine makes every file of a torrent, if only an empty one.
@@ -1430,6 +1480,8 @@ async fn watch_seeding(me: std::sync::Weak<Inner>, session: std::sync::Weak<Sess
                 }
                 changed = true;
                 tracing::info!("torrent {id}: {why}; stopped seeding");
+                drop(h);
+                m.drop_empty_files(id).await;
             }
         }
         // Saved only when something changed: an idle seed used to rewrite the list every 3 s.

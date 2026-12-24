@@ -3383,6 +3383,9 @@ impl Manager {
                 let me = me.clone();
                 let _ = tokio::task::spawn_blocking(move || me.take_the_place(id)).await;
             }
+            if done && me.get(id).is_some_and(|i| i.torrent.is_some()) {
+                me.drop_empty_files(id).await;
+            }
             me.save_now();
             me.pump();
             // Not one that a scanner has something against.

@@ -472,6 +472,9 @@ a torrent's files and **Apply**. A file ticked later is downloaded, even after t
 finished — it becomes a download again until that file is complete; one unticked stops and keeps
 what it has.
 
+While a torrent is downloaded or shared, the files you left out are there as empty ones. They go once it is
+finished and no longer shared. One that shares a piece with a file you chose holds that piece, and stays.
+
 **Files to leave out.** Options › Torrents › *Files to leave out* takes names, one a line, with `*`
 for any letters: `*.nfo`, `sample*`, `*.txt`. A torrent's files with those names come unticked in
 *Add torrent*, and aren't downloaded when a torrent is added without choosing its files — from a
