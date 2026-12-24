@@ -140,12 +140,13 @@ function onlyKnown(options, known) {
 
 /**
  * Run the background script once. `item` is a download Firefox has; `partial` says whether part of
- * it is on disk when it is paused; `refuse` is reIDM's refusal ; `ping` is what else it says of itself; `restart: false` makes Firefox
+ * it is on disk when it is paused; `refuse` is reIDM's refusal once it is, `lookRefuse` before that (null
+ * from a reIDM that can't look); `ping` is what else it says of itself; `restart: false` makes Firefox
  * unable to start a download; `held` is a record an earlier run left. Returns what was asked of
  * the browser and of reIDM.
  */
-async function runBackground(extension, { item, options = {}, partial = false, refuse = null, ping = {}, restart = true, held = null, stored = {}, until }) {
-  const did = { resumed: 0, paused: 0, downloads: [], erased: [], added: [], notified: [], local: {}, session: {} };
+async function runBackground(extension, { item, options = {}, partial = false, refuse = null, lookRefuse = '', ping = {}, restart = true, held = null, stored = {}, until }) {
+  const did = { resumed: 0, paused: 0, looked: [], downloads: [], erased: [], added: [], notified: [], local: {}, session: {} };
   Object.assign(did.local, stored);
   if (held) did.local[`reidm-pending:${item.id}`] = { url: item.url, paused: true, instance: 'an earlier one', at: 0, ...held };
   const listed = new Map([[item.id, item]]);
@@ -210,6 +211,11 @@ async function runBackground(extension, { item, options = {}, partial = false, r
   /** The reIDM service, as far as this goes. */
   const service = async (url, init) => {
     const reply = (status, body) => ({ ok: status === 200, status, json: async () => body });
+    if (url.includes('/ext/look')) {
+      if (lookRefuse === null) return reply(404, {});
+      did.looked.push({ ...JSON.parse(init.body), pausedBefore: did.paused });
+      return lookRefuse ? reply(400, { ok: false, error: lookRefuse }) : reply(200, { ok: true });
+    }
     if (!url.includes('/ext/add')) return reply(200, { version: '0', ...ping });
     did.added.push(JSON.parse(init.body));
     return refuse ? reply(400, { ok: false, error: refuse }) : reply(200, { ok: true, id: 1, outcome: 'new' });
@@ -261,10 +267,19 @@ async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath
   did = await runBackground(extension, { item: { ...file(), state: 'complete' }, until: () => false });
   check('a file that has already arrived is not fetched a second time', !did.added.length && !did.erased.length && !did.pending, did);
 
+  // A link that works once: the browser has used it, and a pause would be the end of it.
+  did = await runBackground(extension, { item: file(), lookRefuse: 'the link has expired', until: settled });
+  check('a link reIDM can’t have: Firefox’s download is never touched',
+    did.looked.length === 1 && !did.paused && !did.added.length && !did.downloads.length && did.item.state === 'in_progress' && !!did.recent.error && !did.recent.nothing && !did.pending, did);
+  did = await runBackground(extension, { item: file(), until: settled });
+  check('reIDM looks before Firefox’s download is paused, with the same sign-in', did.looked.length === 1 && did.looked[0].pausedBefore === 0 && did.paused === 1 && did.looked[0].cookie === 'account=firefox-container-2' && did.looked[0].refuse_html === true && did.recent.outcome === 'new', did);
+  did = await runBackground(extension, { item: file(), lookRefuse: null, until: settled });
+  check('a reIDM that can’t look yet: as before', did.paused === 1 && did.added.length === 1 && did.recent.outcome === 'new', did);
+
   // Torrents switched off in reIDM. Said by the first answer, and known to the next background page.
   const torrent = (more) => ({ ...file(), url: 'https://files.example/a.torrent', filename: '/home/u/Downloads/a.torrent', mime: 'application/x-bittorrent', ...more });
   did = await runBackground(extension, { item: torrent(), ping: { torrents: false }, stored: { 'reidm-status': { up: true, torrents: false } }, until: settled });
-  check('torrents off in reIDM: a .torrent file stays with the browser', !did.paused && !did.added.length && /torrents/.test(did.recent.kept) && did.item.state === 'in_progress', did);
+  check('torrents off in reIDM: a .torrent file stays with the browser', !did.paused && !did.looked.length && !did.added.length && /torrents/.test(did.recent.kept) && did.item.state === 'in_progress', did);
   did = await runBackground(extension, { item: torrent(), ping: { torrents: true }, until: settled });
   check('torrents on: it is taken', did.added.length === 1 && did.recent.outcome === 'new', did);
 

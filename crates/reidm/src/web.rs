@@ -1755,28 +1755,46 @@ async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) ->
     (code, Json(v)).into_response()
 }
 
+/// Look at a link as `/ext/add` with `verify` does, and add nothing.
+async fn ext_look(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) -> Response {
+    if let Err(c) = extension_caller(&app, &h) {
+        return c.into_response();
+    }
+    let opts = AddOptions { refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: Some(b.within_ms.unwrap_or(20_000).clamp(500, 120_000)), ..Default::default() };
+    let (code, v) = match app.mgr.look(b.request(None), opts).await {
+        Ok(()) => (StatusCode::OK, serde_json::json!({ "ok": true })),
+        Err(e) => ext_refusal(e),
+    };
+    (code, Json(v)).into_response()
+}
+
+impl ExtAdd {
+    /// The download asked for, into `dir`.
+    fn request(&self, dir: Option<std::path::PathBuf>) -> Request {
+        let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
+        Request {
+            url: self.url.trim().to_string(),
+            filename: self.filename.clone().filter(|f| !f.trim().is_empty()),
+            referer: said(&self.referer),
+            cookie: said(&self.cookie),
+            user_agent: said(&self.user_agent),
+            agent_of_browser: true,
+            dir,
+            checksum: self.checksum.clone(),
+            site_cookies: self.site_cookies.clone(),
+            origin: self.origin.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// What `/ext/add` answers to `b`.
 async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value) {
     let dir = match b.folder.as_ref().map(|f| chosen_folder(app, f)).transpose() {
         Ok(d) => d,
         Err(e) => return ext_refusal(e),
     };
-    let req = Request {
-        url: b.url.trim().to_string(),
-        filename: b.filename.filter(|f| !f.trim().is_empty()),
-        referer: b.referer.filter(|r| !r.is_empty()),
-        cookie: b.cookie.filter(|c| !c.is_empty()),
-        user_agent: b.user_agent.filter(|u| !u.is_empty()),
-        agent_of_browser: true,
-        dir,
-        media: None,
-        torrent: None,
-        checksum: b.checksum,
-        authorization: None,
-        site_cookies: b.site_cookies,
-        origin: b.origin,
-        ..Default::default()
-    };
+    let req = b.request(dir);
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
     // so is the new address of one that is waiting for it.
     let file = b.media.is_none() && (b.verify || b.refresh_id.is_some());
@@ -3154,6 +3172,7 @@ pub fn router(app: App) -> Router {
         .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
+        .route("/ext/look", post(ext_look).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(axum::middleware::from_fn(explain_too_large))
@@ -3341,6 +3360,32 @@ mod tests {
         let r = reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&serde_json::json!({ "url": format!("http://{at}/a.pdf"), "verify": true, "user_agent": "Mozilla/5.0 (X11) Chrome/150" }));
         let r: serde_json::Value = r.send().await.unwrap().json().await.unwrap();
         assert_eq!(r["ok"], true, "{r}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_is_looked_at_without_being_added() {
+        let s = server("ext-look", 0).await;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        // A link that works once.
+        let site = axum::Router::new().route("/once.zip", get(move || {
+            let first = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            async move { if first { (StatusCode::OK, "the file").into_response() } else { StatusCode::GONE.into_response() } }
+        }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/once.zip", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, site).await.unwrap() });
+        let look = |h: Option<(&'static str, &'static str)>| {
+            let r = reqwest::Client::new().post(format!("{}/ext/look", s.base)).json(&serde_json::json!({ "url": url, "refuse_html": true }));
+            let r = h.into_iter().fold(r, |r, (k, v)| r.header(k, v));
+            async move { r.send().await.unwrap() }
+        };
+        assert_eq!(look(Some(("origin", "https://evil.example"))).await.status(), 403, "no web page may ask");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(look(None).await.json::<serde_json::Value>().await.unwrap(), serde_json::json!({ "ok": true }));
+        let no: serde_json::Value = look(None).await.json().await.unwrap();
+        assert!(no["ok"] == false && no["error"].as_str().is_some_and(|e| !e.is_empty()), "{no}");
+        assert!(s.mgr.list().is_empty(), "nothing is added");
     }
 
     #[tokio::test(flavor = "multi_thread")]

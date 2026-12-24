@@ -1029,6 +1029,12 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `check` | `true`: look at the address first, as with `verify`, for a link that the browser isn't downloading: a video's page is still taken as the video (from 0.33) |
 | `within_ms` | with `verify` or `check`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
+#### `POST /ext/look`
+
+Looks at a link as `/ext/add` with `verify` does, and adds nothing (from 0.34): the same fields, of which `url`,
+`filename`, `referer`, `cookie`, `site_cookies`, `user_agent`, `refuse_html`, `expect_size` and `within_ms` count.
+`{ "ok": true }`, or `400` with `error`. For a browser that can't hold a download without ending it (Firefox).
+
 #### `POST /ext/add-batch`
 
 ```json

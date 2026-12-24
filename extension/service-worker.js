@@ -265,7 +265,7 @@ async function post(path, body, timeoutMs = ADD_TIMEOUT_MS) {
     });
     const j = await r.json().catch(() => ({}));
     if (!status.up) publishStatus({ ...status, up: true });
-    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}`, forbidden: j.forbidden };
+    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}`, forbidden: j.forbidden, unknown: r.status === 404 };
     return j;
   } catch (e) {
     if (e && e.name === 'AbortError') return { ok: false, timedOut: true, error: 'reIDM did not answer in time' };
@@ -707,6 +707,29 @@ function nothingToSay(suggest) {
   }
 }
 
+/** Whether reIDM can have a file that the browser is downloading: it asks the server, and adds nothing. */
+async function lookAt(item) {
+  const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
+  const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
+  const body = {
+    url,
+    filename: baseName(item.filename) || undefined,
+    referer: refererFor(item.referrer, url) || undefined,
+    ...(await cookiesFor(url, store, item.referrer)),
+    user_agent: navigator.userAgent,
+    refuse_html: !isHtml(item.mime),
+    expect_size: item.totalBytes > 0 ? item.totalBytes : undefined,
+    within_ms: ADD_TIMEOUT_MS - 1000,
+  };
+  let r = await post('/ext/look', body);
+  if (r.unreachable) {
+    if (await launchReidm()) r = await post('/ext/look', body);
+    else if (quitByUser) r = { ...r, quit: true, error: 'you quit reIDM until you open it' };
+  }
+  // A reIDM before 0.34 can't look without adding: as it was until then.
+  return r.unknown ? { ok: true } : r;
+}
+
 /** The core hand-off. `suggest` releases Chrome's filename decision; it must be called exactly
  *  once, and — when reIDM took the download — only after the browser's copy is cancelled, or
  *  Chrome would carry on and open its "Save as" dialog. */
@@ -743,6 +766,13 @@ async function takeOver(item, suggest) {
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${keep.why}`);
       if (!keep.silent) await recordCapture({ url: item.finalUrl || item.url, filename: baseName(item.filename) || nameFromUrl(item.url), kept: keep.why, setting: keep.setting });
       return;
+    }
+
+    // In Firefox a pause is a cancel, and a link that works only once can't be started again. So reIDM
+    // looks at it first, with the browser's download still under way, and what it can't have stays there.
+    if (!chrome.downloads.onDeterminingFilename) {
+      const seen = await lookAt(item);
+      if (!seen.ok) return await leave(seen.error || 'reIDM could not get it', { quiet: !!seen.quit });
     }
 
     // The reversible half first: stop the transfer while reIDM is asked.

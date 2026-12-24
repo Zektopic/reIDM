@@ -2203,25 +2203,37 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await.map_err(|e| {
-            let why = trouble::explain(&e, false, &self.settings().proxy);
-            if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
-                return Forbidden(why).into();
-            }
-            anyhow!(why)
-        })?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| self.said_of_check(e))?;
         self.persisted().await;
         Ok(out)
     }
 
+    /// Look at `req` as [`Manager::add_checked`] does, and add nothing. For a browser that can't hold a
+    /// download without ending it: a link that works only once must be found out before that.
+    pub async fn look(&self, mut req: Request, opts: AddOptions) -> Result<()> {
+        self.cookie_policy(&mut req);
+        self.check_in_time(&req, opts).await.map(drop).map_err(|e| self.said_of_check(e))
+    }
+
+    fn said_of_check(&self, e: anyhow::Error) -> anyhow::Error {
+        let why = trouble::explain(&e, false, &self.settings().proxy);
+        if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
+            return Forbidden(why).into();
+        }
+        anyhow!(why)
+    }
+
+    async fn check_in_time(&self, req: &Request, opts: AddOptions) -> Result<Checked> {
+        let check = self.check(req, opts);
+        match opts.within_ms.map(Duration::from_millis) {
+            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))?,
+            None => check.await,
+        }
+    }
+
     async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
-        let check = self.check(&req, opts);
-        let checked = match opts.within_ms.map(Duration::from_millis) {
-            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))??,
-            None => check.await?,
-        };
-        match checked {
+        match self.check_in_time(&req, opts).await? {
             Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, req.dir, opts).await,
             Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
         }
