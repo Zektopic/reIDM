@@ -226,6 +226,9 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
 
+When a site stops answering partway through a long list, the window says how many of its videos came and why; *Try again*
+asks once more.
+
 **Videos from YouTube** come from the **Download with reIDM** button over the video: pick a
 quality and it appears in the list, named after the video. reIDM fetches them with yt-dlp, which
 it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube)). They stop and
@@ -271,6 +274,11 @@ more without your sign-in.
 
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
+
+**Something live** is recorded from the moment you add it until it ends. Pausing it ends that recording, which goes into
+the download folder as *title (part 1).ts* and plays as it is; *Resume* begins the next one with what is on then. Nothing
+recorded is written over, also when reIDM or the computer stops in between. A change of the speed limit waits for the
+next recording.
 
 ## While a download runs
 

@@ -737,13 +737,17 @@ video. The videos, without looking into each:
 { "title": "Blender Studio - Videos", "entries": [ { "url": "https://www.youtube.com/watch?v=Q1fMMYyt0I4", "id": "Q1fMMYyt0I4", "title": "Raising the Steaks", "duration": 855.0 } ] }
 ```
 
+`cut_short` is there when the site stopped answering before the end of the list: a sentence with how many came and why
+(from 0.33).
+
 #### `POST /api/media/info`
 
 `{ "url": "https://www.youtube.com/watch?v=…" }` — the heights one video comes in, tallest first,
-each with its codecs (`H264`, `Vp9`, `Av1`) and its largest format's size without sound:
+each with its codecs (`H264`, `Vp9`, `Av1`), the size of what is downloaded when none of them is asked for, with its sound
+(before 0.33 the largest format's, without), and the same for each codec:
 
 ```json
-{ "title": "Big Buck Bunny", "heights": [ { "height": 2160, "codecs": ["Vp9", "Av1"], "size": 1362269481 }, { "height": 1080, "codecs": ["H264", "Vp9", "Av1"], "size": 257619653 } ] }
+{ "title": "Big Buck Bunny", "heights": [ { "height": 1080, "codecs": ["H264", "Av1"], "size": 157619653, "sizes": [["H264", 257619653], ["Av1", 157619653]] } ] }
 ```
 
 To download one, `POST /api/downloads` with `media` (see above): a format selector, and, for sound

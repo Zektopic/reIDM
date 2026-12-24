@@ -164,7 +164,7 @@ impl Row {
         }
         if self.choice.res == Res::VideoOnly {
             s.push_str(" · no sound");
-        } else if let Some(sz) = hi.size {
+        } else if let Some(sz) = in_codec.and_then(|h| h.sizes.iter().find(|(c, _)| *c == wanted)).map(|(_, s)| *s).or(hi.size) {
             s.push_str(&format!(" · ~{}", size_human(sz)));
         }
         s
@@ -210,6 +210,8 @@ pub struct PlaylistWindow {
     loading: Option<Receiver<Result<Playlist, String>>>,
     error: Option<String>,
     title: String,
+    /// Why the list isn't whole.
+    cut_short: Option<String>,
     rows: Vec<Row>,
     ticks: crate::ticks::Ticks,
     all: Option<Choice>,
@@ -266,6 +268,7 @@ impl PlaylistWindow {
                     let busy = self.loading.is_some();
                     if ui.add_enabled(!busy && !self.url.trim().is_empty(), egui::Button::new("List videos")).clicked() {
                         self.error = None;
+                        self.cut_short = None;
                         self.rows.clear();
                         self.loading = Some(api.playlist_async(self.url.trim()));
                     }
@@ -278,6 +281,14 @@ impl PlaylistWindow {
                 }
                 if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(p.err));
+                }
+                if let Some(why) = self.cut_short.clone().filter(|_| self.loading.is_none()) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(why).color(p.warn));
+                        if ui.button("Try again").clicked() {
+                            self.loading = Some(api.playlist_async(self.url.trim()));
+                        }
+                    });
                 }
                 if self.rows.is_empty() {
                     return;
@@ -439,6 +450,7 @@ impl PlaylistWindow {
                 match r {
                     Ok(pl) => {
                         self.title = pl.title;
+                        self.cut_short = pl.cut_short;
                         let c = self.all.unwrap_or(Choice::PRESETS[1].2);
                         self.ticks = Default::default();
                         self.rows = pl.entries.into_iter().map(|entry| Row { entry, on: true, choice: c, info: None, lookup: None }).collect();
