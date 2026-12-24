@@ -228,6 +228,9 @@ async fn a_torrent_file_on_the_web_is_added_as_a_torrent_with_the_browsers_cooki
 /// loopback address), and that port. A port found free can be taken by another test's session
 /// before this one listens on it, so a refused port is followed by another.
 async fn seeder_session(dir: &std::path::Path) -> (std::sync::Arc<Session>, u16) {
+    // As reIDM does before it starts its own.
+    #[allow(deprecated)] // see `certs::provider`
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut last = None;
     for _ in 0..10 {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();

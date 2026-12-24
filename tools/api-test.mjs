@@ -7,7 +7,7 @@
 //
 // Own ports (61401/61402), site (61490), proxy (61491), data folder and HOME. Linux.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -298,6 +298,10 @@ try {
   const icut = await done(cut);
   check('a download goes on after a crash, by itself', icut.status.state === 'Done' && kept > 0 && fs.readFileSync(icut.path).equals(LONG), `${icut.status.state}, ${kept} kept`);
   check('a paused one stays paused', (await item(held)).status.state === 'Paused');
+
+  // Set by people for other programs' sake, this variable had a C library end reIDM before it began.
+  const odd1 = spawnSync(BIN, ['--version'], { env: { ...env, OPENSSL_ia32cap: '0x20000000' }, encoding: 'utf8' });
+  check('it starts whatever OPENSSL_ia32cap says', odd1.status === 0 && /^reidm \d/.test(odd1.stdout), odd1.stderr);
 
   await api('POST', '/api/shutdown');
   await until('the service ends', () => svc.exitCode !== null);

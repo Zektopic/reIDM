@@ -109,7 +109,7 @@ fn file_url(seed: &url::Url, name: &str, path: Option<&[String]>) -> url::Url {
 
 // ── only the public internet ──────────────────────────────────────────────
 
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();

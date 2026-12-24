@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/reidm-core", "crates/reidm", "crates/reidm-host", "crates/reidm-gui"]
+members = ["crates/reidm-core", "crates/reidm", "crates/reidm-host", "crates/reidm-gui", "crates/torrent-hash"]
 
 [workspace.package]
 version = "0.32.0"
@@ -16,7 +16,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 futures-util = "0.3"
 # Trusts the web's certificates, which it carries, and the computer's own: a company, or a security
 # program that checks connections, adds one there.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "gzip", "brotli", "cookies", "blocking", "json", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "gzip", "brotli", "cookies", "json", "socks"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 tracing = "0.1"
@@ -24,6 +24,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json", "query", "form", "ws"] }
 url = "2"
 percent-encoding = "2"
+
+# librqbit's hashes in Rust: see that crate for why.
+[patch.crates-io]
+librqbit-sha1-wrapper = { path = "crates/torrent-hash" }
 
 [profile.release]
 lto = true
@@ -35,4 +39,8 @@ opt-level = "s"
 # Unoptimised, a check took seconds on a busy CI runner, and the guesses the login throttle
 # counts outlived its one-minute window before the test asked for the 429.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Every byte of a torrent goes through this one.
+[profile.dev.package.sha1]
 opt-level = 3

@@ -14,6 +14,7 @@ they are** — add an entry there for every change that involves a decision.
 | `crates/reidm` | the `reidm` binary: CLI, daemon, HTTP API (`web.rs`), native-host registration (`install.rs`) |
 | `crates/reidm-host` | the native-messaging host the browser starts; `compat/` answers Prism's, Mister Download Manager's and Awesome Downloader's extensions in their apps' place |
 | `crates/reidm-gui` | the desktop window (`src/app/`), its API client (`api.rs`), playlist and torrent windows |
+| `crates/torrent-hash` | librqbit's hashes in Rust, in place of the crate that takes them from a C library; its version follows librqbit's |
 | `extension/` | reIDM's own MV3 extension |
 | `docs/` | user and developer documentation — keep it true when behaviour changes |
 | `packaging/`, `.github/workflows/` | installers and CI. Linux CI and the `.deb` build run on the self-hosted runner `manupa-hnx`; Windows and macOS on GitHub's |
