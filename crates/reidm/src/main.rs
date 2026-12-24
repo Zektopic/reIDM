@@ -1784,8 +1784,15 @@ fn init_logging(daemon: bool) {
     tracing_subscriber::registry().with(filter).with(stderr).with(file).init();
 }
 
+/// On a thread of its own, for its stack: Windows gives a program's first thread 1 MiB, where Linux and
+/// macOS give 8, and a build that isn't optimised needs more than that before it has done anything.
+fn main() -> Result<()> {
+    let all = std::thread::Builder::new().name("main".into()).stack_size(8 << 20).spawn(run).context("cannot start a thread")?;
+    all.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     init_logging(matches!(&cli.cmd, Cmd::Daemon { .. }));
     match cli.cmd {

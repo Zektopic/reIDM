@@ -451,6 +451,11 @@ await about('The programs', async () => {
   const v = tool('reidm', ['--version']);
   version = /^reidm (\S+)/.exec(v.out)?.[1] ?? '';
   check('reidm says its version', v.code === 0 && !!version, 'reidm <version>, code 0', v);
+  // Windows gives a program's first thread 1 MiB of stack, the others 8: what needs more ends there at once.
+  if (!WIN) {
+    const r = spawnSync('sh', ['-c', 'ulimit -s 1024 && exec "$0" --version', path.join(BIN, exe('reidm'))], { env, encoding: 'utf8', timeout: 60000 });
+    check('reidm starts with the stack that Windows gives', r.status === 0, 'code 0', { code: r.status, signal: r.signal, out: `${r.stdout}${r.stderr}` });
+  }
   // Before the service first starts, or it finds no browser to tell of its helper.
   if (!WIN) for (const d of Object.values(FOLDERS)) fs.mkdirSync(path.dirname(path.join(home, d)), { recursive: true });
 });

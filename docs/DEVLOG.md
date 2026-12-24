@@ -11,6 +11,11 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ## 2026-12-24 — Run for real on Windows and macOS, and another way to draw (0.33)
 
+**What the first run on Windows found:** `reidm.exe` ended at once, in a build that isn't optimised. Windows gives a program's first thread
+1 MiB of stack, and `main`, one large `async` function, needs more. Release builds need under 192 KiB (measured on Linux with `ulimit -s`), so no
+published version had it. `reidm` now does its work on a thread of its own with 8 MiB. That machine has no OpenGL 2 either, and the window came
+up with Direct3D by itself. macOS passed all of its 146 checks the first time.
+
 **Context.** 25 freezes and crashes inside OpenGL drivers in another project's tracker; servers and virtual machines have no OpenGL at all. reIDM could only draw with OpenGL.
 
 **Measured** (Linux x86-64, release profile, one wgpu backend, Xvfb):

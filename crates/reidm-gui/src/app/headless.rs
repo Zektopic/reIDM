@@ -762,12 +762,21 @@ fn coming_up_by_itself_leaves_the_keyboard_alone() {
     assert_eq!(asked(&w), ["show"]);
 }
 
-/// A clipboard whose program takes its time.
-struct Slow(&'static str, Duration);
+/// A clipboard whose program answers when it is let.
+struct Slow(&'static str, Arc<Gate>);
+
+#[derive(Default)]
+struct Gate {
+    open: std::sync::atomic::AtomicBool,
+    answered: std::sync::atomic::AtomicUsize,
+}
 
 impl crate::clip::Board for Slow {
     fn text(&mut self) -> Option<String> {
-        std::thread::sleep(self.1);
+        while !self.1.open.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.1.answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(self.0.into())
     }
     fn put_files(&mut self, _: &[std::path::PathBuf]) -> Result<(), String> {
@@ -777,17 +786,29 @@ impl crate::clip::Board for Slow {
 
 #[test]
 fn a_slow_clipboard_holds_no_dialog_up_and_takes_nothing_typed_away() {
+    use std::sync::atomic::Ordering::SeqCst;
     let mut w = Window::new(four());
     w.app.prefs.clipboard = true;
-    let clip = |w: &mut Window| w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/from-the-clipboard.zip", Duration::from_millis(700)), || ()));
-    clip(&mut w);
-    let at = Instant::now();
+    let gate = Arc::new(Gate::default());
+    let clip = |w: &mut Window, text| w.app.clip = Some(crate::clip::Clip::start(Slow(text, gate.clone()), || ()));
+    clip(&mut w, "https://a.example/from-the-clipboard.zip");
     w.app.open_add();
     w.settle();
-    assert!(w.app.add.open && w.app.add.urls.is_empty() && at.elapsed() < Duration::from_millis(600), "open before the clipboard has answered");
+    assert!(w.app.add.open && w.app.add.urls.is_empty() && gate.answered.load(SeqCst) == 0, "open before the clipboard has answered");
+    // Let it answer once more, and the window hear of it.
     let later = |w: &mut Window| {
-        std::thread::sleep(Duration::from_millis(1000));
-        w.settle();
+        let before = gate.answered.load(SeqCst);
+        gate.open.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(30);
+        while gate.answered.load(SeqCst) == before {
+            assert!(Instant::now() < end, "nobody asked the clipboard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gate.open.store(false, SeqCst);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(30));
+            w.settle();
+        }
     };
     later(&mut w);
     assert_eq!(w.app.add.urls, "https://a.example/from-the-clipboard.zip");
@@ -802,7 +823,7 @@ fn a_slow_clipboard_holds_no_dialog_up_and_takes_nothing_typed_away() {
     w.settle();
     later(&mut w);
     assert!(w.app.clip_offers.is_empty() && !w.app.clip_priming);
-    w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/another.zip", Duration::ZERO), || ()));
+    clip(&mut w, "https://a.example/another.zip");
     w.app.clip_on = false;
     w.app.clipboard_logic();
     w.app.clip_priming = false;
