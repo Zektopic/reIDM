@@ -857,6 +857,8 @@ struct Inner {
     /// yt-dlp met a certificate it doesn't know: it is told to trust the computer's own from
     /// then on.
     tools_trust_computer: AtomicBool,
+    /// ffmpeg refused [`media`]'s option for Apple's players, which an older one doesn't know.
+    ffmpeg_knows_no_timescale: AtomicBool,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -1473,6 +1475,7 @@ impl Manager {
             hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             tools_trust_computer: AtomicBool::default(),
+            ffmpeg_knows_no_timescale: AtomicBool::default(),
             #[cfg(test)]
             faults: Arc::default(),
         })))

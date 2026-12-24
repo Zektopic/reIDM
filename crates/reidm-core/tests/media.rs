@@ -115,6 +115,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   # A cover that can't be put into the file: the file is there, and yt-dlp ends with an error.
   badcover) case " $* " in *" --embed-metadata "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 140"
               echo "ERROR: Postprocessing: Supported filetypes for thumbnail embedding are: mp3, mkv/mka" >&2; exit 1 ;; esac ;;
+  oldffmpeg) case " $* " in *"-movie_timescale "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
+              echo "ERROR: Postprocessing: Error splitting the argument list: Option not found" >&2; exit 1 ;; esac ;;
   badsubs) case " $* " in *" --embed-subs "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # A title in another encoding, on both outputs.
@@ -495,6 +497,29 @@ async fn a_videos_picture_alone_is_a_picture() {
     m.redownload(id).unwrap();
     let it = wait_for(&m, id, |s| matches!(s, Status::Failed(_))).await;
     assert!(matches!(&it.status, Status::Failed(e) if e.contains("no picture")), "{:?}", it.status);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mp4_counts_as_apples_players_do_where_ffmpeg_can() {
+    let (m, dl, tools, _dir) = setup("timescale", "oldffmpeg");
+    with_ffmpeg(&tools);
+    let get = |format: &str, container: Option<&str>| {
+        let mut r = video(&dl, format);
+        let media = r.media.as_mut().unwrap();
+        (media.container, media.name) = (container.map(str::to_string), Some(format!("video {format}")));
+        let id = m.add(r).unwrap();
+        let m = m.clone();
+        async move { assert_eq!(wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.status, Status::Done) }
+    };
+    get("18", Some("mkv")).await;
+    assert!(!runs(&tools)[0].contains("movie_timescale"), "nothing to do with MKV");
+    // Refused: without it, the title and chapters still in, and the next one not tried with it.
+    get("22", None).await;
+    get("37", Some("mp4")).await;
+    let runs = runs(&tools);
+    assert_eq!(runs.len(), 4);
+    assert!(runs[1].contains("--postprocessor-args Merger+ffmpeg_o:-movie_timescale 1000"), "{}", runs[1]);
+    assert!(runs[2..].iter().all(|r| !r.contains("movie_timescale") && r.contains("--embed-metadata")));
 }
 
 fn runs(tools: &Path) -> Vec<String> {

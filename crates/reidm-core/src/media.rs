@@ -1459,6 +1459,17 @@ async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<
     }
 }
 
+/// The steps of yt-dlp after which ffmpeg has written the file anew.
+const FFMPEG_STEPS: [&str; 7] = ["Merger", "VideoRemuxer", "ExtractAudio", "EmbedSubtitle", "ModifyChapters", "Metadata", "SplitChapters"];
+
+/// Have ffmpeg count an MP4's length in thousandths of a second, as it always did. Since 9.1 it counts finer,
+/// and Apple's players go silent some minutes into a long one. It passes this over for any other type of file.
+fn count_in_thousandths(cmd: &mut tokio::process::Command) {
+    for step in FFMPEG_STEPS {
+        cmd.args(["--postprocessor-args", &format!("{step}+ffmpeg_o:-movie_timescale 1000")]);
+    }
+}
+
 /// How one run of yt-dlp ended.
 enum Ended {
     Stopped,
@@ -1805,6 +1816,10 @@ impl Manager {
             if let Some(f) = &ffmpeg {
                 cmd.arg("--ffmpeg-location").arg(f);
             }
+            let thousandths = ffmpeg.is_some() && !media.aside() && !matches!(container, Some("mkv" | "webm")) && media.audio.as_deref().is_none_or(|a| a == "m4a") && !self.0.ffmpeg_knows_no_timescale.load(Ordering::Relaxed);
+            if thousandths {
+                count_in_thousandths(&mut cmd);
+            }
             if let Some(js) = &js {
                 cmd.args(["--js-runtimes", js]);
             }
@@ -1955,6 +1970,12 @@ impl Manager {
                     return Ok(true);
                 }
                 Ended::Failed { stderr, code, progressed } => {
+                    // Said before it does anything; the pieces are there, and are put together again.
+                    if thousandths && stderr.iter().any(|l| l.contains("Option not found") || l.contains("movie_timescale")) {
+                        tracing::info!("this ffmpeg doesn't know -movie_timescale; going on without");
+                        self.0.ffmpeg_knows_no_timescale.store(true, Ordering::Relaxed);
+                        continue;
+                    }
                     // The video is there; what to put into it, or its container, was the trouble.
                     if (embed || extras.embed_subtitles) && stderr.iter().any(|l| l.starts_with("ERROR: Postprocessing")) {
                         tracing::info!("download {id}: {}; carrying on without its cover and title, and with subtitles beside it", explain(&stderr, code));
