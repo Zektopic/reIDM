@@ -69,6 +69,8 @@ pwd > "$here/ran-in.txt"
 printf '%s\n' "$@" > "$here/args.txt"
 # Every run's arguments, one run per line.
 echo "$*" >> "$here/runs.txt"
+# Without this first, the real one reads settings that aren't reIDM's.
+case "$1" in --version|--ignore-config) ;; *) echo "ERROR: started without --ignore-config" >&2; exit 1 ;; esac
 out=""; home=""; temp=""; prev=""; cookies=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
