@@ -158,7 +158,7 @@ therefore looked at first: while Firefox downloads the file, reIDM asks the serv
 too (`/ext/look`). If not — a link that works only once, a server that allows one connection — Firefox's
 download goes on untouched. Only then is it paused, the dialog asks as usual, and reIDM cancels the browser's
 copy when it takes the file; should it fail after all, Firefox goes on with it, from where it was or from the
-start. A file that has arrived by then, in a second or so, is the browser's. (With a reIDM before 0.34
+start. A file that has arrived by then, in a second or so, is the browser's. (With a reIDM before 0.33
 the download is paused at once, and a link that works only once is lost.) Links you click, the right-click menu,
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).

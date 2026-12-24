@@ -621,7 +621,7 @@ pub struct Settings {
     #[serde(default)]
     pub rules: Option<Vec<reidm_core::rules::Rule>>,
     /// The user's own categories, and further types for reIDM's by name; `None` from a service that knows
-    /// none (before 0.34).
+    /// none (before 0.33).
     #[serde(default)]
     pub categories: Option<Vec<OwnCategory>>,
     #[serde(default)]

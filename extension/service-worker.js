@@ -726,7 +726,7 @@ async function lookAt(item) {
     if (await launchReidm()) r = await post('/ext/look', body);
     else if (quitByUser) r = { ...r, quit: true, error: 'you quit reIDM until you open it' };
   }
-  // A reIDM before 0.34 can't look without adding: as it was until then.
+  // A reIDM before 0.33 can't look without adding: as it was until then.
   return r.unknown ? { ok: true } : r;
 }
 

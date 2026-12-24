@@ -9,6 +9,26 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Recordings, categories, Drive folders, links that work once (0.33)
+
+### Stop and keep
+yt-dlp gets SIGINT (its whole group), so ffmpeg writes the end of its file; 15 s, then it is killed. Windows can't ask a program without a console: there it is killed, which costs a live HLS recording (MPEG-TS) its last second at most. The recording is remuxed without re-encoding into the container the name promised; when that fails, or ffmpeg's file is less than half as large, the recording itself is the finished file (`.ts`). The original goes only afterwards. With more than one recorded file the largest is taken and the others are kept as parts: nothing says which belong together. Something paused isn't a recording and is refused.
+
+### A part of a video
+Resuming can't be done safely: ffmpeg writes the cut from its beginning each time, cuts fall on key frames, and two halves would have to be joined on a guess. So it is said beforehand instead. The limit: ffmpeg has none (`-readrate` counts play time, not bytes). While a part is fetched, yt-dlp and ffmpeg get a proxy of reIDM's own (`meter.rs`): on 127.0.0.1, for that run only, with a random password that is in a private file and in no command line. HTTPS goes through it as a tunnel. Every byte draws from the same limiters as reIDM's connections. It isn't used when any proxy is set, by reIDM, the environment, Windows or macOS (`scutil --proxy`), since it would go around that one. A live recording still has no limit: it comes at its own pace.
+
+### Categories
+Two settings: `categories` (own) and `category_types` (further types for the built-in ones). An extension can be in one of these lists only; they come before the built-in lists, and the service hands out lists without overlap, so the extension needed no change. `Rule.category` names a category rather than its folder, so it follows when the folder moves. Deleting a category that a rule still names is refused; in the window a renamed category takes its rules along. A restored backup adds what isn't there by name; a type that has its place here keeps it. Going back to 0.33 loses nothing but the categories; rules with one then sort by type.
+
+### Google Drive
+`https://drive.google.com/embeddedfolderview?id=…` is the page Google gives for embedding a folder: plain HTML, no key, no script, every entry (100 of 100 in a test folder; the ordinary page stops at 50). Google doesn't document it as an interface, so a page that reads differently is refused with a sentence rather than half understood. Tried on a public folder on 2026-12-24: 329 files in 10 folders listed; two documents exported; the plain files answered "Quota exceeded" with 200 and HTML, which is where the fix above comes from. **Not tried: an ordinary file of a Drive folder actually arriving**, because that folder's quota was used up.
+
+### IPv4 and IPv6
+hyper-util already races the two (it begins the other kind after 300 ms), so nothing was changed for the web; a test with an IPv6 address that never answers now watches it. FTP and the meter use `dial.rs`: the next address after 250 ms.
+
+### Firefox and links that work once
+`POST /ext/look` checks as `/ext/add` with `verify` does and adds nothing. The extension asks it before it pauses Firefox's download. Costs: one more request per download; a server that allows one connection at a time refuses reIDM while Firefox is downloading, so such files now stay with Firefox; and so does a file that arrives within the second the look takes. An older service answers 404, and everything is as before. A link that works exactly twice can still be lost.
+
 ## 2026-12-24 — What a full reading of the other trackers found (0.33)
 
 - **Alt+click**: `preventDefault` and the existing `handBack`, for what is known to be a file; in Firefox for any link. A link of an unknown type

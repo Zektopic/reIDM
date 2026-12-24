@@ -137,7 +137,7 @@ Every download, in the order they were added. Cookies are never included.
 | `waiting_for_space` | stopped because a drive is too full; it carries on by itself when there is room (see [Not enough space](#not-enough-space)). Left out when not |
 | `retry` | it failed for a reason that may pass (from 0.31): `{"at": 1766480000, "tries": 1, "had": 0}`. While it is `Paused` it is started again by itself at `at`; `tries` counts the failures in a row, `had` is what it had at the last. Left out when not |
 | `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space or to be tried again |
-| `recording` | `true` while something live is being recorded, which `keep` can end (from 0.34); left out otherwise |
+| `recording` | `true` while something live is being recorded, which `keep` can end (from 0.33); left out otherwise |
 | `queue` | with `scheduled`: the number of its [named queue](#get-apiqueues); left out for *Download Later* |
 | `max_connections` | its own number of [connections](#per-download-connections), when one was chosen |
 | `active_secs` | the seconds it has spent downloading, over every run |
@@ -302,7 +302,7 @@ won't take are replaced.
 |---|---|
 | `POST /api/downloads/{id}/pause` | stop it, keeping what has arrived |
 | `POST /api/downloads/{id}/resume` | carry on from where it stopped |
-| `POST /api/downloads/{id}/keep` | end the recording of something live and make it the finished download (from 0.34); `400` when it isn't `recording` |
+| `POST /api/downloads/{id}/keep` | end the recording of something live and make it the finished download (from 0.33); `400` when it isn't `recording` |
 | `POST /api/downloads/{id}/same-file` | the user's word that a file which *changed on the server* is the same one, on another of the site's servers: three pieces of what is here are fetched again and compared, and if they are alike the download carries on; `400` says what differs (from 0.32) |
 | `POST /api/downloads/{id}/restart` | discard what has arrived and start from the first byte |
 | `POST /api/downloads/{id}/schedule` | put it in the scheduled queue (not a finished one) |
@@ -579,8 +579,8 @@ a new speed limit included, to transfers already running.
 | `schedule.days` | Monday = 0 … Sunday = 6; empty means every day |
 | `sort_by_category` | file downloads into their category's folder |
 | `category_dirs` | `{ "Video": "/full/path", … }` — replaces every choice: a category left out, or empty, goes back to its default (under the download folder). Paths must be absolute; they are created |
-| `categories` | the user's own, all at once: `[{ "name": "CAD", "extensions": ["step", "stl"], "folder": null }]` (from 0.34). `name` is also the folder's under the download folder, unless `folder`, a full path, is another. They come before reIDM's; an extension can be in one only. `400` when a rule still names one that is left out |
-| `category_types` | further types for reIDM's categories, all at once: `{ "Video": ["braw"] }` (from 0.34) |
+| `categories` | the user's own, all at once: `[{ "name": "CAD", "extensions": ["step", "stl"], "folder": null }]` (from 0.33). `name` is also the folder's under the download folder, unless `folder`, a full path, is another. They come before reIDM's; an extension can be in one only. `400` when a rule still names one that is left out |
+| `category_types` | further types for reIDM's categories, all at once: `{ "Video": ["braw"] }` (from 0.33) |
 | `temp_dir` | where unfinished downloads wait; `""` is the default: `parts` in the data folder, or for a download to another drive a hidden `.reidm-parts` on it |
 | `seed_ratio`, `upload_limit`, `torrent_port`, `torrent_dht`, `torrent_watch_dir`, `torrent_leave_out` | torrents (the port and DHT from the next time the torrent session starts); see [Torrents](#torrents) |
 | `performance` | `light`, `balanced` (the default), `maximum` or `custom`. A preset sets `connections`, `max_concurrent` and `write_buffer_kib` (and the peers per torrent, from the next torrent session) in the same change; any of those three given in the same request wins, and makes it `custom`, as does changing one later. A file from before presets whose numbers aren't a preset's reads as `custom` |
@@ -610,7 +610,7 @@ a new speed limit included, to transfers already running.
 | `debrid` | debrid accounts, all at once (from 0.19): `[{ "service": "real-debrid", "token": "…", "enabled": true, "endpoint": null }]`, services `real-debrid`, `alldebrid`, `premiumize`, `torbox`, `debrid-link` (from 0.32), one account each. `token` left out or empty keeps the saved one (a new service needs one); the answer never includes tokens, only `token_set`. `endpoint`: another http(s) address for the service's API, where its usual one is blocked |
 | `feeds` | the RSS and Atom feeds, all at once (from 0.17): `[{ "id": 1, "name": "Podcast", "url": "https://…", "enabled": true, "every_mins": 30, "include": "episode", "exclude": "trailer", "queue": 1, "dir": null, "take_existing": false }]`. `url` http(s); `every_mins` 5 or more; `queue` `null` starts entries at once, `1` is *Download Later*, another number one of `queues` (a feed whose queue is deleted fills *Download Later*); `dir` a full path or `null`. One left out is deleted, with what it had seen |
 | `queues` | the named queues besides *Download Later*, all at once: `[{ "id": 2, "name": "Night", "schedule": {…}, "speed_limit": 0, "max_concurrent": 0 }]` (from 0.16). Numbers from 2; names unique (any case); one left out is deleted and its downloads move to *Download Later*. `speed_limit` is bytes per second shared by the queue's running downloads (0: none), `max_concurrent` how many of them run at once (0: no cap of its own) |
-| `rules` | folders and queues by site and name, all at once and in order: `[{ "site": "uni.example", "name": "*.pdf", "folder": "/home/me/Study", "queue": 2 }]` (from 0.31). Each needs `site` (its subdomains count; where the file is, or the page it came from) or `name` (a pattern with `*` and `?`, or a word in the name). The first that fits a new download decides, before sorting by type; `"category": "CAD"` in place of `folder` means that category's folder, one of reIDM's too (from 0.34). With none of these it is an exception. A `dir` or `queue` in the request that adds it wins |
+| `rules` | folders and queues by site and name, all at once and in order: `[{ "site": "uni.example", "name": "*.pdf", "folder": "/home/me/Study", "queue": 2 }]` (from 0.31). Each needs `site` (its subdomains count; where the file is, or the page it came from) or `name` (a pattern with `*` and `?`, or a word in the name). The first that fits a new download decides, before sorting by type; `"category": "CAD"` in place of `folder` means that category's folder, one of reIDM's too (from 0.33). With none of these it is an exception. A `dir` or `queue` in the request that adds it wins |
 | `remote_access`, `remote_port`, `remote_password` | remote control from the local network (off, 61080) (from 0.15). `remote_password` (at least 8 characters) is only ever sent: it is kept as a hash, and the settings answer says `remote_password_set` instead. A new one signs every device out |
 | `extract_archives` | extract a finished archive beside it (off) (from 0.13). The settings answer also says `seven_zip`: 7-Zip's path when installed, else `null` |
 | `extract_then_trash` | with it: the archive, every volume of it, goes to the Trash once everything in it came out (off) (from 0.32) |
@@ -911,7 +911,7 @@ To download them, send the addresses to [`/api/downloads/batch`](#post-apidownlo
 #### `POST /api/folder`
 
 The files of a whole folder (from 0.33): a server's "Index of" page, an `ftp://` or `ftps://`
-folder, or a Google Drive folder that is shared with everybody (from 0.34), with the folders in it. Nothing is downloaded. `depth` is how many folders further down to go
+folder, or a Google Drive folder that is shared with everybody (from 0.33), with the folders in it. Nothing is downloaded. `depth` is how many folders further down to go
 (10 when left out, 20 at most; 0 for this folder alone).
 
 ```json
@@ -933,7 +933,7 @@ folder, or a Google Drive folder that is shared with everybody (from 0.34), with
 `skipped` counts folders that could not be read or show a page of their own, and `stopped` says why
 there may be more files than these. Only addresses below the one given are ever asked for. A page that
 isn't such a list is refused with `400`. To download the files with their folders, send each `url`,
-`folder` and `filename` (from 0.34; without it the name is the address's) as `items` to [`/api/downloads/batch`](#post-apidownloadsbatch).
+`folder` and `filename` (from 0.33; without it the name is the address's) as `items` to [`/api/downloads/batch`](#post-apidownloadsbatch).
 
 ## Browser-extension endpoints
 
@@ -1031,7 +1031,7 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 
 #### `POST /ext/look`
 
-Looks at a link as `/ext/add` with `verify` does, and adds nothing (from 0.34): the same fields, of which `url`,
+Looks at a link as `/ext/add` with `verify` does, and adds nothing (from 0.33): the same fields, of which `url`,
 `filename`, `referer`, `cookie`, `site_cookies`, `user_agent`, `refuse_html`, `expect_size` and `within_ms` count.
 `{ "ok": true }`, or `400` with `error`. For a browser that can't hold a download without ending it (Firefox).
 
