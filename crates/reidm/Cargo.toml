@@ -26,7 +26,7 @@ reqwest.workspace = true
 base64 = "0.23"
 # Click'n'Load's encrypted links: AES-128-CBC.
 aes = "0.8"
-cbc = "0.1"
+cbc = "0.2"
 # Remote control's password hash.
 sha2 = "0.10"
 
