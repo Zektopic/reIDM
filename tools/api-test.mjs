@@ -263,6 +263,24 @@ try {
   check('and is never shown again', shown.includes(nas) && !shown.includes('s3cret') && !shown.includes(Buffer.from('me:s3cret').toString('base64')));
   check('cli sign-in remove forgets it', (await cli(['sign-in', 'remove', nas])).code === 0 && (await api('GET', '/api/settings')).body.sign_ins.length === 0);
 
+  // What videos are fetched with: a stand-in for yt-dlp, looked at just now, so nothing goes to the internet.
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(path.join(data, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(data, 'tools', 'yt-dlp'), '#!/bin/sh\necho 2026.12.12\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(data, 'tools', 'yt-dlp.version'), '2026.12.12');
+    const tools = (await api('GET', '/api/tools')).body;
+    const yt = (tools.tools || []).find((t) => t.name === 'yt-dlp') || {};
+    check('the video tools are listed with their versions', tools.updating === false && yt.own === true && yt.version === '2026.12.12' && yt.checked > 0 && yt.error === null, JSON.stringify(yt));
+    const listed = await cli(['tools']);
+    check('cli tools says the same', listed.code === 0 && /yt-dlp +2026\.12\.12 +reIDM's own/.test(listed.out), listed.out);
+  }
+  await api('POST', '/api/settings', { video_embed_subtitles: true, forget_finished_after_days: 99999 });
+  const chosen = (await api('GET', '/api/settings')).body;
+  check('settings of 0.32 are kept, within bounds', chosen.video_embed_subtitles === true && chosen.forget_finished_after_days === 3650, JSON.stringify([chosen.video_embed_subtitles, chosen.forget_finished_after_days]));
+  await api('POST', '/api/settings', { forget_finished_after_days: 0 });
+  const odd = await api('POST', '/api/downloads', { url: `http://127.0.0.1:${SITE}/watch`, media: { format: 'best', audio_lang: "de'] x" } });
+  check('a sound language that is none is refused', odd.status === 400, `${odd.status}`);
+
   // 11. Killed, as by a power cut, and started again: the download goes on by itself, from where
   // it was, and the paused one stays paused.
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });

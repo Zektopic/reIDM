@@ -24,7 +24,13 @@ struct Target {
 
 #[cfg(not(windows))]
 fn targets() -> Vec<Target> {
-    let home = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()).unwrap_or_default();
+    targets_in(&directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()).unwrap_or_default())
+}
+
+/// Where each browser of the user whose folder is `home` looks for hosts. A browser is there when the
+/// folder around that one is.
+#[cfg(not(windows))]
+fn targets_in(home: &Path) -> Vec<Target> {
     #[allow(unused_mut)]
     let mut t = Vec::new();
     #[cfg(target_os = "linux")]
@@ -33,15 +39,25 @@ fn targets() -> Vec<Target> {
         for (b, d) in [
             ("chrome", "google-chrome"),
             ("chrome-beta", "google-chrome-beta"),
+            ("chrome-dev", "google-chrome-unstable"),
             ("chromium", "chromium"),
             ("edge", "microsoft-edge"),
+            ("edge-beta", "microsoft-edge-beta"),
+            ("edge-dev", "microsoft-edge-dev"),
             ("brave", "BraveSoftware/Brave-Browser"),
+            ("brave-beta", "BraveSoftware/Brave-Browser-Beta"),
+            ("brave-nightly", "BraveSoftware/Brave-Browser-Nightly"),
             ("opera", "opera"),
+            ("opera-beta", "opera-beta"),
             ("vivaldi", "vivaldi"),
+            ("vivaldi-snapshot", "vivaldi-snapshot"),
         ] {
             t.push(Target { browser: b, firefox: false, dir: c.join(d).join("NativeMessagingHosts") });
         }
-        t.push(Target { browser: "firefox", firefox: true, dir: home.join(".mozilla/native-messaging-hosts") });
+        // Firefox's relatives look in a folder of their own, not in Firefox's.
+        for (b, d) in [("firefox", ".mozilla"), ("librewolf", ".librewolf"), ("waterfox", ".waterfox")] {
+            t.push(Target { browser: b, firefox: true, dir: home.join(d).join("native-messaging-hosts") });
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -49,15 +65,23 @@ fn targets() -> Vec<Target> {
         for (b, d) in [
             ("chrome", "Google/Chrome"),
             ("chrome-beta", "Google/Chrome Beta"),
+            ("chrome-dev", "Google/Chrome Dev"),
+            ("chrome-canary", "Google/Chrome Canary"),
             ("chromium", "Chromium"),
             ("edge", "Microsoft Edge"),
+            ("edge-beta", "Microsoft Edge Beta"),
+            ("edge-dev", "Microsoft Edge Dev"),
             ("brave", "BraveSoftware/Brave-Browser"),
+            ("brave-beta", "BraveSoftware/Brave-Browser-Beta"),
+            ("brave-nightly", "BraveSoftware/Brave-Browser-Nightly"),
             ("vivaldi", "Vivaldi"),
             ("opera", "com.operasoftware.Opera"),
         ] {
             t.push(Target { browser: b, firefox: false, dir: a.join(d).join("NativeMessagingHosts") });
         }
-        t.push(Target { browser: "firefox", firefox: true, dir: a.join("Mozilla/NativeMessagingHosts") });
+        for (b, d) in [("firefox", "Mozilla"), ("librewolf", "LibreWolf"), ("waterfox", "Waterfox")] {
+            t.push(Target { browser: b, firefox: true, dir: a.join(d).join("NativeMessagingHosts") });
+        }
     }
     t
 }
@@ -214,14 +238,35 @@ pub fn ensure_reidm_host() -> Result<Vec<String>> {
         }
     }
     #[cfg(not(windows))]
-    for t in targets() {
-        let Some(parent) = t.dir.parent() else { continue };
-        if !parent.exists() {
+    changed.extend(register_in(&targets(), &host)?);
+    Ok(changed)
+}
+
+/// Write the host's manifest for each of `targets` whose browser is there.
+#[cfg(not(windows))]
+fn register_in(targets: &[Target], host: &Path) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for t in targets {
+        if !t.dir.parent().is_some_and(Path::exists) {
             continue;
         }
         let f = t.dir.join(format!("{REIDM_HOST_NAME}.json"));
-        if write_if_changed(&f, &reidm_manifest(&host, t.firefox))? {
+        if write_if_changed(&f, &reidm_manifest(host, t.firefox))? {
             changed.push(format!("{}: wrote {}", t.browser, f.display()));
+        }
+    }
+    Ok(changed)
+}
+
+/// Take the host's manifest away from each of `targets` that has it.
+#[cfg(not(windows))]
+fn unregister_in(targets: &[Target]) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for t in targets {
+        let f = t.dir.join(format!("{REIDM_HOST_NAME}.json"));
+        if f.exists() {
+            std::fs::remove_file(&f)?;
+            changed.push(format!("{}: removed {}", t.browser, f.display()));
         }
     }
     Ok(changed)
@@ -262,12 +307,8 @@ pub fn uninstall() -> Result<()> {
         }
     }
     #[cfg(not(windows))]
-    for t in targets() {
-        let f = t.dir.join(format!("{REIDM_HOST_NAME}.json"));
-        if f.exists() {
-            std::fs::remove_file(&f)?;
-            println!("{}: removed {}", t.browser, f.display());
-        }
+    for line in unregister_in(&targets())? {
+        println!("{line}");
     }
     Ok(())
 }
@@ -802,5 +843,28 @@ mod tests {
         let m = reidm_manifest(Path::new("/usr/bin/reidm-host"), true);
         assert_eq!(m["allowed_extensions"], serde_json::json!([REIDM_FIREFOX_ID]));
         assert!(m.get("allowed_origins").is_none(), "Firefox hosts use allowed_extensions, not origins");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn firefoxs_relatives_and_beta_browsers_get_the_host_only_where_they_are() {
+        let home = std::env::temp_dir().join(format!("reidm-browsers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for d in [".librewolf", ".waterfox", ".config/microsoft-edge-beta", ".config/BraveSoftware/Brave-Browser-Nightly"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let t = targets_in(&home);
+        let changed = register_in(&t, Path::new("/opt/reidm-host")).unwrap();
+        assert_eq!(changed.len(), 4, "{changed:?}");
+        assert!(!home.join(".mozilla").exists() && !home.join(".config/google-chrome").exists(), "no folder is made for a browser that isn't there");
+        let read = |d: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(home.join(d).join(format!("{REIDM_HOST_NAME}.json"))).unwrap()).unwrap() };
+        for d in [".librewolf", ".waterfox"] {
+            let m = read(&format!("{d}/native-messaging-hosts"));
+            assert_eq!(m["allowed_extensions"][0], REIDM_FIREFOX_ID, "{d}");
+        }
+        assert!(read(".config/microsoft-edge-beta/NativeMessagingHosts")["allowed_origins"][0].as_str().unwrap().contains(REIDM_EXTENSION_ID));
+        assert_eq!(unregister_in(&t).unwrap().len(), 4);
+        assert!(!home.join(".librewolf/native-messaging-hosts").join(format!("{REIDM_HOST_NAME}.json")).exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

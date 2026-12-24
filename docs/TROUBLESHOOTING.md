@@ -62,6 +62,8 @@ reIDM through its native-messaging helper, `com.zektopic.reidm`.
   | Windows | registry `HKCU\Software\<Google\Chrome \| Microsoft\Edge \| BraveSoftware\Brave-Browser \| Vivaldi>\NativeMessagingHosts\com.zektopic.reidm` → a `.json` file (Opera reads Chrome's key) |
   | macOS | `~/Library/Application Support/<Google/Chrome \| Microsoft Edge \| BraveSoftware/Brave-Browser \| Chromium \| Vivaldi \| com.operasoftware.Opera>/NativeMessagingHosts/com.zektopic.reidm.json` |
   | Linux | `~/.config/<google-chrome \| chromium \| microsoft-edge \| BraveSoftware/Brave-Browser \| vivaldi \| opera>/NativeMessagingHosts/com.zektopic.reidm.json` (the `.deb` also installs it system-wide under `/etc/opt/chrome`, `/etc/chromium` and `/etc/opt/edge`) |
+  | Beta and developer versions | the same, in their own folders beside these (`google-chrome-beta`, `microsoft-edge-dev`, `Google/Chrome Beta` …) |
+  | Firefox, LibreWolf, Waterfox | Linux: `~/<.mozilla \| .librewolf \| .waterfox>/native-messaging-hosts/`; macOS: `~/Library/Application Support/<Mozilla \| LibreWolf \| Waterfox>/NativeMessagingHosts/`; Windows: registry `HKCU\Software\Mozilla\NativeMessagingHosts` |
 
   The `.json` file's `path` must point at an existing `reidm-host`, and its `allowed_origins`
   must list `chrome-extension://pgeonmdaagbiccimgojpafdjcipcfnlc/`.
@@ -154,8 +156,8 @@ Properties:
 | *Video unavailable*, *Private video* | the video can't be watched from your account or country, so it can't be downloaded either |
 
 When YouTube changes something, yt-dlp usually follows within days. reIDM checks for a newer
-yt-dlp once a day (an hour after a check that failed); to force it, delete the `tools` folder in
-the [data folder](USER_GUIDE.md#where-reidm-keeps-things).
+yt-dlp once a day (an hour after a check that failed). To have it look now: Options › Downloads › *Videos* › **Update now**,
+or `reidm tools --update`. Both show the versions, and why a fetch failed.
 
 A long video download can outlive the addresses YouTube gave for it (they expire after about six
 hours), or lose its connection partway. reIDM then runs yt-dlp again by itself: it reads the
@@ -205,8 +207,24 @@ downloads it again.
 (an HTTP proxy is not a SOCKS5 one), and the user name and password. Hosts in the bypass list are
 reached directly. Videos use the same proxy unless *Videos use the proxy* (Options › Advanced) is off;
 torrents only through a SOCKS5 proxy, and only when asked (from the next start of the torrent engine).
-*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables (and
-Windows' own setting).
+*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables, and
+without them the setting of Windows or macOS as it was when reIDM's service started. With *Only for*
+filled in, just those sites go through the proxy: a site's files may come from a server of another
+name, which then has to be in the list too.
+
+**The browser reaches a site through a proxy script (PAC), and reIDM doesn't.** A proxy script is a
+small program (`http://…/proxy.pac`, *Use setup script*, *Automatic proxy configuration*) that names a proxy
+for each site.
+
+- **Windows:** a script set in *Settings › Network & Internet › Proxy* is followed, for everything but videos
+  and torrents. One the computer finds by itself (*Automatically detect settings*) is not: enter its
+  address there under *Use setup script*, or do as below. The service's log says which script it follows.
+- **macOS and Linux:** the system can't run the script for reIDM, and reIDM doesn't run it itself.
+  On Linux the desktop's proxy settings aren't read at all, only the environment variables above.
+
+What to do: open the script's address in the browser, look for `PROXY name:port` (or `SOCKS name:port`) in
+it, and enter that in Options › Network › *Use this proxy*. If the script uses it for some sites only,
+list them under *Only for*. Where it is a company's, its help desk knows the proxy's name.
 
 **The computer still goes to sleep during a download.** *Keep the computer awake while downloading*
 (Options › General) is on by default. On Linux it needs `systemd-inhibit` (systemd's logind); without it the

@@ -638,3 +638,97 @@ fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
     assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_file_on_its_way_to_another_folder_says_how_far_it_is_and_can_be_stopped() {
+    let mut w = Window::new(four());
+    let mut items = four();
+    let done = items.iter_mut().find(|i| i.status == Status::Done).expect("one of them is finished");
+    done.moving = Some(reidm_core::Relocation::Running { to: "/media/disk".into(), percent: 40 });
+    let name = done.file_name().to_string();
+    w.show(items.clone());
+    assert!(w.shows("Moving (40%)"));
+    w.right_click(w.at(&name));
+    assert!(w.shows("Stop moving") && !w.shows("Move to folder…"));
+    w.key(Key::Escape);
+    items.iter_mut().find(|i| i.moving.is_some()).unwrap().moving = Some(reidm_core::Relocation::Failed { error: "the disk is full".into() });
+    w.show(items);
+    assert!(w.shows("Not moved"));
+    w.right_click(w.at(&name));
+    assert!(w.shows("Move to folder…"));
+}
+
+#[test]
+fn a_refused_certificate_is_shown_before_it_can_be_allowed() {
+    let mut items = four();
+    items[0].status = Status::Failed("the certificate of nas.lan has expired: the connection would not be safe".into());
+    let id = items[0].id;
+    let mut w = Window::new(items);
+    w.app.open_props(id);
+    w.settle();
+    assert!(w.shows("Look at it…") && !w.shows("Allow this certificate for nas.lan"));
+    w.app.props.as_mut().unwrap().certificate = Some(Some(Ok(serde_json::json!({ "host": "nas.lan", "sha256": "ab".repeat(32), "why": "has expired", "changed": false }))));
+    w.settle();
+    assert!(w.shows("Allow this certificate for nas.lan") && w.shows(&["ab"; 16].join(":")));
+}
+
+#[test]
+fn a_new_version_is_fetched_and_opened_only_when_asked_and_only_when_it_can_be_checked() {
+    use reidm_core::update::Way;
+    let mut w = Window::new(four());
+    // One file for whichever system this runs on.
+    let name = if cfg!(windows) { "reIDM-setup-99.0.0.exe" } else if cfg!(target_os = "macos") { "reIDM-99.0.0-universal.dmg" } else { "reidm_99.0.0_amd64.deb" };
+    let found = |digest: Option<String>| -> reidm_core::update::Release {
+        serde_json::from_value(serde_json::json!({ "tag_name": "v99.0.0", "html_url": "https://example.invalid/r", "assets": [
+            { "name": name, "browser_download_url": format!("https://example.invalid/{name}"), "size": 1000, "digest": digest } ] })).unwrap()
+    };
+    let offer = |way, digest: Option<String>, installer| UpdateOffer { version: "99.0.0".into(), release: Some(found(digest)), way, installer, dismissed: false, checking: false, error: None };
+    let sum = || Some(format!("sha256:{}", "0".repeat(64)));
+
+    w.app.update = Some(offer(Way::Installer, None, Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("reIDM 99.0.0 is available") && w.shows("can't check this release's installer") && !w.shows("Download ("));
+    w.app.update = Some(offer(Way::ByHand("Do it so."), sum(), Installer::NotAsked));
+    w.settle();
+    assert!(w.shows("Do it so.") && !w.shows("Download (") && w.shows("Release notes"));
+
+    // The button fetches: from an address that isn't this project's, which is refused, and said.
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::NotAsked));
+    w.settle();
+    w.click(w.at("Download (1.0 KB)"));
+    w.wait_for("not where this project's releases are");
+
+    // Fetched, and changed since: not opened.
+    let path = std::env::temp_dir().join(format!("reidm-installer-{}", std::process::id()));
+    std::fs::write(&path, "something else").unwrap();
+    w.app.update = Some(offer(Way::Installer, sum(), Installer::Ready(path.clone())));
+    w.settle();
+    assert!(w.shows("Downloaded and checked."));
+    w.app.open_installer();
+    w.settle();
+    assert!(w.shows("has changed since"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn options_shows_the_video_tools_and_updates_them() {
+    let mut w = Window::new(four());
+    w.app.open_options();
+    let tool = |name: &str, own: bool| serde_json::json!({ "name": name, "purpose": "", "own": own, "path": "/x", "version": "2026.12.12", "checked": 1_790_000_000, "error": own.then_some("GitHub did not answer") });
+    w.settle();
+    w.app.options.videos = serde_json::from_value(serde_json::json!({ "video_default": { "height": 0, "codec": "Any", "container": "" }, "video_metadata": true })).ok();
+    w.app.options.tools.answer = serde_json::from_value(serde_json::json!({ "updating": false, "tools": [tool("yt-dlp", true), tool("ffmpeg", false)] })).ok();
+    w.app.options.tab = options_dialog::OptTab::Downloads;
+    w.settle();
+    // Further down than the dialog is tall.
+    w.frame(vec![Event::PointerMoved(w.at("Speed"))]);
+    w.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, -400.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad }]);
+    for _ in 0..10 {
+        w.settle();
+    }
+    assert!(w.shows("yt-dlp 2026.12.12 · looked for a newer one") && w.shows("ffmpeg 2026.12.12 · this computer's own"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(w.shows("yt-dlp: GitHub did not answer"));
+    assert!(!w.shows("Getting the newest versions"));
+    w.click(w.at("Update now"));
+    assert!(w.shows("Getting the newest versions"));
+}

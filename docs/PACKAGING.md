@@ -9,6 +9,9 @@ build each one are in [BUILDING.md](BUILDING.md#packaging).
 |---|---|---|
 | `reIDM-setup-<v>.exe` | Inno Setup, `packaging/windows/reidm.iss` | `reidm.exe`, `reidm-gui.exe`, `reidm-host.exe`, the browser extension, docs, icon; registers the native-messaging host (`com.zektopic.reidm` for Chrome, Edge, Brave and Vivaldi; the service adds Firefox when it starts) and a login autostart; with its unticked box, offers reIDM for magnet links, `.torrent` files and `reidm://` links (`reidm-gui --register-links`, undone by the uninstaller with `--unregister-links`); Start-menu entries for the user guide and the extension folder |
 | `reidm_<v>-1_amd64.deb` | `cargo deb -p reidm` | the three binaries, the browser extension in `/usr/share/reidm/extension`, a `.desktop` entry, AppStream metadata, hicolor icons, a systemd user unit, the native-messaging host system-wide for Chrome, Chromium and Edge, and the docs |
+| `reidm-<v>-1.x86_64.rpm` | `cargo generate-rpm -p crates/reidm` | the same as the `.deb`, for Fedora, openSUSE and their relatives |
+| `reidm-<v>-linux-x64.tar.gz` | `packaging/linux/make-archive.sh` | the three programs, the browser extension, the docs and `install.sh`, which installs them in `~/.local` for one user, with a menu entry and a systemd user unit (`--uninstall` undoes it) |
+| `SHA256SUMS` | the release workflow | the SHA-256 of every other file: `sha256sum -c --ignore-missing SHA256SUMS` |
 | `reIDM-<v>-universal.dmg` | `packaging/macos/make-dmg.sh` | a drag-to-Applications disk image holding `reIDM.app` (universal, with icon): the window, the service and the native host in `Contents/MacOS`, the extension in `Contents/Resources` |
 | `reIDM-<v>-windows-x64-portable.zip` | the release workflow | the three programs, the browser extension and a file named `portable`; keeps everything in its folder and registers nothing |
 | `reidm-extension-<v>.zip` | `zip` in the release workflow | the browser extension alone |
@@ -53,6 +56,18 @@ updating reIDM updates the extension without the user re-loading it. Its ID,
 `pgeonmdaagbiccimgojpafdjcipcfnlc`, is fixed by the public `key` in `extension/manifest.json`,
 which is what lets the `com.zektopic.reidm` host manifests name it in `allowed_origins` ahead of
 time.
+
+## The RPM and the plain archive
+
+Both are built on GitHub's Ubuntu 22.04, not on the runner the `.deb` comes from, so that they run on any system with
+glibc 2.35 or newer. The workflow then installs the RPM on the newest Fedora and the archive on Arch, in containers, and
+starts the service in each.
+
+- The RPM's file list is in `crates/reidm/Cargo.toml` beside the `.deb`'s; a file added to one belongs in the other. It asks
+  for the window's libraries by their names (`libxkbcommon.so.0()(64bit)`), because the packages that hold them are called
+  differently in each distribution. Uploaded as it is built, it isn't signed.
+- `install.sh` leaves `~/.local/share/reidm/INSTALLED-FROM-ARCHIVE`, by which reIDM knows to say *run the new archive's
+  install.sh* when there is a newer version.
 
 ## Linux software centres and Flatpak
 
@@ -115,7 +130,9 @@ Neither is signed.
   needs an EV or OV code-signing certificate and `signtool`. Inno Setup can sign both the installer
   and the packaged binaries (`SignTool=` in the `.iss`).
 * **Linux**: a `.deb` is not signed; repository metadata signing (`aptly`/`reprepro`) is what users
-  actually verify, and there is no apt repository here yet.
+  actually verify, and there is no apt repository here yet. The `.rpm` isn't signed either.
+* `SHA256SUMS` in each release, and the digest GitHub shows beside each file, say whether a download is the file that was
+  published, not who published it.
 
 ## Verifying what you shipped
 

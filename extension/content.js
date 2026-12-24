@@ -292,7 +292,7 @@
   };
 
   /** What tells two formats apart: the qualities of a DASH video have no address of their own. */
-  const formatKey = (f) => f.url || [f.manifest, f.itag, f.quality, f.bitrate, f.codecs].map((x) => x ?? '').join('|');
+  const formatKey = (f) => f.url || [f.manifest, f.itag, f.lang, f.quality, f.bitrate, f.codecs].map((x) => x ?? '').join('|');
 
   /** The worker's view: every manifest it could re-fetch and parse for this tab. */
   function applyWorker(entries) {
@@ -593,6 +593,8 @@
     .row .sz { color: #c8c8cf; white-space: nowrap; }
     .row.no { opacity: .55; cursor: not-allowed; }
     .row.no:hover { background: transparent; }
+    .sound { display: flex; align-items: center; gap: 8px; padding: 5px 8px; color: #9a9aa5; }
+    .sound select { flex: 1; min-width: 0; font: inherit; color: #eaeaea; background: #2a2a30; border: 1px solid rgba(255,255,255,.18); border-radius: 5px; padding: 3px 5px; }
     .note { padding: 6px 8px; color: #9a9aa5; font-size: 11px; border-top: 1px solid rgba(255,255,255,.1); margin-top: 4px; }
     .tag { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: rgba(255,255,255,.12); color: #cfcfd6; }
     .empty { padding: 10px; color: #9a9aa5; }
@@ -655,6 +657,8 @@
 
   /** In the list: the arrows move, Escape folds it. */
   function panelKeys(ev) {
+    // The list of languages has arrows of its own.
+    if (ev.key !== 'Escape' && ev.target.tagName === 'SELECT') return ev.stopPropagation();
     if (ev.key === 'Escape') {
       if (!panel.hidden) togglePanel();
       btn.focus();
@@ -798,6 +802,38 @@
     });
   }
 
+  /** The language picked for a dubbed video's sound, on the page `soundPage`. */
+  let sound = null;
+  let soundPage = null;
+
+  /** The languages a video's sound comes in, the original first; empty when there is only one. */
+  function soundsOf(fs) {
+    const by = new Map();
+    for (const f of fs) if (f.lang && !by.has(f.lang)) by.set(f.lang, f);
+    return by.size > 1 ? [...by.values()].sort((a, b) => b.langFirst - a.langFirst || a.langName.localeCompare(b.langName)) : [];
+  }
+
+  /** "Sound: [English original]" above the qualities, for all of them. */
+  function soundRow(sounds, fs) {
+    const row = document.createElement('label');
+    row.className = 'sound';
+    const pick = document.createElement('select');
+    for (const f of sounds) {
+      const o = document.createElement('option');
+      o.value = f.lang;
+      o.textContent = f.langName;
+      o.selected = f.lang === sound;
+      pick.append(o);
+    }
+    pick.addEventListener('change', () => {
+      sound = pick.value;
+      render(fs);
+      panel.querySelector('select').focus();
+    });
+    row.append('Sound', pick);
+    return row;
+  }
+
   /** `page`: not a format, but the video of this page, or of that one, found by yt-dlp. */
   function choose(row, f, page) {
     row.style.opacity = '.5';
@@ -815,7 +851,7 @@
           manifest: f.manifest ?? null, codecs: f.codecs ?? null,
           videoCodec: f.videoCodec ?? null, audioCodec: f.audioCodec ?? null,
           mime: f.mime ?? null, bitrate: f.bitrate ?? null,
-          height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc,
+          height: f.height ?? null, audioOnly: !!f.audioOnly, hasAudio: !!f.hasAudio, drc: !!f.drc, lang: f.lang ?? null,
           // The whole file's size only when the format already has its sound.
           size: f.audioOnly || f.hasAudio ? f.size ?? null : null,
         }
@@ -878,7 +914,15 @@
 
     // yt-dlp's own choice of the best, which needs no format list at all — and is all there is
     // when the page has not yet shown the player response for this video.
-    if (viaReidm) rowFor('Best', 'best picture and sound, joined by reIDM', '', null, false);
+    // A dubbed video's sound comes in one language at a time, picked above the qualities.
+    const sounds = viaReidm ? soundsOf(fs) : [];
+    if (soundPage !== pageMeta.page || !sounds.some((f) => f.lang === sound)) {
+      soundPage = pageMeta.page;
+      sound = sounds.length ? sounds[0].lang : null;
+    }
+    if (sounds.length) panel.appendChild(soundRow(sounds, fs));
+    const inSound = (f) => (sounds.length ? { ...f, lang: sound } : f);
+    if (viaReidm) rowFor('Best', 'best picture and sound, joined by reIDM', '', sounds.length ? { lang: sound } : null, false);
 
     // Elsewhere too yt-dlp may find the video by its page. On a site known for it that comes first: what
     // such a site's player loads is often picture and sound apart. On any other it is worth a try.
@@ -890,7 +934,7 @@
     };
     if (known) thisPage();
 
-    for (const f of sortFormats(fs)) {
+    for (const f of sortFormats(sounds.length ? fs.filter((x) => !x.audioOnly || x.lang === sound) : fs)) {
       const bits = [];
       if (f.videoCodec) bits.push(f.videoCodec);
       if (f.audioCodec) bits.push(f.audioCodec);
@@ -900,7 +944,7 @@
       if (f.bitrate) bits.push(`${Math.round(f.bitrate / 1000)} kbps`);
       if (f.mime) bits.push(f.mime.replace(/^video\/|^audio\//, ''));
       else if (f.kind) bits.push(String(f.kind).replace(/-/g, ' '));
-      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), f, unusable(f));
+      rowFor(f.quality || (f.audioOnly ? 'audio' : '?'), bits.join(' · ') || '—', humanBytes(f.size), inSound(f), unusable(f));
     }
 
     if (!viaReidm && !known) thisPage();

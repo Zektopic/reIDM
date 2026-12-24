@@ -41,9 +41,11 @@ libc = "0.2"
 
 # Moving removed downloads to the Recycle Bin, and to the Trash, through each system's own call.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The system's proxy; on Windows `sysproxy.rs` asks for it.
+reqwest = { workspace = true, features = ["system-proxy"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSFileManager"] }
 
 [dev-dependencies]

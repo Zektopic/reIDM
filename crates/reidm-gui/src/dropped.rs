@@ -1,6 +1,6 @@
 //! What to do with something dropped on the window, and which copied text is a download link.
 //!
-//! Dropping: a `.torrent` file opens *Add torrent*; a `.txt` or `.list` list is imported; a
+//! Dropping: a `.torrent` file opens *Add torrent*; a `.txt` or `.list` list or a Metalink file is imported; a
 //! link — or a shortcut file holding one (`.url` on Windows, `.webloc` on macOS, a `.desktop`
 //! link on Linux) — opens *Add URL* with it filled in. The window system hands over files only,
 //! never bare text, so a link dragged straight out of a browser arrives as such a shortcut, or
@@ -59,7 +59,7 @@ pub fn classify(items: &[PathBuf], read: impl Fn(&Path) -> Option<String>) -> Ve
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.into_owned());
         match extension(&name).as_str() {
             "torrent" => out.push(Dropped::Torrent(p.clone())),
-            "txt" | "list" => out.push(Dropped::Import(p.clone())),
+            "txt" | "list" | "meta4" | "metalink" => out.push(Dropped::Import(p.clone())),
             "url" | "webloc" | "desktop" => match read(p).as_deref().and_then(shortcut_link) {
                 Some(u) => urls.push(u),
                 None => out.push(Dropped::Unsupported(name)),

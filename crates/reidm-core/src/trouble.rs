@@ -57,7 +57,7 @@ fn causes<'a>(e: &'a (dyn Error + 'static)) -> impl Iterator<Item = &'a (dyn Err
     })
 }
 
-fn certificate(e: &rustls::Error) -> Option<&'static str> {
+pub(crate) fn certificate(e: &rustls::Error) -> Option<&'static str> {
     use rustls::CertificateError as C;
     let rustls::Error::InvalidCertificate(c) = e else { return None };
     Some(match c {
@@ -65,6 +65,7 @@ fn certificate(e: &rustls::Error) -> Option<&'static str> {
         C::NotValidYet | C::NotValidYetContext { .. } => "is not valid yet (is this computer's clock right?)",
         C::NotValidForName | C::NotValidForNameContext { .. } => "is another site's",
         C::Revoked => "was revoked",
+        C::Other(o) if o.0.is::<crate::certs::Changed>() => "is not the one you allowed for it: the server has a new one, or somebody else is answering in its place",
         C::UnknownIssuer => "was issued by somebody this computer doesn't know",
         _ => "is not right",
     })
@@ -197,7 +198,7 @@ impl Trouble {
                 match (Cause::of(error), own) {
                     (Cause::Certificate(why), _) => (
                         format!("the certificate of {host} {why}"),
-                        "the connection would not be safe, so reIDM asked for nothing. If a security program or your company checks your connections, its certificate has to be among the system's",
+                        "the connection would not be safe, so reIDM asked for nothing. If a security program or your company checks your connections, its certificate has to be among the system's. For a server you know, Properties shows this one and lets you allow it",
                     ),
                     (Cause::Blocked, _) => (
                         "this computer does not let reIDM connect".into(),
@@ -338,6 +339,8 @@ mod tests {
         let t = ask("http://example.com/f.zip", &proxy).await;
         let (what, todo) = t.explain(false, &proxy);
         assert!(what.contains(&format!("the proxy 127.0.0.1:{closed} does not answer")) && todo.contains("Options › Network"), "{what}: {todo}");
+        let nets = Proxy { bypass: vec!["10.0.0.0/8".into(), "fd00::/7".into(), "192.168.1.7".into(), "x/99".into()], ..proxy.clone() };
+        assert!(["10.255.0.1", "[fd12::1]", "192.168.1.7"].iter().all(|h| nets.passes_by(h)) && !["11.0.0.1", "192.168.1.70", "2606::1"].iter().any(|h| nets.passes_by(h)));
         assert!(proxy.passes_by("nas.lan") && proxy.passes_by("lan") && !proxy.passes_by("wlan"));
     }
 

@@ -207,6 +207,8 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
+- **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
+  keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
   padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
   A name another file has already gets the video's id and format added.
@@ -218,15 +220,26 @@ the playlist inside `Video` (or `Music`, for sound only).
 quality and it appears in the list, named after the video. reIDM fetches them with yt-dlp, which
 it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube)). They stop and
 resume like any download; *Refresh download address* doesn't apply to them, because yt-dlp finds
-the address afresh each time. Properties shows the format that was asked for.
+the address afresh each time. Properties shows the format that was asked for. A video **dubbed in several languages** has
+a **Sound** list above its qualities, the original first; what you pick goes with whichever quality you take.
 
-**For every video**, Options › Advanced has three more: *Save videos' subtitles in these
+**For every video**, Options › Advanced has four more: *Save videos' subtitles in these
 languages* (language codes such as `en, de, pt-BR`; the subtitle files go beside the video),
-*… and automatic subtitles where there are none* (YouTube's machine captions), and *Cut sponsor
+*… and automatic subtitles where there are none* (YouTube's machine captions),
+*… inside the video, not beside it* (one file with a track for each language, which players list by name; needs
+ffmpeg. MKV takes every kind, MP4 and WebM only text ones. What doesn't go in, and the subtitles of sound alone, stays
+beside it), and *Cut sponsor
 segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-promotion and
 "like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
+
+**The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
+yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
+reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, Deno and (on Windows) ffmpeg once a
+month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
+when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
+place only once it runs here. One installed on this computer is updated with the computer.
 
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
@@ -312,9 +325,19 @@ it wait for you).
 
 
 **Proxy.** reIDM follows the system's proxy by default, can connect directly, or through a proxy
-you set (HTTP, HTTPS or SOCKS5, with a user name and password and a list of hosts to reach
-directly). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
+you set (HTTP, HTTPS or SOCKS5, with a user name and password, a list of hosts to reach
+directly, and if you like the only sites to use it for). The system's proxy script (PAC) is followed on
+Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
 settings file, readable by your user only, and never shown again.
+
+**A server with a certificate of its own making.** An old router, a NAS or a lab server often has an HTTPS
+certificate that it signed itself, or one that has expired, and reIDM refuses it. The failed download's
+Properties has **Look at it…**, which shows what is wrong and the certificate's fingerprint. If the server
+is yours and its settings page shows the same fingerprint, **Allow this certificate**: from then on that
+certificate is good for that server, and for nothing else. Should the server ever answer with
+another, it is refused again and reIDM says that it changed, since that is also what it looks like when
+somebody else answers in its place. Options › Network lists those you allowed, and forgets them; so does
+`reidm certificate`. Videos and FTPS servers aren't covered.
 
 **When a download finishes** reIDM shows a desktop notification (where there is a notification
 area) or the small *Download complete* window, with *Open*, *Open folder* and *Close* — Options
@@ -336,6 +359,22 @@ in your player. The player can jump: a connection goes to fetch what it asks for
 that is there. If it stutters, the film needs more than your connection gives; pause it for a while. It works for
 files from a web server; what yt-dlp or a torrent puts together can be played once it is finished. The address the
 player gets works for this one download, on this computer, until reIDM's service stops.
+
+**The same file on several servers.** In *Add URL*, put the addresses one a line and tick *More options ›
+These are one file, on several servers*; or drop a **Metalink** file (`.meta4`, `.metalink`, as Linux
+distributions publish them) on the window, or *Import list…* it. The first server is used, and when it gives
+up the next that has a file of the same size takes over. With a checksum (a Metalink file brings one) it goes
+on where the first stopped, and the finished file is checked; should the parts not fit together after all,
+it is fetched again from one server. Without a checksum it starts from the beginning, because nothing would
+show that both servers have the same file; so a server that is only busy is waited for first. Properties lists
+the other servers under *Also at*.
+
+**Moving downloads to another folder.** Select them, right-click › **Move to folder…** (or `reidm move 12 13
+--to FOLDER`). Finished files move there, and take a number if a file of that name is there already. To
+another drive a file is copied, the copy is read back and compared, and only then is the original deleted;
+the status says *Moving (40%)*, and *Stop moving* leaves it where it was. A download that isn't finished goes
+to the new folder when it is. Torrents stay where they are, since they are shared from there, and a video has
+to be paused first. Subtitles saved beside a video and what was extracted from an archive don't move along.
 
 ## Expired links: refreshing the address
 
@@ -406,10 +445,25 @@ port and the DHT are under *Advanced settings*):
 |---|---|
 | When a torrent is complete | don't share it, share it until it has sent 0.5, 1, 2 or 5 times its size, or for as long as reIDM runs |
 | Upload limit | the cap on what torrents send, in KB/s (0: none). The download limit is the speed limiter's |
+| Folder for torrents | none: with the other downloads. Set, new torrents go there, into a folder for their type if *Folders* sorts by type. A rule, or a folder chosen for one torrent, still wins |
+| Extra trackers (with *Advanced settings*) | none. One a line; every new torrent is announced to them as well as to its own, which can find people for one whose trackers are gone. Whoever runs a tracker learns your address, as with any. A torrent marked private is never announced to them, nor is a magnet link that names a tracker until its description says that it isn't private |
 | Watched folder | `.torrent` files put here are added and start, then renamed `….torrent.added`; one that isn't a torrent is renamed `….torrent.invalid`. Looked at every few seconds |
 | Files to leave out | names of files not to download unless ticked, one a line (see above) |
+| Stop sharing a torrent after · Stop sharing a torrent nobody took from for (Advanced) | 0 · 0: no limit. Hours of sharing, and minutes in which nobody took anything. Whichever comes first, one of these or the ratio, ends it. Time reIDM was closed or waited doesn't count, and *Seed again* starts from zero |
 | Torrent listening port (Advanced) | where other peers connect to you (default 6881); reIDM asks your router to forward it. 0 picks any free port. Another torrent program on the same port makes reIDM pick another |
 | Use the DHT to find peers (Advanced) | needed for most magnet links |
+
+**Torrents nobody shares, from the web.** Many torrents, all of the Internet Archive's among them, name a web
+site that has the same files (a *web seed*). When a torrent has brought nothing for a minute, reIDM fetches
+what is missing from there. Each piece is compared with the torrent before it is written, and all of them
+are checked again when it is done, so a wrong or changed file on the site can't get in. Peers that turn up
+meanwhile are used as well. Only public web sites are asked, whatever the torrent says.
+
+**Without torrents.** Where using torrents is risky, or simply unwanted, untick *Use torrents and magnet
+links* at the top of Options › Torrents (or `reidm options torrents off`). The torrent engine then doesn't
+run: no port is open, no tracker or DHT is asked, nothing is shared, and the watched folder rests. Torrents
+under way pause, and a new magnet link or `.torrent` is refused with a word of why. Switched on again,
+*Resume* and *Seed again* carry on.
 
 The first time, **Windows Firewall** asks whether reIDM may accept connections: allow it, or
 others can't reach you and seeding does little. Removing a torrent with *delete the file* removes
@@ -470,7 +524,8 @@ down: Downloads › *When done* (see [The window](#the-window)), or `reidm when-
 
 reIDM's window follows the system's language when it is one of these, or the one picked in
 **View › Language**: English, Čeština, Deutsch, Español, Français, Bahasa Indonesia, Italiano,
-日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt and 简体中文. The menus, toolbar, sidebar,
+日本語, Português (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and 繁體中文 (also for a system set to
+Hong Kong or Macau). The menus, toolbar, sidebar,
 columns, statuses, the right-click menu, the notification-area icon's menu, the status bar and the common buttons are translated;
 the longer explanations in dialogs are in English for now. Options › General has the same choice.
 Letters the window's own font lacks, in these languages and in file names of any other, are drawn
@@ -605,7 +660,7 @@ hf-mirror.com: `HF_ENDPOINT=https://hf-mirror.com`, or `reidm model --endpoint`.
 
 ## Debrid accounts
 
-A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox) downloads from file hosts —
+A debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link) downloads from file hosts —
 1fichier, Rapidgator, Uploaded and hundreds more — through your paid account, at full speed and
 without the hosts' waiting pages. **Tasks › Debrid accounts…** (also in Options › Downloads): paste the
 API token from the service's site (**Get token** opens the page), tick **On**, **Save**, then
@@ -677,6 +732,24 @@ Docker — is in [Server and remote control](SERVER.md).
 separate reIDM app for phones — the phone is the remote control, and the downloads happen on the
 computer or server running reIDM.
 
+## New versions
+
+When reIDM's window opens it asks GitHub whether there is a newer release (Options › General turns that off; *Help › About
+reIDM › Check for updates* asks at any time), and a bar at the top says so. From there:
+
+1. **Download** fetches the installer for your system from reIDM's releases into reIDM's own folder and checks it against the
+   SHA-256 that GitHub gives for it. A file that doesn't match is deleted. Nothing is installed yet.
+2. The button then says what comes next. **Windows:** *Close reIDM and install* starts the installer, which closes reIDM,
+   replaces it and starts it again. **macOS:** *Open the disk image*; quit reIDM and drag the new one to Applications.
+   **Debian, Ubuntu:** *Open in the system's installer*, which asks for your password; reIDM itself never does.
+
+A portable copy, one from the plain Linux archive, the RPM or your distribution's packages is told how to update by hand
+instead. So is a release whose file has no SHA-256 at GitHub.
+
+**What the check is worth.** It catches a file that was damaged or swapped on its way to you. It can't tell a release that
+somebody published after breaking into the project's GitHub account, because the SHA-256 comes from the same place: only
+signed installers could, and reIDM's aren't signed.
+
 ## Portable reIDM
 
 A copy of reIDM with a file named `portable` (or `portable.txt`) beside its programs keeps
@@ -689,16 +762,25 @@ adding the file; deleting it makes it an ordinary installation again (its `data/
 ## Archives
 
 A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
-(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept.
+(`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept, unless you say otherwise.
 
 - **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
   12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
 - **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
 - **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
-  Windows its installer's (`7-Zip\7z.exe`), on macOS and Linux `7zz`, `7z` or `7za` on the PATH
+  Windows its installer's (`7-Zip\7z.exe`) or PeaZip's, on macOS and Linux `7zz`, `7z` or `7za` on the PATH
   (the `7zip` or `p7zip` package). Without it, Properties says so.
 - Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
-  the other volumes are there too. Password-protected archives are left to you.
+  the other volumes are there too.
+- **Passwords:** an archive that wants one is tried with those you saved (Options › Advanced ›
+  *… and save this password for archives*, or `reidm archive-passwords add`), up to 20 of them. When none
+  fits, Properties asks for this archive's own, and can save it for the next. This needs 7-Zip, for a ZIP
+  too. reIDM types the password into 7-Zip rather than putting it on its command line, where other users
+  of the computer could read it. The saved ones are kept in the settings file, readable by your user only,
+  and never shown again.
+- **Not keeping the archive:** Options › Advanced › *… and move them to the Trash afterwards* (off). Only
+  archives extracted by themselves, all their volumes with them, and only when everything in them came out:
+  one with a link or an entry that was skipped stays. The download then opens the extracted folder.
 - Nothing is written outside that folder: entries stored with their full path (`C:\Users\…`, `/home/…`)
   land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
@@ -742,7 +824,7 @@ see reIDM's whole list, and can pause, resume and remove (a finished file is kep
   reIDM, a web page of another site can't. Turn it on to use AriaNg in a browser tab.
 - `reidm aria2 new-secret` makes a new secret; programs then need it.
 
-Not there: Metalink, changing a download's address (refresh it in reIDM instead), stopping reIDM
+Not there: changing a download's address (refresh it in reIDM instead), stopping reIDM
 from an aria2 program. Options reIDM has no counterpart for are accepted and ignored.
 
 **Click'n'Load.** Link-sharing sites offer a *Click'n'Load* button that sends a folder's links to
@@ -798,7 +880,7 @@ or later.
 | Browser | whether the extension is connected, and *Set up…* |
 | A download in the browser starts reIDM again after I quit it | on. Off: once quit, reIDM stays closed until you open it, and downloads stay with the browser |
 | Updates | *Check now*, and *Look for a new version when reIDM opens* (on). Off, reIDM asks GitHub nothing until you press *Check now* |
-| Language | the system's, or one of the [thirteen](#languages) |
+| Language | the system's, or one of the [fourteen](#languages) |
 | **Folders** tab: | |
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
@@ -813,10 +895,10 @@ or later.
 | Queues and schedules… | opens the [queues and their schedules](#queues-of-your-own) |
 | Asking before each download | a reminder: this is set in the browser extension's options |
 | **Network** tab: | |
-| Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, and the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line). The password is kept by the service and never shown again; leave the field empty to keep it |
+| Proxy | *Use the computer's proxy settings* (the default), *No proxy*, or *Use this proxy*: HTTP, HTTPS or SOCKS5, address and port, a user name and password if it asks for them, the servers to reach directly (`*.lan`, `10.0.0.0/8`, one per line), and under *Only for* the only sites to use it for, if not for all: the rest then goes directly. The password is kept by the service and never shown again; leave the field empty to keep it |
 | Site logins | a user name and password for each site that asks for them (HTTP Basic, as a NAS does) or FTP server. The site is its scheme, name and port, `https://nas.example.com`, and the password goes to that very site only: not where it sends a download on, and never over `http://` when it was given for `https://`. Never shown again. A sign-in page on a web site is something else: start such downloads in the browser |
 | **Torrents** tab: | |
-| When a torrent is complete, Upload limit, Watched folder, Files to leave out | see [Torrents](#torrents) |
+| When a torrent is complete, Upload limit, Folder for torrents, Watched folder, Files to leave out, Extra trackers | see [Torrents](#torrents) |
 
 **Advanced settings** (bottom left; reIDM remembers the choice) adds a sixth tab, a grid of
 everything else, each with its unit and a **Default** button. Hover over a name for what it does.
@@ -834,12 +916,14 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| Take finished downloads off the list after | 0 (never) | days since they finished. Only the entries go, not the files; torrents still sharing and downloads that failed stay. An address added again afterwards is downloaded again |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
 | Keep download statistics | on | off: none is kept, what there was is deleted, and the data quota counts from when reIDM started |
 | Give files the server's date | off | a finished file is dated when the server last changed it, not when it was downloaded; in a folder sorted by date it may then not be on top. Videos too, where the site gives a date. Properties shows the *Server's date* either way |
 | Mark downloads as from the internet | on | as the browser would (Windows' Mark of the Web, macOS's quarantine): the system warns before running a downloaded program, and Office opens documents in Protected View. Applies to files, videos and torrents |
 | Keep the computer awake while sharing too | off | |
+| Stop sharing a torrent after · Stop sharing a torrent nobody took from for | 0 · 0 | hours · minutes; see [Torrents](#torrents) |
 | Torrent listening port | 6881 | where peers connect to you; 0 picks any free port |
 | Use the DHT to find peers | on | needed for most magnet links |
 | Take downloads from other managers' extensions | on | see above |
@@ -848,8 +932,9 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Data quota · Count the quota per month | 0 (none) · off | in MiB |
 | Introduce reIDM to sites as (User-Agent) | as your browser | for links that don't come from the browser, since many sites refuse a program they don't know. *As your browser* once reIDM's extension has been in touch; before that, by its own name. Videos: yt-dlp's own, unless you set one |
 | Use the browser's sign-in cookies only for · … for every site except those instead | every site · off | |
-| Extract archives when they finish | off | see [Archives](#archives) |
-| Save videos' subtitles in these languages · … and automatic subtitles where there are none | none · off | see [Adding downloads](#adding-downloads), as for the next two rows |
+| Extract archives when they finish · … and move them to the Trash afterwards | off · off | see [Archives](#archives), as for the next row |
+| … and save this password for archives · … and forget the archive passwords saved so far | none | |
+| Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
@@ -913,6 +998,7 @@ In the data folder:
 | `torrents/` | the torrent engine's records: what each torrent has, so a restart doesn't check every piece again, the peers it knows (`dht.json`), and the `.torrent` files added from disk (`files/`) |
 | `tools/` | yt-dlp, gallery-dl and, where needed, Deno and ffmpeg, fetched for videos and galleries; safe to delete — they are fetched again when needed |
 | `parts/` | unfinished downloads (below) |
+| `update/` | a new version's installer, from *Download* in the bar at the top until it is installed |
 
 An unfinished download is written to the temporary folder set in Options › Advanced, as
 `<id>-<name>.reidm`, and moved to its folder when it completes; a video's pieces wait in

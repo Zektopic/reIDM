@@ -100,6 +100,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   # A cover that can't be put into the file: the file is there, and yt-dlp ends with an error.
   badcover) case " $* " in *" --embed-metadata "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 140"
               echo "ERROR: Postprocessing: Supported filetypes for thumbnail embedding are: mp3, mkv/mka" >&2; exit 1 ;; esac ;;
+  badsubs) case " $* " in *" --embed-subs "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
+              echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # A title in another encoding, on both outputs.
   latin1) printf 'REIDM-NAME %s\n' "$file"; printf 'caf\351 \377\376\n'; printf 'caf\351 on stderr\n' >&2 ;;
 esac
@@ -133,6 +135,7 @@ fn setup(tag: &str, mode: &str) -> (Manager, PathBuf, PathBuf, AutoCleanDir) {
     exe(&tools.join("yt-dlp"), FAKE_YTDLP);
     std::fs::write(tools.join("yt-dlp.version"), "test").unwrap();
     exe(&tools.join("deno"), "#!/bin/sh\n");
+    std::fs::write(tools.join("deno.version"), "test").unwrap();
     std::fs::write(tools.join("mode"), mode).unwrap();
     let dl = dir.join("dl");
     let m = Manager::open(&state, dl.clone(), 4).unwrap();
@@ -565,4 +568,46 @@ async fn videos_and_music_carry_their_title_and_cover() {
     let id = m.add(get("f", "bestaudio", None)).unwrap();
     wait_for(&m, id, |s| *s == Status::Done).await;
     assert!(!runs(&tools).pop().unwrap().contains("--embed-"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subtitles_go_into_a_video_and_stay_beside_sound() {
+    let (m, dl, tools, _dir) = setup("embedsubs", "");
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n");
+    m.update_settings(SettingsPatch { video_subtitles: Some("en, de".into()), video_embed_subtitles: Some(true), video_metadata: Some(false), ..Default::default() }).unwrap();
+    let get = |page: &str, format: &str, container: Option<&str>| Request {
+        url: format!("https://videos.example/{page}"),
+        dir: Some(dl.join(page)),
+        media: Some(Media { format: format.into(), container: container.map(Into::into), ..Default::default() }),
+        ..Default::default()
+    };
+    for (page, format, container, inside, kinds) in [("a", "18", None, true, "vtt/srt/best"), ("b", "137+bestaudio", Some("mkv"), true, "srt/vtt/best"), ("c", "bestaudio", None, false, "srt/vtt/best")] {
+        let id = m.add(get(page, format, container)).unwrap();
+        wait_for(&m, id, |s| *s == Status::Done).await;
+        let run = runs(&tools).pop().unwrap();
+        assert!(run.contains(&format!("--write-subs --sub-langs en,de --sub-format {kinds}")), "{page}: {run}");
+        assert_eq!(run.contains("--embed-subs --compat-options no-keep-subs"), inside, "{page}: {run}");
+    }
+    // Where they can't go in, the video comes all the same, with them beside it.
+    std::fs::write(tools.join("mode"), "badsubs").unwrap();
+    std::fs::remove_file(tools.join("runs.txt")).unwrap();
+    let id = m.add(get("d", "18", None)).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(it.status, Status::Done);
+    let r = runs(&tools);
+    assert_eq!((r.len(), r[1].contains("--embed-subs"), r[1].contains("--write-subs")), (2, false, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_is_asked_for_in_the_language_chosen_for_its_sound() {
+    let (m, dl, tools, _dir) = setup("dub", "");
+    let mut req = video(&dl, "137+bestaudio/best");
+    req.media.as_mut().unwrap().audio_lang = Some("de".into());
+    let id = m.add(req.clone()).unwrap();
+    wait_for(&m, id, |s| *s == Status::Done).await;
+    let run = runs(&tools).pop().unwrap();
+    assert_eq!(arg_of(&run, "-f").as_deref(), Some("137+bestaudio[language~='(?i)^de(-|$)']/best[language~='(?i)^de(-|$)']/137+bestaudio/best"));
+    req.media.as_mut().unwrap().audio_lang = Some("de'] --exec x".into());
+    assert!(m.add(req).is_err(), "only a language code");
 }

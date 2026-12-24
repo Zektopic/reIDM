@@ -24,7 +24,7 @@ pub(super) enum OptTab {
 
 pub(super) struct OptionsDialog {
     pub(super) open: bool,
-    tab: OptTab,
+    pub(super) tab: OptTab,
     /// The service's settings as edited.
     pub(super) form: OptionsForm,
     /// The settings Options was opened with, to send only what changed; `None` until they have
@@ -37,8 +37,10 @@ pub(super) struct OptionsDialog {
     autostart: Option<bool>,
     autostart_before: Option<bool>,
     /// The videos' settings, as edited and as found; `None` until they have loaded.
-    videos: Option<Videos>,
+    pub(super) videos: Option<Videos>,
     videos_before: Option<Videos>,
+    /// What videos are fetched with; asked for when the Downloads tab is looked at.
+    pub(super) tools: super::tools::ToolsShown,
     /// The same for opening magnet links, `.torrent` files and `reidm://` links.
     links: Option<bool>,
     links_before: Option<bool>,
@@ -56,6 +58,7 @@ impl Default for OptionsDialog {
             autostart_before: None,
             videos: None,
             videos_before: None,
+            tools: Default::default(),
             links: None,
             links_before: None,
         }
@@ -129,6 +132,7 @@ impl App {
         o.autostart = crate::autostart::enabled();
         o.autostart_before = o.autostart;
         (o.videos, o.videos_before) = (None, None);
+        o.tools = Default::default();
         o.links = crate::links::enabled();
         o.links_before = o.links;
         o.tab = OptTab::General;
@@ -576,13 +580,14 @@ impl App {
             videos_row(ui, v);
             caption(ui, p, "For links you paste, the browser's popup and right-click menu, and feeds. Where a video has no such format it comes in the nearest. A quality picked from a list is the one you get.");
             ui.checkbox(&mut v.metadata, "Put the title and chapters into videos and music, and the cover into music");
+            self.options.tools.show(ui, p, &self.client);
         }
 
         section(ui, "File hosts");
         if ui.button(tr("Debrid accounts…")).clicked() {
             asked.debrid = true;
         }
-        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize or TorBox: file hosts' links at full speed through your own account.");
+        caption(ui, p, "Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link: file hosts' links at full speed through your own account.");
 
         section(ui, "Schedule");
         if ui.button(tr("Queues and schedules…")).clicked() {
@@ -599,7 +604,13 @@ impl App {
         let Some(px) = &mut self.options.form.proxy else { return };
         section(ui, "Proxy");
         ui.radio_value(&mut px.mode, ProxyMode::System, "Use the computer's proxy settings");
-        caption(ui, p, "Whatever the system is set to; on Linux, the http_proxy, https_proxy and no_proxy variables.");
+        caption(ui, p, if cfg!(windows) {
+            "As Windows is set, a proxy script (PAC) it names included. A script it is to find by itself (“Automatically detect settings”) isn't followed: enter the proxy below."
+        } else if cfg!(target_os = "macos") {
+            "The proxies in System Settings. A proxy script (automatic proxy configuration, PAC) isn't followed: enter the proxy it names below."
+        } else {
+            "The http_proxy, https_proxy and no_proxy variables. The desktop's own proxy settings and proxy scripts (PAC) aren't followed: enter the proxy below."
+        });
         ui.radio_value(&mut px.mode, ProxyMode::None, "No proxy");
         caption(ui, p, "Connect to every server directly.");
         ui.radio_value(&mut px.mode, ProxyMode::Manual, "Use this proxy:");
@@ -644,8 +655,13 @@ impl App {
                     ui.label("Not for");
                     ui.add(egui::TextEdit::multiline(&mut px.bypass).hint_text("*.lan\n192.168.0.0/16").desired_rows(2).desired_width(300.0));
                     ui.end_row();
+                    if let Some(only) = &mut px.only {
+                        ui.label("Only for");
+                        ui.add(egui::TextEdit::multiline(only).hint_text("every site").desired_rows(2).desired_width(300.0));
+                        ui.end_row();
+                    }
                 });
-                label(ui, p, "Servers to reach directly, one per line. The password is kept by the service and never shown again.");
+                label(ui, p, "Not for: servers to reach directly, one per line. Only for: the only sites to use the proxy for, with their subdomains; a video goes by its page's site. The password is kept by the service and never shown again.");
                 if px.kind != ProxyKind::Socks5 {
                     label(ui, p, "Torrents can only use a SOCKS5 proxy; with this one they connect directly.");
                 }
@@ -675,11 +691,37 @@ impl App {
             list.push(Default::default());
         }
         caption(ui, p, "For a server that asks for a user name and password, as a NAS does, and for FTP. Each password goes to that very site only, and one given for https:// never over http://. A sign-in page is something else: start such downloads in the browser.");
+        let Some(certs) = self.options.form.certificates.as_mut().filter(|l| !l.is_empty()) else { return };
+        section(ui, "Certificates you allowed");
+        let mut forget = None;
+        for (i, c) in certs.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let sum = c["sha256"].as_str().unwrap_or_default();
+                ui.label(c["host"].as_str().unwrap_or_default());
+                ui.label(RichText::new(format!("{}…", sum.get(..16).unwrap_or(sum))).monospace().color(p.text_dim)).on_hover_text(sum);
+                if ui.button("Forget it").clicked() {
+                    forget = Some(i);
+                }
+            });
+        }
+        if let Some(i) = forget {
+            certs.remove(i);
+        }
+        caption(ui, p, "Servers whose certificate nobody vouches for, each allowed with that one certificate from a download's Properties. Forgotten, the server is refused again.");
     }
 
     /// Options › Torrents: how long to share, and how fast.
     fn torrents_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let f = &mut self.options.form;
+        if let Some(AdvValue::Flag(mut on)) = f.more("torrents") {
+            if ui.checkbox(&mut on, "Use torrents and magnet links").changed() {
+                f.set_more("torrents", AdvValue::Flag(on));
+            }
+            caption(ui, p, "Off, reIDM's torrent engine doesn't run: it connects to nobody, listens to nobody and shares nothing. Torrents under way pause, and new ones are refused.");
+            if !on {
+                ui.disable();
+            }
+        }
         section(ui, "When a torrent is complete");
         let seed_label = |r: f64| if r == 0.0 { "Stop: don't share it".to_string() } else if r < 0.0 { "Share it for as long as reIDM runs".into() } else { format!("Share it until it has sent {r}× its size") };
         egui::ComboBox::from_id_salt("seed").width(330.0).selected_text(seed_label(f.seed)).show_ui(ui, |ui| {
@@ -694,6 +736,20 @@ impl App {
             label(ui, p, if f.up_kb == 0 { "(none)" } else { "" });
         });
         caption(ui, p, "How fast torrents may send. Their download speed follows the speed limit in Downloads.");
+        let mut pick_dir = None;
+        if let Some(dir) = f.more_text("torrent_dir") {
+            section(ui, "Folder for torrents");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(dir).hint_text("with the other downloads").desired_width(400.0));
+                if ui.button(tr("Browse…")).clicked() {
+                    pick_dir = Some(dir.clone());
+                }
+                if ui.add_enabled(!dir.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("With the other downloads").clicked() {
+                    dir.clear();
+                }
+            });
+            caption(ui, p, "New torrents go here instead, into a folder for their type if Folders says so. A folder chosen for one torrent, and rules, still win.");
+        }
         let mut pick_watch = None;
         if let Some(dir) = f.watch_dir.as_mut() {
             section(ui, "Watched folder");
@@ -712,6 +768,16 @@ impl App {
             section(ui, "Files to leave out");
             ui.add(egui::TextEdit::multiline(pats).hint_text("*.nfo\nsample*\n*.txt").desired_rows(3).desired_width(400.0));
             caption(ui, p, "One name a line; * stands for any letters. A torrent's files with these names come unticked in Add torrent, and aren't downloaded from feeds, the watched folder or the browser unless ticked later in Properties.");
+        }
+        if self.prefs.advanced_settings {
+            if let Some(list) = f.more_text("torrent_trackers") {
+                section(ui, "Extra trackers");
+                ui.add(egui::TextEdit::multiline(list).hint_text("udp://tracker.example.org:1337/announce").desired_rows(3).desired_width(400.0));
+                caption(ui, p, "One a line, for torrents whose own trackers find nobody. New torrents are announced to them too, and those who run them learn your address; private torrents never are.");
+            }
+        }
+        if let Some(start) = pick_dir {
+            self.picker.open(&self.ctx, PickFor::TorrentDir, Ask::Folder { start });
         }
         if let Some(start) = pick_watch {
             self.picker.open(&self.ctx, PickFor::WatchDir, Ask::Folder { start });

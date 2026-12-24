@@ -8,17 +8,28 @@
 //!
 //! Split archives are extracted from their first volume (`.part1.rar`, `.7z.001`, `.zip.001`)
 //! once it is complete; the later volumes are left alone.
+//!
+//! 7-Zip decrypts, with the passwords the user has saved. It is told them on its standard input,
+//! never on its command line.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// What became of extracting a download.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Extraction {
     Running,
-    Done { folder: PathBuf, files: usize },
+    Done {
+        folder: PathBuf,
+        files: usize,
+        /// The archive went to the Trash afterwards, as [`crate::Settings::extract_then_trash`] asks.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trashed: bool,
+    },
     Failed { error: String },
 }
 
@@ -94,6 +105,30 @@ pub fn folder_for(archive: &Path) -> PathBuf {
     (2..).map(|n| dir.join(format!("{stem} ({n})"))).find(|p| !p.exists()).unwrap_or(first)
 }
 
+/// The files `archive` is made of: itself, and for a split one the volumes after it, as far as they
+/// follow on one another.
+pub fn volumes(archive: &Path) -> Vec<PathBuf> {
+    let mut all = vec![archive.to_path_buf()];
+    let Some(name) = archive.file_name().and_then(|n| n.to_str()) else { return all };
+    // What the name is before and after the volume's number, and how many digits that has.
+    let lower = name.to_ascii_lowercase();
+    let numbered = if lower.ends_with(".001") {
+        Some((&name[..name.len() - 3], "", 3, 2))
+    } else if let Some(at) = lower.strip_suffix(".rar").and_then(|s| s.rfind(".part")).map(|i| i + 5) {
+        let digits = name.len() - 4 - at;
+        name[at..at + digits].bytes().all(|b| b.is_ascii_digit()).then_some((&name[..at], &name[name.len() - 4..], digits, 2))
+    } else if lower.ends_with(".rar") {
+        // The old way: x.rar, x.r00, x.r01, …
+        Some((&name[..name.len() - 2], "", 2, 0))
+    } else {
+        None
+    };
+    if let Some((before, after, digits, first)) = numbered {
+        all.extend((first..).map(|n| archive.with_file_name(format!("{before}{n:0digits$}{after}"))).take_while(|p| p.is_file()));
+    }
+    all
+}
+
 /// Where an entry called `name` goes under `root`, if it stays under it. One stored with its full
 /// path (`/home/me/a.txt`, `C:\Users\me\a.txt`) keeps the path's folders, as in other archivers; one
 /// that climbs out (`..`) goes nowhere.
@@ -122,28 +157,67 @@ fn windows_name(name: &str) -> String {
     if n.is_empty() || device { format!("_{n}") } else { n.to_string() }
 }
 
+/// What came out of an archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extracted {
+    pub folder: PathBuf,
+    pub files: usize,
+    /// Everything the archive held came out: nothing was skipped (links, names leading outside).
+    pub whole: bool,
+    /// Which of the passwords opened it.
+    pub password: Option<usize>,
+}
+
+/// How many saved passwords an archive is tried with: each try reads some of it.
+const MOST_PASSWORDS: usize = 20;
+
+/// The archive wants a password, and it is none of those that were tried.
+#[derive(Debug)]
+struct Locked;
+
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the archive is protected by a password: type it in under Archive in the download's Properties")
+    }
+}
+
+impl std::error::Error for Locked {}
+
+/// How many files there are, and whether that is all of them.
+type Out = (usize, bool);
+
 /// What to say of an archive none of whose files could be put into its folder.
-fn some_or_say(files: usize, outside: usize) -> Result<usize> {
+fn some_or_say(files: usize, outside: usize, left_out: usize) -> Result<Out> {
     if files == 0 && outside > 0 {
         bail!("its {outside} file(s) would all land outside the archive's folder, so none was extracted");
     }
-    Ok(files)
+    Ok((files, outside + left_out == 0))
 }
 
 /// Extract `archive` into a new folder beside it. `free` is the space the folder's drive may use
-/// (what is free less what reIDM keeps free); `seven_zip` is 7-Zip's program, when there is one.
-pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>) -> Result<(PathBuf, usize)> {
+/// (what is free less what reIDM keeps free); `seven_zip` is 7-Zip's program, when there is one;
+/// `passwords` are tried in turn on an archive that wants one.
+pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>, passwords: &[String]) -> Result<Extracted> {
     let kind = kind_of(archive).context("not an archive reIDM extracts")?;
     let dest = folder_for(archive);
+    let mut password = None;
+    let mut seven = |sz: &Path| {
+        let (out, which) = seven(sz, archive, &dest, free, passwords)?;
+        password = which;
+        Ok(out)
+    };
     let r = match (kind, seven_zip) {
+        // reIDM's own reader doesn't decrypt.
+        (Kind::Zip, Some(sz)) if zip_locked(archive) => seven(sz),
+        (Kind::Zip, None) if zip_locked(archive) => bail!("the archive is protected by a password, which needs 7-Zip (7-zip.org; on Linux the 7zip or p7zip package): install it, then choose Extract again"),
         (Kind::Zip, _) => zip(archive, &dest, free),
         (Kind::TarGz, _) => tar(archive, &dest, free, true),
         (Kind::Tar, _) => tar(archive, &dest, free, false),
-        (Kind::SevenZip, Some(sz)) => seven(sz, archive, &dest, free),
+        (Kind::SevenZip, Some(sz)) => seven(sz),
         (Kind::SevenZip, None) => bail!("7z and RAR archives need 7-Zip (7-zip.org; on Linux the 7zip or p7zip package): install it, then choose Extract again"),
     };
     match r {
-        Ok(files) => Ok((dest, files)),
+        Ok((files, whole)) => Ok(Extracted { folder: dest, files, whole, password }),
         Err(e) => {
             // Half an archive in a folder named after it would look like all of it.
             if dest.exists() {
@@ -163,13 +237,19 @@ fn room(needed: u64, free: Option<u64>) -> Result<()> {
     Ok(())
 }
 
-fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
+/// Whether a file in the ZIP is encrypted.
+fn zip_locked(archive: &Path) -> bool {
+    let Some(mut z) = std::fs::File::open(archive).ok().and_then(|f| ::zip::ZipArchive::new(f).ok()) else { return false };
+    (0..z.len()).any(|i| z.by_index_raw(i).is_ok_and(|e| e.encrypted()))
+}
+
+fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<Out> {
     let f = std::fs::File::open(archive)?;
     let mut z = ::zip::ZipArchive::new(f).context("not a ZIP archive, or a damaged one")?;
     let total: u64 = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|e| e.size())).sum();
     room(total, free)?;
     std::fs::create_dir_all(dest)?;
-    let (mut files, mut outside) = (0, 0);
+    let (mut files, mut outside, mut links) = (0, 0, 0);
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
         // Names come from the archive's directory, as other programs read them, and must stay
@@ -185,10 +265,8 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
             continue;
         }
         if e.is_symlink() {
+            links += 1;
             continue;
-        }
-        if e.encrypted() {
-            bail!("the archive is protected by a password; extract it with 7-Zip or another archiver");
         }
         if let Some(p) = out.parent() {
             std::fs::create_dir_all(p)?;
@@ -202,12 +280,12 @@ fn zip(archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
         }
         files += 1;
     }
-    some_or_say(files, outside)
+    some_or_say(files, outside, links)
 }
 
 use std::io::Read;
 
-fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize> {
+fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<Out> {
     let open = || -> Result<::tar::Archive<Box<dyn Read>>> {
         let f = std::fs::File::open(archive)?;
         let r: Box<dyn Read> = if gz { Box::new(flate2::read::GzDecoder::new(f)) } else { Box::new(f) };
@@ -219,7 +297,7 @@ fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize
     room(total, free)?;
     std::fs::create_dir_all(dest)?;
     let mut a = open()?;
-    let (mut files, mut outside) = (0, 0);
+    let (mut files, mut outside, mut others) = (0, 0, 0);
     for e in a.entries()? {
         let mut e = e?;
         let name = e.path()?.to_string_lossy().into_owned();
@@ -239,10 +317,10 @@ fn tar(archive: &Path, dest: &Path, free: Option<u64>, gz: bool) -> Result<usize
                 files += 1;
             }
             // Links, devices, FIFOs: never.
-            _ => {}
+            _ => others += 1,
         }
     }
-    some_or_say(files, outside)
+    some_or_say(files, outside, others)
 }
 
 /// 7-Zip on this computer: `7zz`, `7z` or `7za` on the PATH, or where its Windows installer
@@ -258,11 +336,19 @@ pub fn find_seven_zip() -> Option<PathBuf> {
             }
         }
     }
+    // A service started at sign-in on a Mac has a short PATH, without Homebrew's folders.
+    if cfg!(target_os = "macos") {
+        let known = ["/opt/homebrew/bin/7zz", "/usr/local/bin/7zz", "/opt/homebrew/bin/7z", "/usr/local/bin/7z"];
+        if let Some(p) = known.iter().map(PathBuf::from).find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
     if cfg!(windows) {
         for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
             if let Some(pf) = std::env::var_os(var) {
-                let p = PathBuf::from(pf).join("7-Zip").join("7z.exe");
-                if p.is_file() {
+                // 7-Zip's own, or the one PeaZip brings along.
+                let pf = PathBuf::from(pf);
+                if let Some(p) = [pf.join("7-Zip").join("7z.exe"), pf.join("PeaZip").join("res").join("bin").join("7z").join("7z.exe")].into_iter().find(|p| p.is_file()) {
                     return Some(p);
                 }
             }
@@ -271,10 +357,30 @@ pub fn find_seven_zip() -> Option<PathBuf> {
     None
 }
 
-/// 7-Zip's program with `args`, no window and nothing to type.
-fn seven_command(sz: &Path) -> std::process::Command {
+/// 7-Zip's program, without a window. With a password it asks for one, and reads it from its input:
+/// on its command line every user of the computer could read it. Without, an empty `-p` makes an
+/// encrypted archive fail at once.
+fn seven_command(sz: &Path, what: &[&str], password: Option<&str>) -> std::process::Command {
     let mut c = std::process::Command::new(sz);
-    c.stdin(std::process::Stdio::null());
+    c.args(what);
+    if password.is_none() {
+        c.arg("-p").stdin(std::process::Stdio::null());
+    } else {
+        c.stdin(std::process::Stdio::piped());
+        // The older p7zip asks at the terminal, if there is one (a service started by hand): in a
+        // session of its own there is none, and it reads its input like the others.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: `setsid` may be called between fork and exec, and takes nothing.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                })
+            };
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -283,23 +389,34 @@ fn seven_command(sz: &Path) -> std::process::Command {
     c
 }
 
+/// Start 7-Zip and type the password in.
+fn seven_start(sz: &Path, mut c: std::process::Command, password: Option<&str>) -> Result<std::process::Child> {
+    let mut child = c.stderr(std::process::Stdio::piped()).spawn().with_context(|| format!("cannot run {}", sz.display()))?;
+    if let (Some(p), Some(mut input)) = (password, child.stdin.take()) {
+        use std::io::Write;
+        // It may not have needed it, and have ended already.
+        let _ = input.write_all(format!("{p}\n").as_bytes());
+    }
+    Ok(child)
+}
+
 /// Why 7-Zip failed, from what it wrote to its error output.
 fn seven_failed(stderr: &[u8]) -> anyhow::Error {
     let err = String::from_utf8_lossy(stderr);
     if err.contains("Wrong password") || err.contains("password") {
-        return anyhow::anyhow!("the archive is protected by a password; extract it with 7-Zip yourself");
+        return Locked.into();
     }
     let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     anyhow::anyhow!("7-Zip could not extract it{}", if line.is_empty() { String::new() } else { format!(": {line}") })
 }
 
 /// How much the archive says it holds: the sizes in 7-Zip's technical listing, added up.
-fn seven_total(sz: &Path, archive: &Path) -> Result<u64> {
+fn seven_total(sz: &Path, archive: &Path, password: Option<&str>) -> Result<u64> {
     use std::io::BufRead;
-    let mut c = seven_command(sz);
-    c.args(["l", "-slt", "-p"]).arg("--").arg(archive);
-    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().with_context(|| format!("cannot run {}", sz.display()))?;
-    let err = drain(child.stderr.take());
+    let mut c = seven_command(sz, &["l", "-slt"], password);
+    c.arg("--").arg(archive).stdout(std::process::Stdio::piped());
+    let mut child = seven_start(sz, c, password)?;
+    let (err, _) = drain(child.stderr.take());
     // Read as it comes: an archive of a million files lists as a gigabyte of text.
     let mut total = 0u64;
     let (mut out, mut line) = (std::io::BufReader::new(child.stdout.take().context("no output")?), Vec::new());
@@ -318,33 +435,65 @@ fn seven_total(sz: &Path, archive: &Path) -> Result<u64> {
 }
 
 /// Read `pipe` to its end on a thread of its own, keeping the first megabyte: a pipe nobody
-/// reads fills up, and the program then waits on it for ever.
-fn drain(pipe: Option<std::process::ChildStderr>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut v = Vec::new();
-        if let Some(mut p) = pipe {
-            let _ = p.by_ref().take(1 << 20).read_to_end(&mut v);
-            let _ = std::io::copy(&mut p, &mut std::io::sink());
+/// reads fills up, and the program then waits on it for ever. The flag says that 7-Zip has
+/// complained about the password.
+fn drain(pipe: Option<std::process::ChildStderr>) -> (std::thread::JoinHandle<Vec<u8>>, Arc<AtomicBool>) {
+    let wrong = Arc::new(AtomicBool::new(false));
+    let flag = wrong.clone();
+    let t = std::thread::spawn(move || {
+        let (mut v, mut buf) = (Vec::new(), [0u8; 4096]);
+        let Some(mut p) = pipe else { return v };
+        while let Ok(n) = p.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if v.len() < 1 << 20 {
+                v.extend_from_slice(&buf[..n]);
+                if !flag.load(Ordering::Relaxed) && String::from_utf8_lossy(&v).contains("Wrong password") {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
         }
         v
-    })
+    });
+    (t, wrong)
 }
 
-fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>) -> Result<usize> {
+/// Extract with 7-Zip, without a password and then with each of `passwords`; which one it was.
+fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>, passwords: &[String]) -> Result<(Out, Option<usize>)> {
+    let tries = std::iter::once(None).chain((0..passwords.len().min(MOST_PASSWORDS)).map(Some));
+    for which in tries {
+        match seven_once(sz, archive, dest, free, which.map(|i| passwords[i].as_str())) {
+            // What the wrong password made of it, in a folder that wasn't there before.
+            Err(e) if e.is::<Locked>() => {
+                let _ = std::fs::remove_dir_all(dest);
+            }
+            r => return r.map(|out| (out, which)),
+        }
+    }
+    Err(Locked.into())
+}
+
+fn seven_once(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>, password: Option<&str>) -> Result<Out> {
     if free.is_some() {
-        room(seven_total(sz, archive)?, free)?;
+        room(seven_total(sz, archive, password)?, free)?;
     }
     std::fs::create_dir_all(dest)?;
     let before = crate::disk::free_space(dest).ok();
-    let mut c = seven_command(sz);
-    // `-p` with no password: an encrypted archive fails at once instead of waiting for one.
     // `-snl-` stores no links; `--` so an archive's name can never be read as a switch.
-    c.args(["x", "-y", "-bd", "-p", "-snl-"]).arg(format!("-o{}", dest.display())).arg("--").arg(archive);
-    let mut child = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().with_context(|| format!("cannot run {}", sz.display()))?;
-    let err = drain(child.stderr.take());
+    let mut c = seven_command(sz, &["x", "-y", "-bd", "-snl-"], password);
+    c.arg(format!("-o{}", dest.display())).arg("--").arg(archive).stdout(std::process::Stdio::null());
+    let mut child = seven_start(sz, c, password)?;
+    let (err, wrong) = drain(child.stderr.take());
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break s;
+        }
+        // The rest of a large archive would only be read for nothing.
+        if wrong.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Locked.into());
         }
         // What an archive says it holds is its own word. Should more come out, it is stopped
         // before it has taken the space the drive had to spare.
@@ -363,7 +512,7 @@ fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>) -> Result<us
         return Err(seven_failed(&err));
     }
     // What landed there: and nothing that leads outside.
-    let mut files = 0;
+    let (mut files, mut links) = (0, 0);
     let mut stack = vec![dest.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d)? {
@@ -371,6 +520,7 @@ fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>) -> Result<us
             let t = e.file_type()?;
             if t.is_symlink() {
                 let _ = std::fs::remove_file(e.path());
+                links += 1;
             } else if t.is_dir() {
                 stack.push(e.path());
             } else {
@@ -378,13 +528,17 @@ fn seven(sz: &Path, archive: &Path, dest: &Path, free: Option<u64>) -> Result<us
             }
         }
     }
-    Ok(files)
+    Ok((files, links == 0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>) -> Result<(PathBuf, usize)> {
+        super::extract(archive, free, seven_zip, &[]).map(|x| (x.folder, x.files))
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("reidm-extract-{name}-{}", std::process::id()));
@@ -572,7 +726,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(folder.join("link")).is_err(), "a link 7-Zip made is taken away");
         let args = std::fs::read_to_string(d.join("args")).unwrap();
         let args: Vec<&str> = args.lines().collect();
-        assert_eq!(&args[..5], ["x", "-y", "-bd", "-p", "-snl-"]);
+        assert_eq!(&args[..5], ["x", "-y", "-bd", "-snl-", "-p"]);
         assert_eq!(args[args.len() - 2], "--", "the archive's name after `--`");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -605,6 +759,73 @@ mod tests {
         // One that fits comes out as before.
         fake("10", "printf ok > \"$o/f.txt\"");
         assert_eq!(extract(&a, Some(1 << 30), Some(&sz)).unwrap().1, 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_with_a_password_is_opened_by_the_one_that_fits_told_out_of_sight() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("7zpass");
+        let sz = d.join("7z");
+        // A stand-in that wants "third": it asks on its input unless `-p` came along, and leaves
+        // a damaged file behind when the password is wrong, as 7-Zip does.
+        std::fs::write(
+            &sz,
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/args\"\np=; case \" $* \" in *' -p '*) ;; *) read p ;; esac\n[ \"$1\" = l ] && exit 0\n\
+             for a in \"$@\"; do case \"$a\" in -o*) o=\"${a#-o}\" ;; esac; done\n\
+             [ \"$p\" = third ] || { echo junk > \"$o/f\"; echo 'ERROR: Wrong password : f' >&2; exec sleep 30; }\necho good > \"$o/f\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&sz, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let a = d.join("x.rar");
+        std::fs::write(&a, b"rar").unwrap();
+        let t = std::time::Instant::now();
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let x = super::extract(&a, Some(1 << 40), Some(&sz), &list(&["first", "second", "third", "fourth"])).unwrap();
+        assert_eq!((x.password, x.files, x.whole), (Some(2), 1, true));
+        assert_eq!(x.folder, d.join("x"), "the wrong tries left nothing in the way");
+        assert_eq!(std::fs::read(x.folder.join("f")).unwrap(), b"good\n");
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "a wrong password is not worked through to the end");
+        let args = std::fs::read_to_string(d.join("args")).unwrap();
+        assert!(!["first", "second", "third", "fourth"].iter().any(|p| args.contains(p)), "{args}");
+
+        let e = super::extract(&a, None, Some(&sz), &list(&["nope"])).unwrap_err().to_string();
+        assert!(e.contains("protected by a password") && !e.contains("nope"), "{e}");
+        assert!(!d.join("x (2)").exists() && !d.join("x (2) (incomplete)").exists());
+        std::fs::remove_file(d.join("args")).unwrap();
+        assert!(super::extract(&a, None, Some(&sz), &vec!["no".to_string(); 50]).is_err());
+        assert_eq!(std::fs::read_to_string(d.join("args")).unwrap().lines().count(), 1 + MOST_PASSWORDS);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_split_archives_volumes_are_known_by_their_names() {
+        let d = dir("volumes");
+        let made = ["a.part01.rar", "a.part02.rar", "a.part03.rar", "a.part05.rar", "a.rar", "b.7z.001", "b.7z.002", "c.rar", "c.r00", "c.r01", "c.r03", "d.zip", "d.zip.bak"];
+        made.iter().for_each(|n| std::fs::write(d.join(n), b"x").unwrap());
+        let of = |n: &str| volumes(&d.join(n)).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(of("a.part01.rar"), ["a.part01.rar", "a.part02.rar", "a.part03.rar"], "not those after a gap");
+        assert_eq!(of("b.7z.001"), ["b.7z.001", "b.7z.002"]);
+        assert_eq!(of("c.rar"), ["c.rar", "c.r00", "c.r01"]);
+        assert_eq!((of("d.zip"), of("a.rar")), (vec!["d.zip".to_string()], vec!["a.rar".to_string()]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// With the real 7-Zip, where there is one: `REIDM_TEST_7Z=/path/to/7zz cargo test …`.
+    #[test]
+    fn the_real_7zip_reads_the_password_from_its_input() {
+        let Some(sz) = std::env::var_os("REIDM_TEST_7Z").map(PathBuf::from).or_else(find_seven_zip) else { return };
+        let d = dir("7zreal");
+        std::fs::write(d.join("f.txt"), b"hello").unwrap();
+        for (name, more) in [("hidden.7z", &["-mhe=on"][..]), ("plain.7z", &[]), ("old.zip", &["-tzip"])] {
+            let a = d.join(name);
+            let made = std::process::Command::new(&sz).args(["a", "-psecret one"]).args(more).arg(&a).arg(d.join("f.txt")).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+            assert!(super::extract(&a, Some(1 << 40), Some(&sz), &["wrong".into()]).unwrap_err().is::<Locked>(), "{name}");
+            let x = super::extract(&a, Some(1 << 40), Some(&sz), &["wrong".into(), "secret one".into()]).unwrap();
+            assert_eq!((x.password, std::fs::read(x.folder.join("f.txt")).unwrap()), (Some(1), b"hello".to_vec()), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

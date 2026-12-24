@@ -60,18 +60,10 @@ pub(crate) fn target(url: &str) -> Result<Target> {
 }
 
 fn tls() -> Result<AsyncRustlsConnector> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    // The computer's own as well, as for the web. Such stores hold ancient and broken ones too.
-    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-    // rustls deprecates *ring* for lacking post-quantum key exchange; the rest of reIDM's TLS
-    // (reqwest) uses *ring* too, and aws-lc would need a C toolchain on every platform.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+    let cfg = rustls::ClientConfig::builder_with_provider(crate::certs::provider())
         .with_safe_default_protocol_versions()
         .context("TLS is not available")?
-        .with_root_certificates(roots)
+        .with_root_certificates(crate::certs::roots())
         .with_no_client_auth();
     Ok(AsyncRustlsConnector::from(tokio_rustls::TlsConnector::from(Arc::new(cfg))))
 }

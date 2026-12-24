@@ -76,6 +76,9 @@ pub struct Row<'a> {
     /// A finished archive's extraction, when there has been one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extracted: Option<&'a reidm_core::extract::Extraction>,
+    /// The finished file is on its way to another folder, or didn't get there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moving: Option<&'a reidm_core::Relocation>,
 }
 
 /// A torrent's summary, without its file list (which can run to tens of thousands of entries).
@@ -123,6 +126,7 @@ impl<'a> Row<'a> {
             active_secs: it.active_secs,
             parts: it.segments().len(),
             extracted: it.extracted.as_ref(),
+            moving: it.moving.as_ref(),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
                 info_hash: &t.info_hash,
                 name: &t.name,

@@ -1,6 +1,9 @@
 //! What the window asks the service to do, and the bookkeeping around it.
 
 use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 impl App {
     // ── update checking ──────────────────────────────────────────────────
@@ -16,9 +19,9 @@ impl App {
         } else {
             self.update = Some(UpdateOffer {
                 version: String::new(),
-                url: String::new(),
-                asset: None,
-                notes: String::new(),
+                release: None,
+                way: reidm_core::update::way(),
+                installer: Installer::NotAsked,
                 dismissed: false,
                 checking: true,
                 error: None,
@@ -35,17 +38,25 @@ impl App {
     }
 
     pub(super) fn poll_update(&mut self) {
+        if let Some(u) = &mut self.update {
+            if let Installer::Coming { done, .. } = &u.installer {
+                if let Ok(r) = done.try_recv() {
+                    u.installer = r.map_or_else(Installer::Failed, Installer::Ready);
+                }
+            }
+        }
         let Some(rx) = &self.update_rx else { return };
         let Ok(result) = rx.try_recv() else { return };
         self.update_rx = None;
         match result {
             Ok(Some(rel)) => {
-                let asset = rel.asset_for(std::env::consts::OS).map(|a| (a.name.clone(), a.browser_download_url.clone()));
                 if let Some(u) = &mut self.update {
+                    // Another version than the one fetched: that one is no use any more.
+                    if u.version != rel.version() {
+                        u.installer = Installer::NotAsked;
+                    }
                     u.version = rel.version().to_string();
-                    u.url = rel.html_url.clone();
-                    u.asset = asset;
-                    u.notes = rel.body.clone();
+                    u.release = Some(rel);
                     u.checking = false;
                     u.dismissed = false;
                 }
@@ -61,6 +72,47 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Fetch the new version's installer, on a thread of its own.
+    pub(super) fn fetch_update(&mut self) {
+        let Some(u) = &mut self.update else { return };
+        let Some(rel) = u.release.clone() else { return };
+        let data = crate::prefs::data_dir();
+        let os = std::env::consts::OS;
+        let part = match reidm_core::update::place(&rel, os, &data) {
+            Ok(p) => PathBuf::from(format!("{}.part", p.display())),
+            Err(e) => {
+                u.installer = Installer::Failed(format!("{e:#}"));
+                return;
+            }
+        };
+        let (tx, done) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        u.installer = Installer::Coming { done, stop: stop.clone(), part };
+        std::thread::spawn(move || {
+            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop).map_err(|e| format!("{e:#}")));
+        });
+    }
+
+    /// Open the installer that was fetched, if it is still what it was: as a double click on it would, so
+    /// that the system's own installer asks for whatever rights it needs. reIDM never does.
+    pub(super) fn open_installer(&mut self) {
+        let Some(u) = &mut self.update else { return };
+        let Installer::Ready(path) = &u.installer else { return };
+        let sum = u.release.as_ref().and_then(|r| r.asset_for(std::env::consts::OS)).and_then(|a| a.sha256());
+        if !sum.is_some_and(|s| reidm_core::update::matches(path, &s)) {
+            u.installer = Installer::Failed("the installer has changed since it was downloaded, so it isn't opened; download it again".into());
+            return;
+        }
+        // Run directly on Windows: it is a program, and handing one to the shell's file handler can end
+        // in the browser.
+        #[cfg(windows)]
+        if let Err(e) = std::process::Command::new(path).spawn() {
+            u.installer = Installer::Failed(format!("Windows would not start the installer: {e}"));
+        }
+        #[cfg(not(windows))]
+        open_external(&path.to_string_lossy());
     }
 
     // ── commands ─────────────────────────────────────────────────────────
@@ -185,6 +237,25 @@ impl App {
             return self.toast("There are no completed downloads");
         }
         self.confirm = Some(Confirm::ClearCompleted(done));
+    }
+
+    pub(super) fn pick_new_folder(&mut self) {
+        let start = self.selected_items().first().and_then(|i| i.path.parent()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        self.picker.open(&self.ctx, PickFor::MoveTo(self.selected_ids()), Ask::Folder { start });
+    }
+
+    fn move_to_folder(&mut self, ids: Vec<u64>, dir: String) {
+        self.cmd.run(move |c| {
+            let r = c.bulk_with(&ids, serde_json::json!({ "action": "relocate", "dir": dir }));
+            reply(move |app: &mut App| {
+                app.toast(match r {
+                    Ok((n, None)) => format!("Moving {n} download(s) to {dir}"),
+                    Ok((0, Some(e))) => format!("Not moved: {e}"),
+                    Ok((n, Some(e))) => format!("Moving {n} download(s) to {dir}. Not all of them: {e}"),
+                    Err(e) => format!("Not moved: {e}"),
+                })
+            })
+        });
     }
 
     pub(super) fn ask_remove(&mut self) {
@@ -350,7 +421,7 @@ impl App {
 
     /// Read URLs from a text file.
     pub(super) fn import_from_file(&mut self) {
-        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("Lists", &["txt", "list", "csv", "json"]) });
+        self.picker.open(&self.ctx, PickFor::Import, Ask::Open { title: "Import downloads", filter: ("Lists", &["txt", "list", "csv", "json", "meta4", "metalink"]) });
     }
 
     /// Queue the downloads in a URL list.
@@ -375,6 +446,9 @@ impl App {
                         })
                     });
                     return;
+                }
+                if reidm_core::metalink::is_metalink(&text) {
+                    return self.queue_batch(serde_json::json!({ "data": text }), false, None);
                 }
                 self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
             }
@@ -453,7 +527,13 @@ impl App {
                     r.folder = dir;
                 }
             }
+            PickFor::MoveTo(ids) => self.move_to_folder(ids, dir),
             PickFor::TempDir => self.options.form.temp = dir,
+            PickFor::TorrentDir => {
+                if let Some(d) = self.options.form.more_text("torrent_dir") {
+                    *d = dir;
+                }
+            }
             PickFor::WatchDir => self.options.form.watch_dir = Some(dir),
             PickFor::WelcomeDir => self.save_settings(serde_json::json!({ "default_dir": dir }), |app, r| {
                 if let Err(e) = r {
@@ -657,7 +737,7 @@ impl App {
 
     pub(super) fn open_props(&mut self, id: u64) {
         let limit = self.item(id).and_then(|i| i.speed_limit);
-        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, pick: Default::default(), conn: None });
+        self.props = Some(PropsState { id, limit_on: limit.is_some(), limit_kb: limit.map(|l| (l / 1024) as u32).unwrap_or(512).max(1), detail: None, fetched: None, fetching: false, algo: crate::checksum::Algo::Sha256, expected: String::new(), verifying: None, verified: None, ticks: None, certificate: None, password: String::new(), remember: false, pick: Default::default(), conn: None });
     }
 
     /// Keep Properties' full copy of its download fresh: about once a second, and never more
