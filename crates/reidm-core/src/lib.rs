@@ -11,6 +11,7 @@ mod carry_on;
 pub mod category;
 mod certs;
 pub mod checksum;
+pub mod cut;
 pub mod debrid;
 mod disk;
 mod encoding;
@@ -336,9 +337,12 @@ pub fn url_key(u: &url::Url) -> String {
 }
 
 /// Whether `i`, already known to have the right address, is the download `media` describes.
-/// The same page in two formats is two downloads.
+/// The same page in two formats, or two parts of its video, are two downloads.
 fn same_media(i: &Item, media: Option<&Media>) -> bool {
-    i.request.media.as_ref().map(|m| &m.format) == media.map(|m| &m.format)
+    match (&i.request.media, media) {
+        (Some(a), Some(b)) => a.same_as(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 fn url_key_of(raw: &str) -> Option<String> {
@@ -2079,6 +2083,7 @@ impl Manager {
             if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
                 bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
             }
+            m.check()?;
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
         // The caller's name first (the browser's choice), then the server's, then the URL's.

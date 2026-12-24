@@ -100,6 +100,11 @@ case "$(cat "$here/mode" 2>/dev/null)" in
                echo "ERROR: [generic] Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed" >&2; exit 1
              fi ;;
   forbidden) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
+  # A part, which ffmpeg writes without a word of how far it is. The video is 40 seconds long.
+  part) echo "REIDM-LENGTH 40.0"; echo "REIDM-NAME $file"; echo "REIDM-SIZE NA 800 10"
+        case " $* " in *"*50.000-"*) sleep 5; printf 'empty' > "$file"; echo "REIDM-FILE $file"; exit 0 ;; esac
+        head -c 30000 /dev/zero > "$temp/cut.mp4.part"
+        i=0; while [ ! -e "$here/go" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done ;;
   # Subtitles alone: two languages beside where the video would have gone, and no file line.
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
         sub=$(printf '%s' "$out" | sed 's/%(ext)s/en.srt/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
@@ -352,6 +357,70 @@ async fn a_video_begun_over_one_connection_carries_on_that_way() {
     assert_eq!(it.status, Status::Done, "{:?}", it.status);
     let args = std::fs::read_to_string(tools.join("args.txt")).unwrap();
     assert!(!args.lines().any(|a| a == "--concurrent-fragments"), "the second attempt is over one connection");
+}
+
+/// A part from and to these times, of a video in format 18.
+fn part(dl: &Path, from: &str, to: &str, exact: bool) -> Request {
+    let mut r = video(dl, "18");
+    r.media.as_mut().unwrap().part = reidm_core::cut::Part::typed(from, to, exact).unwrap();
+    r
+}
+
+/// Its own ffmpeg, whatever this computer has.
+fn with_ffmpeg(tools: &Path) {
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_a_video_is_a_download_of_its_own() {
+    let (m, dl, tools, _dir) = setup("part", "part");
+    with_ffmpeg(&tools);
+    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), ..Default::default() }).unwrap();
+    let id = m.add(part(&dl, "5", "0:15", false)).unwrap();
+    // How far ffmpeg is, by its file.
+    let it = wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded == 30_000)).await;
+    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video")), "800 kbit/s for ten seconds");
+    std::fs::write(tools.join("go"), "").unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p 0.05-0.15.mp4").as_path()));
+    let run = &runs(&tools)[0];
+    assert_eq!(arg_of(run, "--download-sections").as_deref(), Some("*5.000-15.000"));
+    for not in ["--force-keyframes-at-cuts", "--concurrent-fragments", "youtube:formats=dashy", "--sub-langs", "--sponsorblock-remove"] {
+        assert!(!run.contains(not), "{not}: {run}");
+    }
+    assert!(run.contains("--embed-metadata --no-embed-chapters"), "{run}");
+    // The whole video, another part, and the same part once more.
+    let later = reidm_core::AddOptions { later: true, ..Default::default() };
+    assert_eq!(m.add_with(video(&dl, "18"), later).unwrap().outcome, Outcome::New);
+    assert_eq!(m.add_with(part(&dl, "5", "", false), later).unwrap().outcome, Outcome::New);
+    assert_eq!(m.add_with(part(&dl, "0:05", "15", false), later).unwrap().outcome, Outcome::AlreadyComplete);
+    let exact = m.add(part(&dl, "5", "15", true)).unwrap();
+    let it = wait_for(&m, exact, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_ne!(it.path, dl.join("Clip [abc] 360p 0.05-0.15.mp4"));
+    assert!(runs(&tools).last().unwrap().contains("--force-keyframes-at-cuts"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_cannot_be_had_leaves_nothing_and_says_why() {
+    let (m, dl, tools, _dir) = setup("nopart", "part");
+    with_ffmpeg(&tools);
+    let failed = |s: &Status| matches!(s, Status::Done | Status::Failed(_));
+    let id = m.add(part(&dl, "50", "60", false)).unwrap();
+    let it = wait_for(&m, id, failed).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("ends at 0:40")), "{:?}", it.status);
+    assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 0);
+    // ffmpeg knows no SOCKS proxies, and would connect without.
+    let socks = reidm_core::Proxy { mode: reidm_core::ProxyMode::Manual, kind: reidm_core::ProxyKind::Socks5, host: "127.0.0.1".into(), port: 9, ..Default::default() };
+    m.update_settings(SettingsPatch { proxy: Some(socks), ..Default::default() }).unwrap();
+    std::fs::remove_file(tools.join("runs.txt")).unwrap();
+    let id = m.add(part(&dl, "5", "15", false)).unwrap();
+    let it = wait_for(&m, id, failed).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("SOCKS")), "{:?}", it.status);
+    assert!(runs(&tools).is_empty(), "nothing was asked of the site");
+    let mut both = part(&dl, "5", "15", false);
+    both.media.as_mut().unwrap().subtitles_only = true;
+    assert!(m.add(both).is_err());
 }
 
 fn runs(tools: &Path) -> Vec<String> {

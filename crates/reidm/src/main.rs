@@ -27,6 +27,41 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// What `reidm add` can want of a video besides its format. Any of these says that it is one.
+#[derive(clap::Args)]
+#[group(multiple = true, conflicts_with_all = ["no_video", "checksum", "mirror"])]
+struct VideoArgs {
+    /// Only the part of the video from here (`1:20`, `1:02:03`, or seconds). Needs ffmpeg.
+    #[arg(long, value_name = "TIME")]
+    from: Option<String>,
+    /// Only the part of the video up to here.
+    #[arg(long, value_name = "TIME")]
+    to: Option<String>,
+    /// Cut the part exactly there, which makes it anew: slow. Without it, the part can begin some
+    /// seconds early.
+    #[arg(long)]
+    exact: bool,
+}
+
+impl VideoArgs {
+    /// The fields of `media` that say so; none when nothing was asked for.
+    fn media(&self) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let mut m = serde_json::Map::new();
+        match reidm_core::cut::Part::typed(self.from.as_deref().unwrap_or(""), self.to.as_deref().unwrap_or(""), self.exact)? {
+            Some(p) => {
+                m.insert("part".into(), serde_json::to_value(p)?);
+            }
+            None if self.exact => bail!("--exact is about a part of the video: say which with --from and --to"),
+            None => {}
+        }
+        Ok(m)
+    }
+
+    fn any(&self) -> bool {
+        self.from.is_some() || self.to.is_some() || self.exact
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the background service the browser extension talks to.
@@ -94,6 +129,8 @@ enum Cmd {
         /// `--checksum` it goes on where the first stopped, without it from the beginning.
         #[arg(long, value_name = "URL", conflicts_with = "video")]
         mirror: Vec<String>,
+        #[command(flatten)]
+        of_video: VideoArgs,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -1652,15 +1689,20 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), .. } => {
-            let (format, urls) = format_and_pages(format, urls)?;
+        Cmd::Add { urls, referer, output, later, queue, video, of_video, .. } if video.is_some() || of_video.any() => {
+            let (format, urls) = format_and_pages(video.unwrap_or_default(), urls)?;
+            let mut more = of_video.media()?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
             let media = match format.as_str() {
-                "" => serde_json::json!(true),
-                f if reidm_core::valid_format(f) => serde_json::json!({ "format": f }),
+                "" if more.is_empty() => serde_json::json!(true),
+                "" => more.into(),
+                f if reidm_core::valid_format(f) => {
+                    more.insert("format".into(), f.into());
+                    more.into()
+                }
                 f => bail!("not a yt-dlp format selector: {f:?}"),
             };
             let mut results = Vec::new();
@@ -1674,7 +1716,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, no_video, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -2291,6 +2333,19 @@ mod tests {
         }
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done", "shutdown"]).unwrap().cmd, Cmd::WhenDone { action: Some(a) } if a == "shutdown"));
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done"]).unwrap().cmd, Cmd::WhenDone { action: None }));
+    }
+
+    #[test]
+    fn a_part_of_a_video_is_asked_for_by_its_times() {
+        let read = |args: &[&str]| match Cli::try_parse_from(["reidm", "add", "https://youtu.be/x"].iter().chain(args)) {
+            Ok(Cli { cmd: Cmd::Add { of_video, .. }, .. }) => of_video.any().then(|| of_video.media().map(serde_json::Value::from)),
+            Ok(_) => panic!("not an add"),
+            Err(_) => None,
+        };
+        assert_eq!(read(&["--from", "80", "--to", "3:05"]).unwrap().unwrap(), serde_json::json!({ "part": { "from": "1:20", "to": "3:05" } }));
+        assert_eq!(read(&["--to", "5", "--exact"]).unwrap().unwrap(), serde_json::json!({ "part": { "to": "0:05", "exact": true } }));
+        assert!(read(&["--from", "3:05", "--to", "80"]).unwrap().is_err() && read(&["--exact"]).unwrap().is_err());
+        assert!(read(&[]).is_none() && read(&["--from", "1", "--no-video"]).is_none());
     }
 
     #[test]

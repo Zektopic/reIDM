@@ -229,7 +229,7 @@ With `"media": { "format": "137+bestaudio/best[height<=1080]" }`, `url` is a pag
 and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
 `+/[]<>=!*_.,-:^$~?`, at most 200 characters). Without `filename`, yt-dlp names the file after
-the video's title. The same page in two formats is two downloads.
+the video's title. The same page in two formats, or two parts of its video, is two downloads.
 
 `media` may also be (from 0.31):
 
@@ -239,6 +239,7 @@ the video's title. The same page in two formats is two downloads.
 | `false` | save what `url` itself answers with |
 | `true` | `url` is a page with a video, whatever its address looks like: in the quality set in Options |
 | `"720"` | that, at most 720p. Also `"best"`, and for the sound alone `"mp3"` (or `"audio"`), `"m4a"`, `"opus"`, `"flac"` |
+| `{ "quality": "720", … }` | one of those names with [more fields](#post-apimediainfo) beside it. An object with neither `quality` nor `format` is in the quality set in Options (from 0.33) |
 
 ```json
 { "id": 7, "outcome": "new" }
@@ -752,6 +753,7 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 | `subtitles` | languages for this video (`"en, de"`), instead of the `video_subtitles` setting |
 | `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
 | `audio_lang` | the language of the sound, for a video dubbed in several: `de`, `pt-BR`. `de` also takes `de-DE`. Tried before every choice in `format`, all of which stay as they are for a video without it (from 0.32) |
+| `part` | only this part of the video: `{ "from": "1:20", "to": "3:05", "exact": false }` (from 0.33). Times are text (`1:20`, `1:02:03.5`) or seconds; without `from` it starts at the beginning, without `to` it goes to the end. `exact` cuts right there by making the part anew, which is slow; otherwise it may begin some seconds early. ffmpeg fetches it, so it needs ffmpeg, doesn't go through a SOCKS proxy (it is refused then), keeps to no speed limit and begins again when stopped. Its name ends with the times, and it comes without subtitles, chapters and SponsorBlock |
 | `name` | the file's name: text with `{title}`, `{channel}`, `{date}` and `{id}`. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).

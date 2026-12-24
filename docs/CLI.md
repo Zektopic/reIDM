@@ -115,7 +115,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
-                 [--mirror URL]...
+                 [--mirror URL]... [--from TIME] [--to TIME] [--exact]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -138,6 +138,14 @@ $ reidm add --video 'bestvideo[height<=720]+bestaudio/best[height<=720]' 'https:
 1 queued, 0 resumed, 0 already complete, 0 failed
 $ reidm list
    7  Done        153.7 MiB/153.7 MiB   /home/me/Downloads/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ] 720p.mp4
+```
+
+`--from` and `--to` get only a part of a video, between two times such as `1:20`, `1:02:03` or `80`
+(seconds); either may be left out. The part can begin some seconds early; `--exact` cuts it right there by
+making it anew, which is slow. This needs ffmpeg. Such an address is taken for a video without `--video`.
+
+```sh
+reidm add 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' --from 1:20 --to 3:05
 ```
 
 Adding an address reIDM already has doesn't create a duplicate: a stopped download carries on,

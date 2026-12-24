@@ -137,6 +137,12 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
+- **Only a part of a video**: under the address of one video, *Only a part of it* takes the times it begins and
+  ends at (`1:20`, `1:02:03`); an empty one is the video's own beginning or end. The part is taken as it is and may
+  begin some seconds early; *Exactly* cuts it right there by making it anew, which keeps the processor busy for a
+  while. ffmpeg fetches the part, which has consequences: stopped, it begins again; the speed limit doesn't hold it
+  back; with a SOCKS proxy it is refused, as ffmpeg would connect without it. The file's name ends with the times,
+  and subtitles, chapters and SponsorBlock are left out, since they go by the whole video's times.
 - **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
   page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
   file. In the same places, and only when the link opens without signing in: what is shared with your

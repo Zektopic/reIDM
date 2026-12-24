@@ -445,7 +445,32 @@ enum AskMedia {
     Is(bool),
     /// A quality by its name: see [`reidm_core::pages::media_for`].
     Quality(String),
-    So(Media),
+    So(Box<AskSo>),
+}
+
+/// More than the quality: the fields of [`Media`], with the format named by a `quality`, or left out for
+/// the one set in Options.
+#[derive(Deserialize, Clone)]
+struct AskSo {
+    #[serde(default)]
+    quality: Option<String>,
+    #[serde(flatten)]
+    media: Media,
+}
+
+impl AskSo {
+    fn media(self, mgr: &Manager) -> anyhow::Result<Media> {
+        let mut m = self.media;
+        let by_name = match self.quality.as_deref() {
+            Some(q) => reidm_core::pages::media_for(q, &mgr.settings())?,
+            None if m.format.is_empty() => reidm_core::pages::default_media(&mgr.settings()),
+            None => return Ok(m),
+        };
+        m.format = by_name.format;
+        m.audio = m.audio.or(by_name.audio);
+        m.container = m.container.or(by_name.container);
+        Ok(m)
+    }
 }
 
 impl AskMedia {
@@ -455,7 +480,7 @@ impl AskMedia {
             AskMedia::Is(false) => None,
             AskMedia::Is(true) => Some(reidm_core::pages::default_media(&mgr.settings())),
             AskMedia::Quality(q) => Some(reidm_core::pages::media_for(&q, &mgr.settings())?),
-            AskMedia::So(m) => Some(m),
+            AskMedia::So(m) => Some(m.media(mgr)?),
         })
     }
 }
@@ -3073,10 +3098,16 @@ mod tests {
             ("/api/downloads/batch", serde_json::json!({ "urls": ["https://example.com/a.zip"], "later": true, "media": "720" }), None, None),
             ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": "mp3" }), Some("bestaudio/best".into()), None),
             ("/api/downloads", serde_json::json!({ "url": "https://example.com/a-lecture", "later": true, "media": true }), best.clone(), None),
+            // More than the quality, which may be named, or left as set in Options.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "part": { "from": "1:20" } } }), best.clone(), None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "quality": "mp3", "part": { "from": 80, "to": "3:05" } } }), Some("bestaudio/best".into()), None),
         ] {
             let got = added(post(path, body.clone()).await);
             assert_eq!((got.0, got.1.as_deref()), (format, name), "{path} {body}");
         }
+        let sound = post("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "quality": "mp3", "part": { "from": 80, "to": "3:05" } } })).await;
+        let media = s.mgr.get(sound["id"].as_u64().unwrap()).unwrap().request.media.unwrap();
+        assert_eq!((media.audio.as_deref(), media.part), (Some("mp3"), reidm_core::cut::Part::typed("1:20", "3:05", false).unwrap()));
         // The browser is getting a file from there (an answer reIDM can check against): that file.
         let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
         assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");

@@ -27,6 +27,10 @@ struct Videos {
     as_pages: bool,
     /// Into [`QUALITIES`].
     quality: usize,
+    /// Only the part between these times, for one video. As typed; empty for its beginning and its end.
+    from: String,
+    to: String,
+    exact: bool,
 }
 
 impl Videos {
@@ -37,12 +41,40 @@ impl Videos {
     }
 
     /// `media` for the service; null leaves a video to it, in the quality set in Options.
-    fn media(&self) -> serde_json::Value {
-        match QUALITIES[self.quality].1 {
+    fn media(&self) -> Result<serde_json::Value, String> {
+        let part = self.part()?;
+        Ok(match QUALITIES[self.quality].1 {
             _ if self.found == 0 => serde_json::Value::Null,
             _ if self.as_pages => false.into(),
+            q if part.is_some() => serde_json::json!({ "quality": q, "part": part }),
             q => q.into(),
+        })
+    }
+
+    fn part(&self) -> Result<Option<reidm_core::cut::Part>, String> {
+        if self.found != 1 || self.as_pages {
+            return Ok(None);
         }
+        reidm_core::cut::Part::typed(&self.from, &self.to, self.exact).map_err(|e| e.to_string())
+    }
+
+    /// Only a part of the one video there is.
+    fn part_row(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        egui::CollapsingHeader::new("Only a part of it").id_salt("add-part").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("From");
+                ui.add(egui::TextEdit::singleline(&mut self.from).hint_text("the beginning").desired_width(90.0));
+                ui.label("to");
+                ui.add(egui::TextEdit::singleline(&mut self.to).hint_text("the end").desired_width(90.0));
+                ui.checkbox(&mut self.exact, "Exactly (slow)").on_hover_text("Makes the part anew, which keeps the processor busy. Otherwise it is taken as it is, and may begin some seconds early.");
+            });
+            match self.part() {
+                Err(e) => {
+                    ui.label(RichText::new(e).color(p.err).size(12.0));
+                }
+                Ok(_) => label(ui, p, "Such as 1:20 or 1:02:03. Without the subtitles beside it, and begun again if you stop it. Needs ffmpeg."),
+            }
+        });
     }
 }
 
@@ -65,6 +97,9 @@ impl App {
                     });
                 });
             });
+            if count == 1 && !v.as_pages {
+                v.part_row(ui, p);
+            }
         }
         if v.playlist.is_some() {
             ui.horizontal(|ui| {
@@ -88,7 +123,7 @@ impl App {
         let videos_id = egui::Id::unique("add-videos");
         let mut videos = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Videos>(videos_id)));
         if videos.text != self.add.urls {
-            videos = Videos { quality: videos.quality, ..Videos::of(&self.add.urls) };
+            videos = Videos { quality: videos.quality, ..Videos::of(&self.add.urls) }; // the part was of another
         }
         let mut playlist = false;
         let dir = self.add.folder.dir.clone();
@@ -188,6 +223,11 @@ impl App {
             self.add = AddState::default();
         }
         ctx.data_mut(|d| d.insert_temp(videos_id, videos));
+        let media = match (media, submit) {
+            (Ok(m), _) => m,
+            (Err(e), Some(_)) => return self.toast(format!("The part of the video: {e}")),
+            (Err(_), None) => serde_json::Value::Null,
+        };
         if let Some(later) = submit {
             let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
             let dir = self.add.folder.chosen();
@@ -313,16 +353,19 @@ mod tests {
     #[test]
     fn the_dialog_tells_videos_from_files_and_says_what_to_do_with_them() {
         let one = Videos::of("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        assert_eq!((one.found, one.playlist.is_some(), one.media()), (1, false, serde_json::Value::Null), "in the quality set in Options");
-        assert_eq!(Videos { quality: 3, ..one.clone() }.media(), "720");
-        assert_eq!(Videos { as_pages: true, quality: 3, ..one }.media(), false);
+        assert_eq!((one.found, one.playlist.is_some(), one.media()), (1, false, Ok(serde_json::Value::Null)), "in the quality set in Options");
+        assert_eq!(Videos { quality: 3, ..one.clone() }.media().unwrap(), "720");
+        let part = Videos { from: "1:20".into(), ..one.clone() };
+        assert_eq!(part.media().unwrap(), serde_json::json!({ "quality": null, "part": { "from": "1:20" } }));
+        assert!(Videos { to: "1:10".into(), ..part.clone() }.media().is_err());
+        assert_eq!(Videos { as_pages: true, quality: 3, ..part }.media().unwrap(), false);
         for (name, quality) in QUALITIES {
             let s: reidm_core::Settings = serde_json::from_value(serde_json::json!({ "default_dir": "/d", "connections": 8 })).unwrap();
             assert!(quality.is_none_or(|q| pages::media_for(q, &s).is_ok()), "{name}");
         }
         let some = Videos::of("https://example.com/a.zip\nhttps://cdn.example/master.m3u8\nhttps://vimeo.com/1234");
         assert_eq!(some.found, 2);
-        assert_eq!(Videos { as_pages: true, ..Videos::of("https://example.com/a.zip") }.media(), serde_json::Value::Null, "no video, nothing said");
+        assert_eq!(Videos { as_pages: true, ..Videos::of("https://example.com/a.zip") }.media().unwrap(), serde_json::Value::Null, "no video, nothing said");
         let from_list = Videos::of("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc");
         assert!(from_list.found == 1 && from_list.playlist.is_some());
     }
