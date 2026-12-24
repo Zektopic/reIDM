@@ -637,6 +637,8 @@ Lists every option of the service, shows one, or sets it. The names are those of
 
 ```sh
 reidm options extract_then_trash on
+reidm options run_after /usr/bin/clamscan
+reidm options run_after_args -- --no-summary '{file}'
 reidm options torrent_leave_out '*.nfo' 'sample*'
 ```
 

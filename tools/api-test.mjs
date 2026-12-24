@@ -332,6 +332,23 @@ try {
   const leftOut = await cli(['headers', String(keyed), 'remove', 'x-key']);
   check('cli headers remove', leftOut.code === 0 && !(await cli(['headers', String(keyed)])).out.includes('X-Key'), leftOut.out);
 
+  // A program after each download, which only whoever has the token may choose.
+  const program = path.join(run, 'after.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho "$1|$2" > '${run}/after.out'\nexit 3\n`, { mode: 0o755 });
+  for (const [who, headers, want] of [['without the token', {}, 401], ['an extension', { Origin: 'chrome-extension://abcdefgh', 'X-Reidm-Token': token }, 403], ['a web page', { Origin: 'https://evil.example', 'X-Reidm-Token': token }, 403]]) {
+    const r = await fetch(`http://127.0.0.1:${UI}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ run_after: program }) });
+    check(`${who} cannot choose a program`, r.status === want, `${r.status}`);
+  }
+  check('nor is one by its name alone', (await api('POST', '/api/settings', { run_after: 'sh' })).status === 400);
+  const chosenProgram = await cli(['options', 'run_after', program]);
+  const chosenArgs = await cli(['options', 'run_after_args', '--', '--scan']);
+  check('cli options chooses it', chosenProgram.code === 0 && chosenArgs.code === 0, chosenProgram.out + chosenArgs.out);
+  const scanned = await done(await add({ url: `http://127.0.0.1:${SITE}/f.bin?scan`, filename: 'a b;c.bin' }));
+  const saidNo = await until('the program', async () => (await api('GET', '/api/downloads/rows')).body.rows.find((r) => r.id === scanned.id && r.program_said));
+  check('it is run with the file, and heard', fs.readFileSync(path.join(run, 'after.out'), 'utf8') === `--scan|${scanned.path}\n` && /exit code 3/.test(saidNo.program_said), JSON.stringify(saidNo));
+  await cli(['options', 'run_after', '']);
+  check('and off again', (await api('GET', '/api/settings')).body.run_after === '');
+
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
   const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
   await api('POST', `/api/downloads/${held}/pause`);

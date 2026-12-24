@@ -101,6 +101,9 @@ impl App {
                     if let Some(g) = gone {
                         row(ui, "", g.why().to_string());
                     }
+                    if let Some(said) = it.program_said.clone().filter(|_| it.status == Status::Done) {
+                        row(ui, "Your program", said);
+                    }
                     // The service says "the certificate of nas.lan …" where that is what stopped it.
                     if matches!(&it.status, Status::Failed(e) if e.contains("the certificate of ")) {
                         label(ui, p, "Certificate");

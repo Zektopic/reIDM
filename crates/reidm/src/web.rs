@@ -2207,6 +2207,11 @@ struct SettingsBody {
     /// Forget the ones there are (before adding).
     #[serde(default)]
     archive_passwords_forget: bool,
+    /// The program run for each finished download, by its full path; empty for none.
+    #[serde(default)]
+    run_after: Option<String>,
+    #[serde(default)]
+    run_after_args: Option<Vec<String>>,
     #[serde(default)]
     remote_access: Option<bool>,
     #[serde(default)]
@@ -2439,6 +2444,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
+    out["run_after"] = s.run_after.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into();
+    out["run_after_args"] = serde_json::json!(s.run_after_args);
     out["if_exists"] = serde_json::json!(s.if_exists);
     out["keep_server_date"] = s.keep_server_date.into();
     out["mark_downloads"] = s.mark_downloads.into();
@@ -2512,6 +2519,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
     });
     let patch = SettingsPatch {
         archive_passwords,
+        run_after: b.run_after.map(|p| std::path::PathBuf::from(p.trim())),
+        run_after_args: b.run_after_args,
         default_dir: dir,
         connections: b.connections,
         max_concurrent: b.max_concurrent,

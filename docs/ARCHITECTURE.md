@@ -408,6 +408,9 @@ What this does and doesn't protect against:
   endpoints, which can't tell a local program from the extension, and so could add downloads to
   your list — but not pause, remove or delete any. On a personal machine it doesn't arise; on a
   shared one, bear it in mind.
+- **A program after each download** (off by default) is chosen with the token only: `/ext/*`, remote control,
+  aria2 RPC and a restored backup have no way to it. Once chosen, whoever can add a download decides what
+  it is started with: a finished file and its name, as one argument, without a shell.
 - **Cookies.** The extension reads cookies only for the address it is handing over, only when it
   hands it over. reIDM keeps them with the download so it can resume, never returns them from
   the API, and never writes them into exports.

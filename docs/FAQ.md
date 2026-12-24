@@ -217,6 +217,8 @@ when you download from it, and gives them to reIDM on your computer.
 
 No. It marks each file as coming from the internet, as browsers do, so Windows and macOS warn you before
 a program runs. Your antivirus sees the files as usual.
+To have a scanner of your own look at each file, set it as
+[the program run after each download](USER_GUIDE.md#a-program-after-each-download).
 
 ## Looking after reIDM
 

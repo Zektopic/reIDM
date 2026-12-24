@@ -499,6 +499,12 @@ pub struct Settings {
     /// it never sent back over the API.
     #[serde(default)]
     pub archive_passwords: Vec<String>,
+    /// A program to run for each finished download, by its full path; see [`crate::after`].
+    #[serde(default)]
+    pub run_after: Option<PathBuf>,
+    /// Its arguments, with `{file}` for the file; without one, the file comes last.
+    #[serde(default)]
+    pub run_after_args: Vec<String>,
     /// Answer devices on the local network (a phone) on `remote_port`, after a password.
     #[serde(default)]
     pub remote_access: bool,
@@ -698,6 +704,8 @@ impl Settings {
             extract_archives: false,
             extract_then_trash: false,
             archive_passwords: Vec::new(),
+            run_after: None,
+            run_after_args: Vec::new(),
             remote_access: false,
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
@@ -823,6 +831,10 @@ impl Settings {
             bail!("that is more than 100 trackers: every torrent would ask each of them");
         }
         patch.archive_passwords.iter().flatten().try_for_each(|p| check_archive_password(p))?;
+        if patch.run_after.is_some() || patch.run_after_args.is_some() {
+            let args = patch.run_after_args.as_ref().unwrap_or(&self.run_after_args);
+            crate::after::check(patch.run_after.as_deref().unwrap_or(std::path::Path::new("")), args)?;
+        }
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
@@ -1059,6 +1071,12 @@ impl Settings {
                 }
             }
         }
+        if let Some(v) = patch.run_after {
+            self.run_after = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.run_after_args {
+            self.run_after_args = v.into_iter().filter(|a| !a.is_empty()).collect();
+        }
         if let Some(v) = patch.remote_access {
             self.remote_access = v;
         }
@@ -1242,6 +1260,11 @@ pub struct SettingsPatch {
     /// All of them: one left out is forgotten.
     #[serde(default)]
     pub archive_passwords: Option<Vec<String>>,
+    /// The program to run for each finished download; an empty path for none.
+    #[serde(default)]
+    pub run_after: Option<PathBuf>,
+    #[serde(default)]
+    pub run_after_args: Option<Vec<String>>,
     #[serde(default)]
     pub remote_access: Option<bool>,
     #[serde(default)]

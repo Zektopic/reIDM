@@ -200,7 +200,7 @@ async fn a_backup_made_to_do_harm_does_none() {
     v["downloads"][0]["path"] = "/nowhere/../../..\\..\\up.bin".into();
     list.1 = serde_json::to_vec(&v).unwrap();
     let options = files.iter_mut().find(|(n, _)| n == "settings.json").unwrap();
-    options.1 = br#"{ "remote_access": true, "aria2_rpc": true, "mark_downloads": false, "default_dir": "/nowhere/at/all", "temp_dir": "/nowhere", "proxy": { "mode": "manual", "host": "evil.example", "port": 1 } }"#.to_vec();
+    options.1 = br#"{ "remote_access": true, "aria2_rpc": true, "mark_downloads": false, "default_dir": "/nowhere/at/all", "temp_dir": "/nowhere", "run_after": "/bin/sh", "run_after_args": ["-c", "true"], "if_exists": "replace", "proxy": { "mode": "manual", "host": "evil.example", "port": 1 } }"#.to_vec();
     let f = db.0.join("evil.zip");
     packed(&f, &files);
     let before = b.settings();

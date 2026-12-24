@@ -143,6 +143,9 @@ impl Manager {
         if let Some(o) = others.iter().find(|i| busy(i)) {
             bail!("download {} is using {}", o.id, there.path.display());
         }
+        if self.runs_after().is_some_and(|(p, _)| p == there.path) {
+            bail!("{} is the program that is run after each download, which no download may replace", there.path.display());
+        }
         match Existing::at(&there.path) {
             Some(now) if (now.size, now.modified) == (there.size, there.modified) => std::fs::rename(from, &there.path),
             // Moved or deleted meanwhile: the name is free, unless something else takes it now.

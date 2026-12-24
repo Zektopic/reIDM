@@ -5,6 +5,7 @@
 //! connection is still working on — dynamic segmentation — so one slow connection does
 //! not decide how long the whole file takes.
 
+mod after;
 mod again;
 pub mod backup;
 mod carry_on;
@@ -486,6 +487,9 @@ pub struct Item {
     /// The file that had the name it was to have, until that is settled: see [`existing`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub there: Option<Existing>,
+    /// What the user's program had against the finished file; see [`after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_said: Option<String>,
 }
 
 impl Item {
@@ -850,6 +854,8 @@ struct Inner {
     /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
     /// added in the same moment get one number, and the second takes the first one's place.
     adding_torrent: tokio::sync::Mutex<()>,
+    /// Turns for the user's program, which is run for each finished download.
+    programs: tokio::sync::Semaphore,
     /// Held while a finished download takes another file's place.
     replacing: Mutex<()>,
     /// The torrent limits last given to the engine. Setting the same value again rebuilds the
@@ -1483,6 +1489,7 @@ impl Manager {
             torrents: Default::default(),
             adding_torrent: Default::default(),
             replacing: Mutex::default(),
+            programs: tokio::sync::Semaphore::new(after::AT_ONCE),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
@@ -2263,6 +2270,7 @@ impl Manager {
             retry: None,
             if_exists,
             there: there.and_then(|t| t.under(if_exists)),
+            program_said: None,
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -2485,6 +2493,7 @@ impl Manager {
         it.retry = None;
         it.moving = None;
         it.extracted = None;
+        it.program_said = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;
@@ -3236,6 +3245,9 @@ impl Manager {
                 Status::Failed(_) => me.0.stats.finished(false),
                 _ => {}
             }
+            // Counted before the download stops counting: there is no moment in between at which
+            // everything is done, and the computer may be shut down.
+            let under_way = Extracting::begin(&me);
             let removed = {
                 // Under both locks, so a Resume or Remove arriving now either sees the download
                 // still live (and leaves its request in `live`) or sees it stopped.
@@ -3291,8 +3303,10 @@ impl Manager {
             }
             me.save_now();
             me.pump();
+            // Not one that a scanner has something against.
+            let fine = done && me.run_after(id, &under_way).await;
             // An archive is extracted when it is done, if the settings say so.
-            if done && me.settings().extract_archives {
+            if fine && me.settings().extract_archives {
                 let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
                 if auto {
                     if let Err(e) = me.begin_extracting(id, None, false, true) {

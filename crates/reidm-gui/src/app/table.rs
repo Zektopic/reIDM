@@ -271,7 +271,7 @@ impl App {
                                     Col::Status => {
                                         row.col(|ui| {
                                             let gone = if it.status == Status::Done { self.files.gone(ctx, id, it.on_disk(), it.finished_at, now) } else { None };
-                                            let c = if gone.is_some() { p.warn } else { p.status_color(&it.status) };
+                                            let c = if gone.is_some() || it.status == Status::Done && it.program_said.is_some() { p.warn } else { p.status_color(&it.status) };
                                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                                             icons::dot(ui.painter(), dr, c);
                                             let n = it.connections;

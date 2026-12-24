@@ -535,6 +535,11 @@ impl App {
             }
             PickFor::MoveTo(ids) => self.move_to_folder(ids, dir),
             PickFor::TempDir => self.options.form.temp = dir,
+            PickFor::Program => {
+                if let Some(t) = self.options.form.more_text("run_after") {
+                    *t = dir;
+                }
+            }
             PickFor::TorrentDir => {
                 if let Some(d) = self.options.form.more_text("torrent_dir") {
                     *d = dir;

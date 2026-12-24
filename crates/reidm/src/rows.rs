@@ -82,6 +82,9 @@ pub struct Row<'a> {
     /// The file that had its name already, until somebody says what to do about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub there: Option<&'a reidm_core::Existing>,
+    /// What the user's program had against the finished file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_said: Option<&'a str>,
 }
 
 /// A torrent's summary, without its file list (which can run to tens of thousands of entries).
@@ -131,6 +134,7 @@ impl<'a> Row<'a> {
             extracted: it.extracted.as_ref(),
             moving: it.moving.as_ref(),
             there: it.there.as_ref().filter(|t| !t.replace),
+            program_said: it.program_said.as_deref(),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
                 info_hash: &t.info_hash,
                 name: &t.name,

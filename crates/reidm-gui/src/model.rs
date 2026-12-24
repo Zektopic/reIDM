@@ -137,6 +137,8 @@ pub struct Item {
     pub moving: Option<reidm_core::Relocation>,
     /// The file that had its name already, while nobody has said what to do about it.
     pub there: Option<reidm_core::Existing>,
+    /// What the program run after each download had against this one.
+    pub program_said: Option<String>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -203,6 +205,8 @@ struct RowWire {
     moving: Option<reidm_core::Relocation>,
     #[serde(default)]
     there: Option<reidm_core::Existing>,
+    #[serde(default)]
+    program_said: Option<String>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -250,6 +254,7 @@ impl From<RowWire> for Item {
             extracted: w.extracted,
             moving: w.moving,
             there: w.there,
+            program_said: w.program_said,
         }
     }
 }
@@ -349,6 +354,7 @@ impl Item {
                 (c.next().map(|f| format!("{}{}…", f.to_uppercase(), c.as_str())).unwrap_or_default(), String::new())
             }
             Status::Failed(e) => (self.status.label().to_string(), e.clone()),
+            Status::Done if self.program_said.is_some() => (tr("Problem reported").into(), self.program_said.clone().unwrap_or_default()),
             s => (s.label().to_string(), String::new()),
         }
     }

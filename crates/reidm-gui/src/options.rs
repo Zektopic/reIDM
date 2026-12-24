@@ -325,7 +325,7 @@ pub struct OptionsForm {
 
 /// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
 /// text, or a list of lines.
-pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "if_exists", "seed_hours", "seed_idle_minutes"];
+pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "if_exists", "run_after", "run_after_args", "seed_hours", "seed_idle_minutes"];
 
 /// One of [`MORE`]'s values, as edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -1191,7 +1191,7 @@ pub(crate) mod tests {
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true, "forget_finished_after_days": 0,
-            "extract_then_trash": false, "if_exists": "number", "archive_passwords": 2,
+            "extract_then_trash": false, "if_exists": "number", "run_after": "", "run_after_args": [], "archive_passwords": 2,
             "allowed_certificates": [{ "host": "nas.lan", "sha256": "ab", "added": 1 }],
             "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },

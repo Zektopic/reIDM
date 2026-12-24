@@ -840,6 +840,26 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
   land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
 
+## A program after each download
+
+Options › Advanced › **A program after each download** starts a program of yours for every download that
+finishes: a virus scanner, a script that sorts files. Give its full path, and its arguments one a line;
+`{file}` stands for the file, which comes last if you don't say where. Nothing is set to begin with.
+
+- `/usr/bin/clamscan` with `--no-summary`, or on Windows
+  `C:\Program Files\Windows Defender\MpCmdRun.exe` with `-Scan`, `-ScanType`, `3`, `-File`, `{file}`.
+- A script needs its first line (`#!/bin/sh`) and to be executable; on Windows name the program that runs it
+  (`powershell.exe`, `-File`, the script, `{file}`), since `.bat` and `.cmd` files are refused.
+
+It gets the finished file under its final name, after its checksum was checked and before an archive is
+extracted. If it ends with another code than 0, the status says *Problem reported*, Properties say what about,
+the archive is left as it is, and what the program said is in reIDM's log. The file itself is not touched. It may
+take ten minutes, two run at once, and the computer isn't shut down in the middle of it.
+
+No shell is involved, so a file's name can't give orders. Still, choose only a program you trust with
+files from anywhere, and one that other users of the computer can't change. It can be set here or with
+`reidm options run_after`, never from a phone, a browser or a backup.
+
 ## FTP
 
 `ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
