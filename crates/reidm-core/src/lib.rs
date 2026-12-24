@@ -2222,7 +2222,7 @@ impl Manager {
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
         // yt-dlp names a video only later, and a torrent gets a folder of its own.
-        let there = Some(dir.join(&hint)).filter(|_| req.media.is_none() && req.torrent.is_none()).and_then(|p| Existing::at(&p));
+        let there = (req.media.is_none() && req.torrent.is_none()).then(|| dir.join(&hint)).and_then(|p| Existing::at(&p));
         Ok(Prepared { there, key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
     }
 

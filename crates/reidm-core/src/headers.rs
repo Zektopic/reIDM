@@ -230,7 +230,7 @@ impl Manager {
         let it = self.get(id).ok_or_else(|| anyhow!("no such download {id}"))?;
         let show = |h: Header| {
             let secret = !is_harmless(&h.name.to_ascii_lowercase());
-            Shown { value: Some(h.value).filter(|_| !secret), name: h.name, secret }
+            Shown { value: (!secret).then_some(h.value), name: h.name, secret }
         };
         Ok(it.request.all().into_iter().map(show).collect())
     }
