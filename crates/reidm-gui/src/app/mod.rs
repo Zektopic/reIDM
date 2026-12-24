@@ -58,7 +58,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, folder_row, list_height, room_line, label, segment_map, window};
+use widgets::{later_buttons, accessible, folder_row, list_height, room_line, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {
@@ -197,6 +197,9 @@ pub struct App {
     there_answered: HashSet<u64>,
     there_all: bool,
     there_seen: usize,
+    /// What dropping rows in the list last asked of the service.
+    #[cfg(test)]
+    moved_beside: Option<(Vec<u64>, u64, bool)>,
 
     /// Links and files another program asked reIDM to open, waiting for their dialog.
     outside: std::collections::VecDeque<crate::opened::Opened>,
@@ -345,6 +348,8 @@ impl App {
             there_answered: Default::default(),
             there_all: false,
             there_seen: 0,
+            #[cfg(test)]
+            moved_beside: None,
             outside: Default::default(),
             outside_seen: None,
             update: None,

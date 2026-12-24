@@ -273,13 +273,14 @@ enum Cmd {
         /// `on` or `off`.
         action: Option<String>,
     },
-    /// The queues: list them, start or stop one now, make, change or delete one, or move a
-    /// download into one. Without a queue, `start` and `stop` mean *Download Later*.
+    /// The queues: list them, start or stop one now, make, change or delete one, move a download
+    /// into one, or change the order downloads start in. Without a queue, `start` and `stop` mean *Download Later*.
     Queue {
-        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete` or `move`.
+        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete`, `move` or `order`.
         action: Option<String>,
         /// The queue's name or number (`new`: its name); `move`: the download's number, then
-        /// the queue (`none` for no queue).
+        /// the queue (`none` for no queue); `order`: the download's number, then `top`, `up`, `down`,
+        /// `bottom`, `before OTHER` or `after OTHER`.
         args: Vec<String>,
         /// `new`/`set`: start the queue at this time of day (HH:MM); `off` for no start time.
         #[arg(long)]
@@ -1247,7 +1248,14 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
                 None => println!("download #{id} is in no queue now"),
             }
         }
-        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete or move"),
+        "order" => {
+            let (Some(id), Some(to)) = (first, args.get(1)) else { bail!("`reidm queue order DOWNLOAD top|up|down|bottom`, or `before OTHER` or `after OTHER`") };
+            let number = |s: &str| s.parse::<u64>().map_err(|_| anyhow::anyhow!("{s:?} is not a download number"));
+            let target = args.get(2).map(|t| number(t)).transpose()?;
+            api_post_empty(&format!("/api/downloads/{}/move", number(id)?), serde_json::json!({ "to": to, "target": target })).await?;
+            println!("download #{id} moved {to}{}", target.map(|t| format!(" #{t}")).unwrap_or_default());
+        }
+        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete, move or order"),
     }
     Ok(())
 }

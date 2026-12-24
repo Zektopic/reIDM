@@ -516,6 +516,7 @@ reidm queue new NAME [--start HH:MM] [--stop HH:MM] [--days DAYS] [--limit KIB_S
 reidm queue set QUEUE [the same options]
 reidm queue delete QUEUE                       # its downloads move to Download Later
 reidm queue move DOWNLOAD QUEUE                # QUEUE `none` takes it out of every queue
+reidm queue order DOWNLOAD top|up|down|bottom  # which starts first; or `before OTHER`, `after OTHER`
 ```
 
 `QUEUE` is a queue's name (any case) or its number, as `reidm queue` lists them; *Download Later*

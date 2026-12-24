@@ -220,6 +220,17 @@ try {
   await api('POST', `/api/downloads/${rs}/pause`);
   await api('DELETE', `/api/downloads/${rs}?purge=true`);
 
+  // Beside another one in the queue, a selection as a block.
+  const line = [];
+  for (const n of [1, 2, 3, 4]) line.push(await add({ url: `http://127.0.0.1:${SITE}/f.bin?line${n}`, later: true }));
+  const inLine = async () => { const all = (await api('GET', '/api/downloads')).body.filter((x) => line.includes(x.id)); return all.sort((a, b) => a.order - b.order).map((x) => line.indexOf(x.id) + 1).join(''); };
+  await api('POST', '/api/downloads/bulk', { ids: [line[3], line[0]], action: 'move', to: 'before', target: line[2] });
+  check('two are put before a third', (await inLine()) === '2143', await inLine());
+  const ordered = await cli(['queue', 'order', String(line[1]), 'after', String(line[2])]);
+  check('cli queue order', ordered.code === 0 && (await inLine()) === '1432', `${ordered.out} ${await inLine()}`);
+  check('beside nobody is refused', (await api('POST', `/api/downloads/${line[0]}/move`, { to: 'after' })).status === 400);
+  await api('POST', '/api/downloads/bulk', { ids: line, action: 'remove' });
+
   // 7. Remove with and without the file.
   const pu = await add({ url: `http://127.0.0.1:${SITE}/f.bin?purge` });
   const ipu = await done(pu);

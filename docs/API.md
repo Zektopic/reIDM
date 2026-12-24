@@ -353,6 +353,9 @@ downloads never wait in the queue, so they are stepped over); `top` and `bottom`
 after every other. The bulk call's `move` moves a selection as a block, in its own order: `up`
 on downloads 3 and 4 of 1–5 gives 1, 3, 4, 2, 5. Only the downloads that change place change.
 
+`before` and `after` (from 0.33) take a `"target"`, the number of another download, and put it, or a whole
+selection, right beside that one: `{ "to": "after", "target": 7 }`.
+
 ### Checksums
 
 #### `POST /api/downloads/{id}/verify`

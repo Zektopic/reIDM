@@ -540,7 +540,11 @@ started and stopped by its own schedule, with its own speed limit. Open **Queues
   *Downloads at the same time*, which always applies as well).
 - **Start now** / **Stop now** start or stop that queue alone.
 
-Put downloads in a queue with **Download later…** in Add URL (it lists your queues), or
+In the list, a small clock marks a download that waits for a queue: grey for *Download Later*, and in the
+queue's own colour, as in the sidebar, for the others. Point at it for the queue's name.
+
+Put downloads in a queue with **Download later…** in Add URL, *Add batch download* or the site grabber (it
+lists your queues; the one you chose last has a button of its own, *Download later: Night*), or
 right-click › **Move to** *a queue* (and **Move to Download Later**). Each queue has its own entry
 under QUEUES in the sidebar, with how many unfinished downloads it holds. A download that finishes
 leaves its queue.
@@ -548,6 +552,7 @@ leaves its queue.
 **Queue order.** Downloads waiting for a free slot start in the order of the queue, which you
 can change: right-click › **Move to the top**, **Move up**, **Move down**, **Move to the
 bottom**, or Ctrl+↑ / Ctrl+↓. Several selected downloads move together and keep their order.
+Or drag them: sorted by that place, a row dropped between two others goes there.
 View › *Show each download's place in the queue (#)* adds a column with it; click its header to
 sort by it.
 

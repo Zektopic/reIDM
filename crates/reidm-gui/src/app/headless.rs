@@ -518,6 +518,63 @@ fn a_file_of_the_same_name_is_asked_about_once_and_answered_for_all() {
 }
 
 #[test]
+fn a_row_dropped_between_two_others_asks_for_that_place_when_sorted_by_the_queue() {
+    let mut items = vec![row(1, "a.zip", "Paused", 0), row(2, "b.zip", "Paused", 0), row(3, "c.zip", "Paused", 0), row(4, "d.zip", "Done", 1000)];
+    for (it, o) in items.iter_mut().zip([10, 20, 30, 5]) {
+        it.order = Some(o);
+    }
+    let mut w = Window::new(items);
+    let drag = |w: &mut Window, from: &str, to: &str, dy: f32| {
+        let (a, b) = (w.at(from), w.at(to) + Vec2::new(0.0, dy));
+        w.frame(vec![Event::PointerMoved(a), Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        for i in 1..=4 {
+            w.frame(vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))]);
+        }
+        let hint = w.texts.iter().find(|(t, _)| t.contains("drop it")).map(|(t, _)| t.clone()).unwrap_or_default();
+        w.app.toast = None;
+        w.frame(vec![Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        hint
+    };
+    // By name, a place in the list says nothing of the queue: nothing is asked of the service.
+    let hint = drag(&mut w, "a.zip", "c.zip", 20.0);
+    assert!(hint.contains("Sort by #"), "{hint}");
+    assert!(w.app.moved_beside.is_none());
+    (w.app.sort, w.app.desc) = (SortKey::Queue, false);
+    w.settle();
+    let hint = drag(&mut w, "a.zip", "c.zip", 20.0);
+    assert!(hint.contains("between two others"), "{hint}");
+    assert_eq!(w.app.moved_beside.take(), Some((vec![1], 3, true)));
+    drag(&mut w, "c.zip", "a.zip", -4.0);
+    assert_eq!(w.app.moved_beside.take(), Some((vec![3], 1, false)));
+    // Upside down, below means earlier.
+    w.app.desc = true;
+    w.settle();
+    drag(&mut w, "c.zip", "a.zip", 20.0);
+    assert_eq!(w.app.moved_beside.take(), Some((vec![3], 1, false)));
+}
+
+#[test]
+fn download_later_offers_the_queue_chosen_last() {
+    let mut w = Window::new(four());
+    w.app.prefs.later_queue = Some(7);
+    let with = |w: &mut Window, queues: serde_json::Value| {
+        let mut s = w.app.snap.clone();
+        let mut service = crate::api::Service { version: "0".into(), settings: s.service.settings.clone(), ..Default::default() };
+        service.settings.as_mut().unwrap().queues = serde_json::from_value(queues).unwrap();
+        s.service = Arc::new(service);
+        w.app.snap = s;
+        w.settle();
+    };
+    w.app.add.open = true;
+    w.settle();
+    assert!(w.shows("Download later") && !w.shows("Download later: "), "no queues, one button");
+    with(&mut w, serde_json::json!([{ "id": 2, "name": "Night" }, { "id": 7, "name": "Weekend" }]));
+    assert!(w.shows("Download later: Weekend"));
+    with(&mut w, serde_json::json!([{ "id": 2, "name": "Night" }]));
+    assert!(w.shows("Download later: Download Later"), "that queue is gone");
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();

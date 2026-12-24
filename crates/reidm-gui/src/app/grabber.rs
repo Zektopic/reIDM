@@ -12,7 +12,10 @@ impl App {
         let mut scan = false;
         let mut export = false;
         let mut import = false;
-        let mut queue: Option<(Vec<(String, String)>, bool)> = None;
+        /// Addresses, each with its folder, and the queue they wait in if they do.
+        type Picked = (Vec<(String, String)>, Option<u32>);
+        let mut queue: Option<Picked> = None;
+        let (named, last) = (self.named_queues(), self.prefs.later_queue);
         let found = std::mem::take(&mut self.grab.found);
         let mut selected = std::mem::take(&mut self.grab.selected);
         let dir = self.grab.folder.dir.clone();
@@ -135,11 +138,13 @@ impl App {
                     let n = selected.iter().filter(|s| **s).count();
                     let chosen = || found.iter().zip(selected.iter()).filter(|(_, s)| **s).map(|(f, _)| (f.url.clone(), f.folder.clone())).collect::<Vec<_>>();
                     if ui.add_enabled(n > 0, egui::Button::new(format!("Download {n} selected"))).clicked() {
-                        queue = Some((chosen(), false));
+                        queue = Some((chosen(), None));
                     }
-                    if ui.add_enabled(n > 0, egui::Button::new(tr("Download later"))).clicked() {
-                        queue = Some((chosen(), true));
-                    }
+                    ui.add_enabled_ui(n > 0, |ui| {
+                        if let Some(q) = later_buttons(ui, &named, last) {
+                            queue = Some((chosen(), Some(q)));
+                        }
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(tr("Close")).clicked() {
                             self.show_grabber = false;
@@ -157,12 +162,14 @@ impl App {
         if scan {
             self.start_grab();
         }
-        if let Some((files, later)) = queue {
+        if let Some((files, into)) = queue {
+            let later = into.is_some();
+            self.remember_queue(into);
             let dir = self.grab.folder.chosen();
             if files.iter().any(|(_, folder)| !folder.is_empty()) {
-                self.queue_files(files, later, dir);
+                self.queue_files(files, later, into, dir);
             } else {
-                self.queue_urls(files.into_iter().map(|(url, _)| url).collect(), later, dir);
+                self.queue_urls(files.into_iter().map(|(url, _)| url).collect(), later, into, dir);
             }
         }
         if import {

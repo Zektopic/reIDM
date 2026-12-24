@@ -631,12 +631,32 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
 
 #[derive(Deserialize)]
 struct MoveBody {
-    /// `top`, `up`, `down` or `bottom`.
+    /// `top`, `up`, `down` or `bottom`; `before` or `after` the download `target`.
     to: String,
+    #[serde(default)]
+    target: Option<u64>,
 }
 
-fn parse_move(to: &str) -> Result<Move, String> {
-    Move::from_name(to).ok_or_else(|| format!("cannot move a download {to:?}: use top, up, down or bottom"))
+/// Where to, in the queue.
+#[derive(Clone, Copy)]
+enum Place {
+    To(Move),
+    Beside(u64, bool),
+}
+
+fn parse_move(to: &str, target: Option<u64>) -> Result<Place, String> {
+    match (to, target) {
+        ("before" | "after", Some(t)) => Ok(Place::Beside(t, to == "after")),
+        ("before" | "after", None) => Err(format!("move {to} which one? Give its number as \"target\"")),
+        _ => Move::from_name(to).map(Place::To).ok_or_else(|| format!("cannot move a download {to:?}: use top, up, down, bottom, before or after")),
+    }
+}
+
+fn move_to(mgr: &Manager, ids: &[u64], to: Place) -> anyhow::Result<()> {
+    match to {
+        Place::To(m) => mgr.move_in_queue(ids, m),
+        Place::Beside(target, after) => mgr.move_beside(ids, target, after),
+    }
 }
 
 /// Move a download in the queue.
@@ -644,7 +664,7 @@ async fn move_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Jso
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    let to = match parse_move(&b.to) {
+    let to = match parse_move(&b.to, b.target) {
         Ok(t) => t,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
@@ -652,7 +672,7 @@ async fn move_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Jso
         return not_found(id);
     }
     let mgr = app.mgr.clone();
-    match blocking(move || mgr.move_in_queue(&[id], to)).await {
+    match blocking(move || move_to(&mgr, &[id], to)).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -690,6 +710,8 @@ struct BulkBody {
     /// For `move`: where to.
     #[serde(default)]
     to: Option<String>,
+    #[serde(default)]
+    target: Option<u64>,
     /// For `relocate`: the folder, as a full path.
     #[serde(default)]
     dir: Option<std::path::PathBuf>,
@@ -713,13 +735,13 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
     let known: std::collections::HashSet<u64> = blocking(move || mgr.get_many(&ids).into_iter().filter(|(_, it)| it.is_some()).map(|(id, _)| id).collect()).await;
     if action == "move" {
         // One move of the whole selection, so a block keeps its order.
-        let to = match parse_move(b.to.as_deref().unwrap_or("")) {
+        let to = match parse_move(b.to.as_deref().unwrap_or(""), b.target) {
             Ok(t) => t,
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
         let present: Vec<u64> = b.ids.iter().copied().filter(|id| known.contains(id)).collect();
         let mgr = app.mgr.clone();
-        let moved = blocking(move || mgr.move_in_queue(&present, to)).await.map_err(|e| format!("{e:#}"));
+        let moved = blocking(move || move_to(&mgr, &present, to)).await.map_err(|e| format!("{e:#}"));
         let results: Vec<serde_json::Value> = b
             .ids
             .iter()

@@ -231,6 +231,23 @@ impl App {
     }
 
     /// Ask first, with the count: this empties the history, with no undo.
+    /// Dropped in the list, sorted by the queue: right before or after another one.
+    pub(super) fn move_beside(&mut self, ids: Vec<u64>, target: u64, after: bool) {
+        let ids: Vec<u64> = self.vm.queue.iter().copied().filter(|id| ids.contains(id)).collect();
+        if ids.is_empty() || ids.contains(&target) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.moved_beside = Some((ids.clone(), target, after));
+        }
+        self.cmd.run(move |c| {
+            let to = if after { "after" } else { "before" };
+            let r: Result<serde_json::Value, String> = c.post_json("/api/downloads/bulk", serde_json::json!({ "action": "move", "to": to, "target": target, "ids": ids }));
+            r.err().and_then(|e| reply(move |app: &mut App| app.toast(format!("Could not move them: {e}"))))
+        });
+    }
+
     pub(super) fn delete_completed(&mut self) {
         let done: Vec<u64> = self.snap.items.iter().filter(|i| i.status == Status::Done).map(|i| i.id).collect();
         if done.is_empty() {
@@ -347,17 +364,17 @@ impl App {
     }
 
     /// Queue every URL in a line- or file-shaped list, and say what happened.
-    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool, dir: Option<String>) {
+    pub(super) fn queue_urls(&mut self, urls: Vec<String>, later: bool, into: Option<u32>, dir: Option<String>) {
         if urls.is_empty() {
             return self.toast("No URLs to add");
         }
-        self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later }), later, None);
+        self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into }), later, None);
     }
 
     /// Files of a whole folder, each into its folder.
-    pub(super) fn queue_files(&mut self, files: Vec<(String, String)>, later: bool, dir: Option<String>) {
+    pub(super) fn queue_files(&mut self, files: Vec<(String, String)>, later: bool, into: Option<u32>, dir: Option<String>) {
         let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder)| serde_json::json!({ "url": url, "folder": folder })).collect();
-        self.queue_batch(serde_json::json!({ "items": items, "dir": dir, "later": later }), later, None);
+        self.queue_batch(serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": into }), later, None);
     }
 
     /// `typed`: the Add URL dialog this came from, to go back to if the service refuses it all.
@@ -378,6 +395,14 @@ impl App {
                 }
             })
         });
+    }
+
+    /// *Download later* offers this queue first from now on.
+    pub(super) fn remember_queue(&mut self, into: Option<u32>) {
+        if into.is_some() && into != self.prefs.later_queue {
+            self.prefs.later_queue = into;
+            self.prefs.save();
+        }
     }
 
     /// The service took downloads into this folder: it is offered again.
@@ -456,7 +481,7 @@ impl App {
                 if reidm_core::metalink::is_metalink(&text) {
                     return self.queue_batch(serde_json::json!({ "data": text }), false, None);
                 }
-                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
+                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None, None);
             }
             Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
         }

@@ -86,6 +86,7 @@ impl App {
         let mut submit: Option<bool> = None; // Some(later)
         // With named queues, Download later offers each of them.
         let named = self.named_queues();
+        let last = self.prefs.later_queue;
         let mut into: Option<u32> = None;
         // Kept with the window's other state between frames, and forgotten with the addresses.
         let videos_id = egui::Id::unique("add-videos");
@@ -169,24 +170,8 @@ impl App {
                 if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { tr("Start all") } else { tr("Start download") }).strong())).clicked() {
                     submit = Some(false);
                 }
-                if named.is_empty() {
-                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new(tr("Download later"))).on_hover_text("Add to the scheduled queue without starting").clicked() {
-                        submit = Some(true);
-                    }
-                } else {
-                    ui.menu_button(tr("Download later…"), |ui| {
-                        if ui.button(tr("Download Later")).clicked() {
-                            submit = Some(true);
-                            ui.close();
-                        }
-                        for (q, name) in &named {
-                            if ui.button(name).clicked() {
-                                submit = Some(true);
-                                into = Some(*q);
-                                ui.close();
-                            }
-                        }
-                    });
+                if let Some(q) = later_buttons(ui, &named, last) {
+                    (submit, into) = (Some(true), Some(q));
                 }
                 if ui.add_sized(Vec2::new(80.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                     self.add.open = false;
@@ -201,6 +186,7 @@ impl App {
             self.add = AddState::default();
         }
         ctx.data_mut(|d| d.insert_temp(videos_id, videos));
+        self.remember_queue(into);
         if let Some(later) = submit {
             let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
             let dir = self.add.folder.chosen();
@@ -256,6 +242,8 @@ impl App {
         let room = self.room_in(ctx, Some(&dir));
         let mut open = true;
         let mut submit: Option<bool> = None;
+        let (named, last) = (self.named_queues(), self.prefs.later_queue);
+        let mut into = None;
         window("Add batch download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(560.0);
             label(ui, p, "Address with an asterisk (*) where the number or letter goes");
@@ -301,16 +289,19 @@ impl App {
                 if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Start all")).strong())).clicked() {
                     submit = Some(false);
                 }
-                if ui.add_enabled(ok, egui::Button::new(tr("Download later"))).clicked() {
-                    submit = Some(true);
-                }
+                ui.add_enabled_ui(ok, |ui| {
+                    if let Some(q) = later_buttons(ui, &named, last) {
+                        (submit, into) = (Some(true), Some(q));
+                    }
+                });
                 if ui.button(tr("Cancel")).clicked() {
                     self.batch.open = false;
                 }
             });
         });
         if let (Some(later), Ok(urls)) = (submit, preview) {
-            self.queue_urls(urls, later, self.batch.folder.chosen());
+            self.remember_queue(into);
+            self.queue_urls(urls, later, into, self.batch.folder.chosen());
             self.batch = BatchState::default();
         }
         if !open {
