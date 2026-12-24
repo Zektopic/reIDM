@@ -128,7 +128,7 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   # It has ended, and something it started still holds its output.
   held) echo "REIDM-NAME $file"; printf 'video' > "$file"; echo "REIDM-FILE $file"; sleep 30 & exit 0 ;;
   # An ffmpeg that doesn't run is none: the two parts stay apart, and that is only a warning.
-  apart) case " $* " in *" --ffmpeg-location "*) ;; *) exit 1 ;; esac
+  apart) case " $* " in *" --ffmpeg-location "*) ;; *) echo "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to --abort-on-error" >&2; exit 1 ;; esac
          ff=$(printf '%s\n' "$@" | grep -A1 -x -e --ffmpeg-location | tail -1); [ -d "$ff" ] && ff="$ff/ffmpeg"
          if ! "$ff" -version > /dev/null 2>&1; then
            echo "WARNING: You have requested merging of multiple formats but ffmpeg is not installed. The formats won't be merged" >&2; exit 0
@@ -716,7 +716,7 @@ async fn an_ffmpeg_that_does_not_run_is_replaced_or_named() {
     assert!(!own.exists(), "the damaged one is gone");
     // Another is fetched on Windows only: here it is the computer's, if there is one.
     let Status::Failed(why) = it.status else { return };
-    assert!(why.contains("ffmpeg doesn't run"), "{why}");
+    assert!(why.contains("ffmpeg doesn't run") || why.contains("install ffmpeg"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
