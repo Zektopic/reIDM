@@ -17,13 +17,14 @@ reidm <command> [options]
 | [`backup`](#backup), [`restore`](#restore) | yes | everything in one file, to keep or for another computer |
 | [`export`](#export) | no¹ | write the list as addresses, or whole (`--full`) |
 | [`list`](#list) | no¹ | show the downloads |
-| [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
+| [`pause`, `resume`, `keep`, `rm`](#pause-resume-keep-rm) | yes | control one download |
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`headers`](#headers) | yes | see, change or paste the headers a download is asked with |
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`category`](#category) | yes | types of files and their folders, your own among them |
 | [`rule`](#rule) | yes | folders and queues by site and name |
 | [`sign-in`](#sign-in) | yes | user names and passwords for sites that ask for them |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
@@ -32,7 +33,7 @@ reidm <command> [options]
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
-| [`folder`](#folder) | yes | a whole "Index of" page or FTP folder, with the folders in it |
+| [`folder`](#folder) | yes | a whole "Index of" page, FTP folder or public Google Drive folder, with the folders in it |
 | [`extension`](#extension) | no | print the browser extension's folder |
 | [`ui`](#ui) | starts it | open the web view |
 | [`model`](#model) | yes | download an AI model from Hugging Face |
@@ -264,7 +265,7 @@ reads the list as last saved instead.
 reidm backup FILE [--unfinished]
 ```
 
-The list, options, queues, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
+The list, options, queues, categories, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
 have so far too. Passwords, tokens and cookies are left out, as are the options that belong to one computer
 (proxy, remote control, aria2 RPC). An existing file is never overwritten.
 
@@ -275,7 +276,7 @@ reidm restore FILE [--list-only]
 ```
 
 Adds a backup's downloads to the list, the unfinished ones paused; nothing in the list is replaced. Its
-options replace those here, queues, rules and feeds are added, unless `--list-only` is given.
+options replace those here, queues, categories, rules and feeds are added, unless `--list-only` is given.
 
 ### `export`
 
@@ -299,15 +300,17 @@ reidm export | wc -l
 
 ## Controlling downloads
 
-### `pause`, `resume`, `rm`
+### `pause`, `resume`, `keep`, `rm`
 
 ```text
 reidm pause ID
 reidm resume ID
+reidm keep ID
 reidm rm ID [--purge [--for-good]]
 ```
 
-`resume` continues a paused or failed download from where it stopped. `rm` takes it off the
+`resume` continues a paused or failed download from where it stopped. `keep` ends the recording of something live, and
+makes what there is of it the finished download. `rm` takes it off the
 list and deletes what an unfinished download has so far (its `.reidm` file). A finished file stays,
 unless you add `--purge`, which moves it to the Trash (the Recycle Bin), or `--purge --for-good`, which
 deletes it outright. Each says what it
@@ -415,18 +418,34 @@ reidm cookies except tracker.example
 reidm cookies all|none
 ```
 
+### `category`
+
+```text
+reidm category                          # every category, its folder and its types
+reidm category set NAME [--types LIST] [--dir FOLDER]
+reidm category remove NAME
+```
+
+A category of your own has a name, the extensions of the files in it, and a folder: the one of its name under
+the download folder, unless `--dir` says another. For one of reIDM's, `--types` are further ones besides its own.
+
+```sh
+reidm category set CAD --types step,iges,stl
+reidm category set Video --types braw,r3d
+```
+
 ### `rule`
 
 ```text
 reidm rule                          # the rules, numbered
-reidm rule add [--site SITE] [--name PATTERN] [--dir FOLDER] [--queue QUEUE] [--at N]
+reidm rule add [--site SITE] [--name PATTERN] [--dir FOLDER | --category NAME] [--queue QUEUE] [--at N]
 reidm rule remove N
 ```
 
 The first rule that fits a new download decides its folder and queue; what none fits is sorted by type as
 ever. `--site` is where the file is or the page it came from, subdomains included; `--name` a pattern such as
-`*S??E??*` (in quotes, or the shell reads it) or a word that is in the name. A rule with neither `--dir` nor
-`--queue` is an exception to those below it.
+`*S??E??*` (in quotes, or the shell reads it) or a word that is in the name. `--category` sends it to
+that category's folder, whatever its type. A rule with neither a folder nor `--queue` is an exception to those below it.
 
 ```console
 $ reidm rule add --site uni.example --dir ~/Study
@@ -749,7 +768,8 @@ that need you signed in, show little; the browser extension's *Resource grabber*
 reidm folder URL [--depth N] [--add] [--dir DIR] [--later] [--queue QUEUE]
 ```
 
-A whole folder: a server's "Index of" page, or an `ftp://` or `ftps://` address. Lists every file in it and
+A whole folder: a server's "Index of" page, an `ftp://` or `ftps://` address, or a Google Drive folder shared with
+everybody who has the link. Lists every file in it and
 in the folders below, and with `--add` downloads them into the same folders inside `--dir` (or reIDM's
 download folder). It never looks above the address or on another site.
 

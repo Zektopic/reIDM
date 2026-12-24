@@ -471,12 +471,14 @@ impl App {
         let defaults: Vec<String> = self.options.form.folders.iter().map(|(n, _)| self.default_folder(n)).collect();
         let sort = self.options.form.sort;
         let mut pick: Option<(&'static str, String)> = None;
-        egui::Grid::new("folders").num_columns(4).spacing(Vec2::new(8.0, 6.0)).show(ui, |ui| {
+        let further = &mut self.options.form.further;
+        egui::Grid::new("folders").num_columns(5).spacing(Vec2::new(8.0, 6.0)).show(ui, |ui| {
             for ((name, dir), default) in self.options.form.folders.iter_mut().zip(&defaults) {
                 let name: &'static str = name;
                 let on = sort || name == "General";
                 ui.add_enabled_ui(on, |ui| ui.label(if name == "General" { "Everything else" } else { name }));
-                ui.add_enabled_ui(on, |ui| ui.add_sized(Vec2::new(330.0, 22.0), egui::TextEdit::singleline(dir).hint_text(default.as_str())));
+                let width = if further.is_some() { 230.0 } else { 330.0 };
+                ui.add_enabled_ui(on, |ui| ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(dir).hint_text(default.as_str())));
                 if ui.add_enabled(on, egui::Button::new(tr("Browse…"))).clicked() {
                     let start = if dir.is_empty() { default.clone() } else { dir.clone() };
                     pick = Some((name, start));
@@ -484,18 +486,67 @@ impl App {
                 if ui.add_enabled(!dir.is_empty(), egui::Button::new(tr("Default"))).on_hover_text("Back to the folder under the download folder").clicked() {
                     dir.clear();
                 }
+                if let (Some((_, types)), Some(c)) = (further.iter_mut().flatten().find(|(n, _)| *n == name), reidm_core::category::ALL.iter().find(|c| c.name() == name)) {
+                    ui.add_sized(Vec2::new(100.0, 22.0), egui::TextEdit::singleline(types).hint_text("further types")).on_hover_text(format!("Filed here besides: {}", c.extensions().join(", ")));
+                }
                 ui.end_row();
             }
         });
         if let Some((name, start)) = pick {
             self.picker.open(&self.ctx, PickFor::CategoryDir(name), Ask::Folder { start });
         }
+        self.own_categories_part(ui, p);
         self.rules_part(ui, p);
+    }
+
+    /// The user's own categories.
+    fn own_categories_part(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let start = self.options.form.dir.clone();
+        let base = std::path::PathBuf::from(&start);
+        let Some(list) = &mut self.options.form.own else { return };
+        section(ui, "Your own categories");
+        let (mut drop, mut pick, mut renamed) = (None, None, None);
+        if !list.is_empty() {
+            egui::Grid::new("own-categories").num_columns(4).spacing(Vec2::new(6.0, 6.0)).show(ui, |ui| {
+                for (i, c) in list.iter_mut().enumerate() {
+                    let old = c.name.clone();
+                    if ui.add_sized(Vec2::new(110.0, 22.0), egui::TextEdit::singleline(&mut c.name).hint_text("name")).changed() {
+                        renamed = Some((old, c.name.clone()));
+                    }
+                    ui.add_sized(Vec2::new(170.0, 22.0), egui::TextEdit::singleline(&mut c.types).hint_text("types: step, iges, stl"));
+                    let default = base.join(c.name.trim()).display().to_string();
+                    ui.add_sized(Vec2::new(200.0, 22.0), egui::TextEdit::singleline(&mut c.folder).hint_text(default));
+                    ui.horizontal(|ui| {
+                        if ui.button("…").on_hover_text("Choose the folder").clicked() {
+                            pick = Some((i, if c.folder.is_empty() { start.clone() } else { c.folder.clone() }));
+                        }
+                        if ui.button(tr("Remove")).clicked() {
+                            drop = Some(i);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(i) = drop {
+            list.remove(i);
+        }
+        if ui.button("Add a category…").clicked() {
+            list.push(Default::default());
+        }
+        caption(ui, p, "Shown in the sidebar with the others. A type listed here is taken from the category that had it. Files downloaded already stay where they are.");
+        if let Some((old, new)) = renamed {
+            self.options.form.renamed(&old, &new);
+        }
+        if let Some((i, start)) = pick {
+            self.picker.open(&self.ctx, PickFor::OwnDir(i), Ask::Folder { start });
+        }
     }
 
     /// Folders and queues by site and name.
     fn rules_part(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let (queues, start) = (self.named_queues(), self.options.form.dir.clone());
+        let categories = if self.options.form.own.is_some() { self.options.form.category_names() } else { Vec::new() };
         let Some(list) = &mut self.options.form.rules else { return };
         section(ui, "Rules by site and name");
         let (mut drop, mut up, mut pick) = (None, None, None);
@@ -504,10 +555,20 @@ impl App {
                 for (i, r) in list.iter_mut().enumerate() {
                     ui.add_sized(Vec2::new(110.0, 22.0), egui::TextEdit::singleline(&mut r.site).hint_text("any site"));
                     ui.add_sized(Vec2::new(100.0, 22.0), egui::TextEdit::singleline(&mut r.name).hint_text("any name"));
-                    ui.add_sized(Vec2::new(150.0, 22.0), egui::TextEdit::singleline(&mut r.folder).hint_text("folder by type"));
-                    if ui.button("…").on_hover_text("Choose the folder").clicked() {
-                        pick = Some((i, if r.folder.is_empty() { start.clone() } else { r.folder.clone() }));
-                    }
+                    ui.add_sized(Vec2::new(150.0, 22.0), egui::TextEdit::singleline(&mut r.folder).hint_text("folder by type")).on_hover_text("A folder, or a category's name");
+                    ui.menu_button("…", |ui| {
+                        if ui.button("Choose the folder…").clicked() {
+                            let own = r.folder.is_empty() || categories.contains(&r.folder);
+                            pick = Some((i, if own { start.clone() } else { r.folder.clone() }));
+                            ui.close();
+                        }
+                        for c in &categories {
+                            if ui.button(c).clicked() {
+                                r.folder = c.clone();
+                                ui.close();
+                            }
+                        }
+                    });
                     let name = |q: u32| if q == 1 { tr("Download Later").to_string() } else { queues.iter().find(|(id, _)| *id == q).map_or_else(|| format!("queue {q}"), |(_, n)| n.clone()) };
                     egui::ComboBox::from_id_salt(("rule-queue", i)).width(100.0).selected_text(r.queue.map_or("at once".into(), name)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut r.queue, None, "at once");
@@ -536,7 +597,7 @@ impl App {
         if ui.button("Add a rule…").clicked() {
             list.push(Default::default());
         }
-        caption(ui, p, "The first rule that fits a new download decides, before sorting by type. Site: example.com, its subdomains included; where the file is, or the page it came from. Name: *S??E??* or a word in it. A queue makes it wait there. One with neither folder nor queue is an exception to those below.");
+        caption(ui, p, "The first rule that fits a new download decides, before sorting by type. Site: example.com, its subdomains included; where the file is, or the page it came from. Name: *S??E??* or a word in it. A queue makes it wait there. One with neither folder nor queue is an exception to those below. Instead of a folder, … offers a category, whose folder it then is.");
         if let Some((i, start)) = pick {
             self.picker.open(&self.ctx, PickFor::RuleDir(i), Ask::Folder { start });
         }

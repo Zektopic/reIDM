@@ -177,6 +177,11 @@ impl Manager {
     }
 }
 
+/// Fill `b` with bytes nobody can guess.
+pub(crate) fn random(b: &mut [u8]) -> Result<()> {
+    provider().secure_random.fill(b).map_err(|e| anyhow::anyhow!("no random numbers: {e:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

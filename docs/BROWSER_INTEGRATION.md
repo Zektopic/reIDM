@@ -153,12 +153,13 @@ with the browser until you open reIDM — the popup's **Start reIDM** button tri
 ### In Firefox
 
 Firefox has no `onDeterminingFilename`, the Chromium API that lets the extension decide a
-download's name before it starts. Firefox downloads are therefore caught as they are created and
-paused as quickly as the browser allows: the dialog asks as usual, reIDM cancels the browser's
-copy when it takes the file, and if reIDM doesn't, Firefox goes on with it — from where it was, or
-from the start when it had been paused before its first bytes, as it usually is. A link that works
-only once doesn't survive that: use Alt+click for one that reIDM can't take. A very small file may finish
-before the pause lands; the browser then keeps that one. Links you click, the right-click menu,
+download's name before it starts, and a pause there usually ends the download. Firefox downloads are
+therefore looked at first: while Firefox downloads the file, reIDM asks the server whether it can have it
+too (`/ext/look`). If not — a link that works only once, a server that allows one connection — Firefox's
+download goes on untouched. Only then is it paused, the dialog asks as usual, and reIDM cancels the browser's
+copy when it takes the file; should it fail after all, Firefox goes on with it, from where it was or from the
+start. A file that has arrived by then, in a second or so, is the browser's. (With a reIDM before 0.33
+the download is paused at once, and a link that works only once is lost.) Links you click, the right-click menu,
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).
 
@@ -185,6 +186,7 @@ the computer's memory.
 | Sites on your never-capture list | your choice |
 | Sites paused from the popup, until the browser closes | your choice, for a while |
 | Incognito windows, unless enabled | reIDM keeps a history of what it downloaded |
+| Magnet links and `.torrent` files, while torrents are switched off in reIDM (Options › Torrents) | reIDM would refuse them |
 | Anything smaller than the minimum size, if you set one | your choice |
 
 ## The toolbar popup

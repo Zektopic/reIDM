@@ -10,6 +10,7 @@
 //! computer has them, and every size is checked against what is really in the file.
 
 use super::*;
+use crate::category::OwnCategory;
 use crate::listfile::{self, ImportReport, ListFile};
 use std::io::{Read, Write};
 use zip::write::SimpleFileOptions;
@@ -47,6 +48,8 @@ struct Part {
 struct Lists {
     default_dir: Option<PathBuf>,
     category_dirs: BTreeMap<Category, PathBuf>,
+    categories: Vec<OwnCategory>,
+    category_types: BTreeMap<Category, Vec<String>>,
     queues: Vec<QueueDef>,
     rules: Vec<rules::Rule>,
     feeds: Vec<feeds::FeedDef>,
@@ -131,7 +134,7 @@ impl Manager {
         z.start_file(LIST, packed)?;
         z.write_all(&serde_json::to_vec_pretty(&list)?)?;
 
-        let mut lists = Lists { default_dir: Some(s.default_dir.clone()), category_dirs: s.category_dirs.clone(), queues: s.queues.clone(), rules: s.rules.clone(), feeds: s.feeds.clone() };
+        let mut lists = Lists { default_dir: Some(s.default_dir.clone()), category_dirs: s.category_dirs.clone(), categories: s.categories.clone(), category_types: s.category_types.clone(), queues: s.queues.clone(), rules: s.rules.clone(), feeds: s.feeds.clone() };
         for f in &mut lists.feeds {
             if let Some(bare) = listfile::without_password(&f.url) {
                 f.url = bare;
@@ -314,9 +317,22 @@ impl Manager {
         // A folder this computer doesn't have becomes one of that name among the downloads.
         let downloads = patch.default_dir.clone().unwrap_or(mine.default_dir.clone());
         let folder = |d: PathBuf| if here(&d) { Some(d) } else { listfile::name_of(&d).map(|n| downloads.join(sanitize_filename(&n))) };
+        // Categories by name, like the queues; a type that has its place here keeps it.
+        let (mut own, mut further) = (mine.categories.clone(), mine.category_types.clone());
+        let mut taken: HashSet<String> = own.iter().flat_map(|c| &c.extensions).chain(further.values().flatten()).cloned().collect();
+        for c in lists.categories.into_iter().map(OwnCategory::tidy) {
+            if !own.iter().any(|m| m.name.eq_ignore_ascii_case(&c.name)) {
+                let extensions = c.extensions.iter().filter(|e| taken.insert((*e).clone())).cloned().collect();
+                own.push(OwnCategory { extensions, folder: c.folder.clone().filter(here), ..c });
+            }
+        }
+        for (c, types) in crate::category::tidy_types(lists.category_types) {
+            further.entry(c).or_default().extend(types.into_iter().filter(|e| taken.insert(e.clone())));
+        }
+        let named = |n: &String| crate::category::ALL.iter().map(|c| c.name()).chain(own.iter().map(|c| c.name.as_str())).any(|c| c.eq_ignore_ascii_case(n));
         let mut rules = mine.rules.clone();
         for r in lists.rules {
-            let r = rules::Rule { folder: r.folder.and_then(folder), queue: r.queue.and_then(|q| number.get(&q).copied()), ..r };
+            let r = rules::Rule { folder: r.folder.and_then(folder), category: r.category.filter(named), queue: r.queue.and_then(|q| number.get(&q).copied()), ..r };
             if !rules.contains(&r) {
                 rules.push(r);
             }
@@ -330,6 +346,7 @@ impl Manager {
             }
         }
         (patch.queues, patch.rules, patch.feeds) = (Some(queues), Some(rules), Some(feeds));
+        (patch.categories, patch.category_types) = (Some(own), Some(further));
         self.update_settings(patch).context("the backup's options were not taken over")
     }
 }

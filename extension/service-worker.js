@@ -204,15 +204,21 @@ const STATUS_KEY = 'reidm-status';
  *  stored "up" left by the previous session. Without this, `publishStatus` compares against an
  *  in-memory status that is already `false` and never writes the correction. */
 let publishedUp = null;
+/** What content scripts are told, as text to compare: that it is up, and that it takes no torrents. */
+const forPages = (s) => JSON.stringify({ up: !!s.up, torrents: s.torrents === false ? false : undefined });
 const statusSeeded = Promise.all([chrome.storage.local.get(STATUS_KEY), chrome.storage.session.get(STATUS_KEY)])
   .then(([shared, own]) => {
     if (publishedUp !== null) return; // this worker has found out for itself meanwhile
-    const { up, ...more } = shared[STATUS_KEY] || {};
+    const { up, torrents, ...more } = shared[STATUS_KEY] || {};
     // Versions before 1.11 left the folders there as well: that is written over.
-    if (typeof up === 'boolean' && !Object.keys(more).length) publishedUp = up;
-    status = { ...status, ...own[STATUS_KEY], up: !!up };
+    if (typeof up === 'boolean' && !Object.keys(more).length) publishedUp = forPages({ up, torrents });
+    status = { ...status, ...own[STATUS_KEY], up: !!up, torrents };
   })
   .catch(() => {});
+
+/** Torrents are switched off in reIDM: magnet links and .torrent files are the browser's. One that doesn't
+ *  say takes them. */
+const torrentsOff = () => status.torrents === false;
 
 /** Every write to `storage.local` wakes the `storage.onChanged` listener of every content
  *  script in every frame of every tab, so the status is written only when it changes. */
@@ -220,10 +226,11 @@ function publishStatus(next) {
   const same = JSON.stringify({ ...status, up: 0 }) === JSON.stringify({ ...next, up: 0 });
   status = next;
   if (!same) chrome.storage.session.set({ [STATUS_KEY]: status }).catch(() => {});
-  if (status.up === publishedUp) return;
-  publishedUp = status.up;
+  const pages = forPages(status);
+  if (pages === publishedUp) return;
+  publishedUp = pages;
   stats.statusWrites++;
-  chrome.storage.local.set({ [STATUS_KEY]: { up: status.up } }).catch(() => {});
+  chrome.storage.local.set({ [STATUS_KEY]: JSON.parse(pages) }).catch(() => {});
 }
 
 /** Ask reIDM how it is. `port` tests another port without adopting it (the options page). */
@@ -235,10 +242,10 @@ async function ping(port) {
     const r = await fetch(api(`/ext/ping?v=${encodeURIComponent(VERSION)}`, other ? port : settings.port), { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) return null;
     const info = await r.json();
-    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, videoName: !!info.video_name, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [] });
+    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, videoName: !!info.video_name, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [], torrents: info.torrents !== false });
     return info;
   } catch {
-    if (!other) publishStatus({ up: false, version: null });
+    if (!other) publishStatus({ up: false, version: null, torrents: status.torrents });
     return null;
   } finally {
     clearTimeout(t);
@@ -258,11 +265,11 @@ async function post(path, body, timeoutMs = ADD_TIMEOUT_MS) {
     });
     const j = await r.json().catch(() => ({}));
     if (!status.up) publishStatus({ ...status, up: true });
-    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}`, forbidden: j.forbidden };
+    if (!r.ok) return { ok: false, error: j.error || `HTTP ${r.status}`, forbidden: j.forbidden, unknown: r.status === 404 };
     return j;
   } catch (e) {
     if (e && e.name === 'AbortError') return { ok: false, timedOut: true, error: 'reIDM did not answer in time' };
-    publishStatus({ up: false, version: null });
+    publishStatus({ up: false, version: null, torrents: status.torrents });
     return { ok: false, unreachable: true, error: 'reIDM is not running' };
   } finally {
     clearTimeout(t);
@@ -604,6 +611,7 @@ function keepReason(item) {
   if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(from)) return { why: 'the site is on your never-take list', setting: 'skipHosts' };
   if (sitePaused(item.url) || sitePaused(url) || sitePaused(from)) return { why: 'paused on this site until the browser closes' };
   if (bypassed(item.url, item.finalUrl)) return { why: 'an Alt+click, or a link reIDM could not take' };
+  if (torrentsOff() && isTorrentFile(item)) return { why: 'torrents are switched off in reIDM' };
   const byKey = settings.captureMode === 'key';
   if (byKey && Date.now() > wantedUntil) return { why: 'only what you Alt+click is taken', setting: 'captureMode' };
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
@@ -613,6 +621,8 @@ function keepReason(item) {
   if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return { why: 'its type is not on your list', setting: 'fileTypes' };
   return null;
 }
+
+const isTorrentFile = (item) => /^application\/x-bittorrent\b/i.test(item.mime || '') || [item.filename, item.finalUrl || item.url].some((n) => /\.torrent$/i.test(String(n || '').split(/[?#]/)[0]));
 
 /** The setting *Leave downloads smaller than*, in bytes; 0 for none. */
 const smallest = () => (Number(settings.minSizeKB) || 0) * 1024;
@@ -697,6 +707,29 @@ function nothingToSay(suggest) {
   }
 }
 
+/** Whether reIDM can have a file that the browser is downloading: it asks the server, and adds nothing. */
+async function lookAt(item) {
+  const url = isHttp(item.finalUrl) ? item.finalUrl : item.url;
+  const store = item.cookieStoreId || (await cookieStoreFor(null, item.incognito));
+  const body = {
+    url,
+    filename: baseName(item.filename) || undefined,
+    referer: refererFor(item.referrer, url) || undefined,
+    ...(await cookiesFor(url, store, item.referrer)),
+    user_agent: navigator.userAgent,
+    refuse_html: !isHtml(item.mime),
+    expect_size: item.totalBytes > 0 ? item.totalBytes : undefined,
+    within_ms: ADD_TIMEOUT_MS - 1000,
+  };
+  let r = await post('/ext/look', body);
+  if (r.unreachable) {
+    if (await launchReidm()) r = await post('/ext/look', body);
+    else if (quitByUser) r = { ...r, quit: true, error: 'you quit reIDM until you open it' };
+  }
+  // A reIDM before 0.33 can't look without adding: as it was until then.
+  return r.unknown ? { ok: true } : r;
+}
+
 /** The core hand-off. `suggest` releases Chrome's filename decision; it must be called exactly
  *  once, and — when reIDM took the download — only after the browser's copy is cancelled, or
  *  Chrome would carry on and open its "Save as" dialog. */
@@ -725,6 +758,7 @@ async function takeOver(item, suggest) {
     await settingsReady;
     await pausedReady;
     await postsReady;
+    await statusSeeded;
     let keep = keepReason(item);
     if (!keep && smallest() && settings.captureMode !== 'key' && !(item.totalBytes > 0) && (await provesSmall(item))) keep = tooSmall();
     if (keep) {
@@ -732,6 +766,13 @@ async function takeOver(item, suggest) {
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${keep.why}`);
       if (!keep.silent) await recordCapture({ url: item.finalUrl || item.url, filename: baseName(item.filename) || nameFromUrl(item.url), kept: keep.why, setting: keep.setting });
       return;
+    }
+
+    // In Firefox a pause is a cancel, and a link that works only once can't be started again. So reIDM
+    // looks at it first, with the browser's download still under way, and what it can't have stays there.
+    if (!chrome.downloads.onDeterminingFilename) {
+      const seen = await lookAt(item);
+      if (!seen.ok) return await leave(seen.error || 'reIDM could not get it', { quiet: !!seen.quit });
     }
 
     // The reversible half first: stop the transfer while reIDM is asked.
@@ -1352,6 +1393,7 @@ async function deliver(choice, fn) {
  *  Anything but `ok` makes the content script give the click back to the browser. */
 async function captureLink(msg, sender) {
   await settingsReady;
+  await statusSeeded;
   const url = msg.url;
   if (/^magnet:/i.test(url || '')) return captureMagnet(msg, sender);
   await pausedReady;
@@ -1414,6 +1456,7 @@ async function captureLink(msg, sender) {
 async function captureMagnet(msg, sender) {
   if (!settings.capture) return { ok: false, error: 'capture is off' };
   if (!settings.captureMagnets) return { ok: false, error: 'magnet links are left to another program' };
+  if (torrentsOff()) return { ok: false, error: 'torrents are switched off in reIDM' };
   await pausedReady;
   const page = sender.url || (sender.tab && sender.tab.url);
   if (sitePaused(page)) return { ok: false, error: 'paused on this site' };

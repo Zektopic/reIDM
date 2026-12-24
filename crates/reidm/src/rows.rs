@@ -85,6 +85,9 @@ pub struct Row<'a> {
     /// What the user's program had against the finished file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program_said: Option<&'a str>,
+    /// It records something live, which `keep` ends.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recording: bool,
 }
 
 /// A torrent's summary, without its file list (which can run to tens of thousands of entries).
@@ -135,6 +138,7 @@ impl<'a> Row<'a> {
             moving: it.moving.as_ref(),
             there: it.there.as_ref().filter(|t| !t.replace),
             program_said: it.program_said.as_deref(),
+            recording: it.is_recording(),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
                 info_hash: &t.info_hash,
                 name: &t.name,

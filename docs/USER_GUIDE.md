@@ -49,6 +49,7 @@ name or address.
 | Node | Shows |
 |---|---|
 | All Downloads › Video, Music, Images, Documents, Compressed, Programs, Other | by file type |
+| *each category of your own* | the types of files you gave it (Options › Folders) |
 | Unfinished / Finished | by state |
 | Download Later | downloads added with *Download Later* or moved into the queue |
 | *each queue you make* | the unfinished downloads in it ([Queues of your own](#queues-of-your-own)) |
@@ -145,8 +146,8 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
 - **Only a part of a video**: under the address of one video, *Only a part of it, or its chapters* takes the times it begins and
   ends at (`1:20`, `1:02:03`); an empty one is the video's own beginning or end. The part is taken as it is and may
   begin some seconds early; *Exactly* cuts it right there by making it anew, which keeps the processor busy for a
-  while. ffmpeg fetches the part, which has consequences: stopped, it begins again; the speed limit doesn't hold it
-  back; with a SOCKS proxy it is refused, as ffmpeg would connect without it. The file's name ends with the times,
+  while. ffmpeg fetches the part and can't carry on where it stopped: after a pause it begins again, as the *Pause* entry says.
+  The speed limit holds for it, except behind a proxy. With a SOCKS proxy it is refused, as ffmpeg would connect without it. The file's name ends with the times,
   and subtitles, chapters and SponsorBlock are left out, since they go by the whole video's times.
 - **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
   page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
@@ -277,7 +278,8 @@ more without your sign-in.
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
 
-**Something live** is recorded from the moment you add it until it ends. Pausing it ends that recording, which goes into
+**Something live** is recorded from the moment you add it until it ends, or until you right-click it › **Stop and keep
+the recording** (also in Properties, and `reidm keep`): that finishes the file, and the download is complete. Pausing it instead ends that recording, which goes into
 the download folder as *title (part 1).ts* and plays as it is; *Resume* begins the next one with what is on then. Nothing
 recorded is written over, also when reIDM or the computer stops in between. A change of the speed limit waits for the
 next recording.
@@ -708,8 +710,13 @@ what you don't want before you download.
 It looks at nothing above the address you give, nor on another site, whatever the page links to. It
 goes ten folders deep and stops at 10,000 files, 2,000 folders or two and a half minutes; when that cuts
 something off, or a folder can't be read or shows a page of its own, a line above the list says so. The
-sizes are the server's own, often rounded. Folder pages that scripts draw, and Google Drive or other
-cloud folders, are not lists of this kind.
+sizes are the server's own, often rounded. Folder pages that scripts draw, and most cloud folders, are not lists
+of this kind.
+
+**A folder on Google Drive** that is shared with everybody who has the link is taken the same way: paste its address
+(`https://drive.google.com/drive/folders/…`). Google's documents, sheets and slides come as Word, Excel and
+PowerPoint files. Sizes aren't given. A folder that needs a sign-in isn't read, and Google gives a file that many
+people have downloaded only the next day; reIDM then says so rather than save the page about it.
 
 ## Links from the browser
 
@@ -906,6 +913,9 @@ No shell is involved, so a file's name can't give orders. Still, choose only a p
 files from anywhere, and one that other users of the computer can't change. It can be set here or with
 `reidm options run_after`, never from a phone, a browser or a backup.
 
+Keep the program, and a script it is given, in a folder of its own. In a folder that downloads are saved to it isn't
+run, since a web site could put something beside it that it would load; the download then says so.
+
 ## FTP
 
 `ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
@@ -968,11 +978,11 @@ comes back as finished; the others come back paused, and start again from the be
 holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
 window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
-**Tasks › Back up…** puts the list, the options, queues, rules and feeds into one ZIP file, and, if you tick
+**Tasks › Back up…** puts the list, the options, queues, categories, rules and feeds into one ZIP file, and, if you tick
 it, what unfinished downloads have so far. **Tasks › Restore a backup…** brings it back, here or on another
 computer: its downloads are added to the list, those that aren't finished paused, and carry on where they
 were if their data is in the file (videos and torrents start again). Nothing in the list is replaced. Its
-options replace yours unless you untick that; queues, rules and feeds are added to those there are, and a
+options replace yours unless you untick that; queues, categories, rules and feeds are added to those there are, and a
 folder this computer doesn't have becomes one of that name in the download folder.
 
 Left out are passwords, tokens and cookies, and what belongs to one computer: the proxy, remote control, aria2
@@ -1009,7 +1019,9 @@ or later.
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
 | One folder per type | each defaults to the folder of that name under the download folder (shown greyed), and follows it if the download folder moves; *Browse…* puts it anywhere, *Default* puts it back |
-| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder, a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
+| Further types | a type listed beside one of these folders is filed there too: `braw` with the videos |
+| Your own categories | none. Each has a name, the types of files in it (`step, iges, stl`) and a folder, the one of its name under the download folder unless you choose another. They stand in the sidebar with the others and in the dialog the browser's extension asks with. A type you give to one is taken from the category that had it; a type can be in one of yours only. What is downloaded already stays where it is, and shows under its new category |
+| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder (or a category's name, whose folder it then is), a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |

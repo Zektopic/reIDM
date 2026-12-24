@@ -587,7 +587,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 13] = ["pause", "resume", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
+const ACTIONS: [&str; 14] = ["pause", "resume", "keep", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -598,6 +598,8 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             Ok(())
         }).await,
         "resume" => blocking(move || m.resume(id)).await,
+        // End a live recording and keep it as the finished download.
+        "keep" => blocking(move || m.stop_and_keep(id)).await,
         "open" | "folder" => {
             let reveal = what == "folder";
             blocking(move || {
@@ -1517,7 +1519,7 @@ const RECENT_FOLDERS: usize = 6;
 /// The folders used lately that are no category's, each with the number that chooses it.
 fn recent_folders(app: &App) -> Vec<serde_json::Value> {
     let s = app.mgr.settings();
-    let own: Vec<std::path::PathBuf> = reidm_core::category::ALL.iter().map(|c| s.folder(*c)).collect();
+    let own: Vec<std::path::PathBuf> = s.kinds().map(|k| s.folder_of(k)).collect();
     let dirs = app.mgr.recent_dirs(RECENT_FOLDERS + own.len());
     let mut offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
     dirs.into_iter()
@@ -1548,8 +1550,9 @@ enum FolderChoice {
 fn chosen_folder(app: &App, choice: &FolderChoice) -> anyhow::Result<std::path::PathBuf> {
     match choice {
         FolderChoice::Category(name) => {
-            let c = reidm_core::category::ALL.into_iter().find(|c| c.name() == name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
-            Ok(app.mgr.settings().folder(c))
+            let s = app.mgr.settings();
+            let k = s.kind_named(name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
+            Ok(s.folder_of(k))
         }
         FolderChoice::Recent(id) => {
             let offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
@@ -1752,28 +1755,46 @@ async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) ->
     (code, Json(v)).into_response()
 }
 
+/// Look at a link as `/ext/add` with `verify` does, and add nothing.
+async fn ext_look(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) -> Response {
+    if let Err(c) = extension_caller(&app, &h) {
+        return c.into_response();
+    }
+    let opts = AddOptions { refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: Some(b.within_ms.unwrap_or(20_000).clamp(500, 120_000)), ..Default::default() };
+    let (code, v) = match app.mgr.look(b.request(None), opts).await {
+        Ok(()) => (StatusCode::OK, serde_json::json!({ "ok": true })),
+        Err(e) => ext_refusal(e),
+    };
+    (code, Json(v)).into_response()
+}
+
+impl ExtAdd {
+    /// The download asked for, into `dir`.
+    fn request(&self, dir: Option<std::path::PathBuf>) -> Request {
+        let said = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
+        Request {
+            url: self.url.trim().to_string(),
+            filename: self.filename.clone().filter(|f| !f.trim().is_empty()),
+            referer: said(&self.referer),
+            cookie: said(&self.cookie),
+            user_agent: said(&self.user_agent),
+            agent_of_browser: true,
+            dir,
+            checksum: self.checksum.clone(),
+            site_cookies: self.site_cookies.clone(),
+            origin: self.origin.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// What `/ext/add` answers to `b`.
 async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value) {
     let dir = match b.folder.as_ref().map(|f| chosen_folder(app, f)).transpose() {
         Ok(d) => d,
         Err(e) => return ext_refusal(e),
     };
-    let req = Request {
-        url: b.url.trim().to_string(),
-        filename: b.filename.filter(|f| !f.trim().is_empty()),
-        referer: b.referer.filter(|r| !r.is_empty()),
-        cookie: b.cookie.filter(|c| !c.is_empty()),
-        user_agent: b.user_agent.filter(|u| !u.is_empty()),
-        agent_of_browser: true,
-        dir,
-        media: None,
-        torrent: None,
-        checksum: b.checksum,
-        authorization: None,
-        site_cookies: b.site_cookies,
-        origin: b.origin,
-        ..Default::default()
-    };
+    let req = b.request(dir);
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
     // so is the new address of one that is waiting for it.
     let file = b.media.is_none() && (b.verify || b.refresh_id.is_some());
@@ -1964,6 +1985,9 @@ struct BatchItem {
     /// As `POST /api/folder` gives it: `pub/iso`, always inside the folder they are saved to.
     #[serde(default)]
     folder: String,
+    /// The file's name; by its address when left out.
+    #[serde(default)]
+    filename: Option<String>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -2011,7 +2035,7 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
         }
     }
     let opts = AddOptions { later, queue, if_exists: b.if_exists, ..Default::default() };
-    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder)).collect(), dir, opts) }).await;
+    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder, i.filename)).collect(), dir, opts) }).await;
     let results: Vec<serde_json::Value> = match added {
         Ok(l) => l
             .into_iter()
@@ -2303,6 +2327,12 @@ struct SettingsBody {
     /// Every named queue besides *Download Later*: one left out is deleted.
     #[serde(default)]
     queues: Option<Vec<reidm_core::QueueDef>>,
+    /// Every category of the user's own: one left out is no more.
+    #[serde(default)]
+    categories: Option<Vec<reidm_core::category::OwnCategory>>,
+    /// Further types for reIDM's categories.
+    #[serde(default)]
+    category_types: Option<std::collections::BTreeMap<Category, Vec<String>>>,
     #[serde(default)]
     rules: Option<Vec<reidm_core::rules::Rule>>,
     /// Every RSS feed: one left out is deleted.
@@ -2365,16 +2395,16 @@ fn reidm_yes() -> bool {
 /// category's folder in effect, which ones the user chose, and the temporary folder.
 fn folders_json(app: &App) -> serde_json::Value {
     let s = app.mgr.settings();
-    let dirs: serde_json::Map<String, serde_json::Value> = reidm_core::category::ALL.iter().map(|c| (c.name().to_string(), s.folder(*c).to_string_lossy().into_owned().into())).collect();
+    let dirs: serde_json::Map<String, serde_json::Value> = s.kinds().map(|k| (k.name().to_string(), s.folder_of(k).to_string_lossy().into_owned().into())).collect();
     let custom: Vec<&str> = s.category_dirs.keys().map(|c| c.name()).collect();
-    let types: serde_json::Map<String, serde_json::Value> = reidm_core::category::ALL.iter().map(|c| (c.name().to_string(), c.extensions().into())).collect();
+    let types: serde_json::Map<String, serde_json::Value> = s.kinds().map(|k| (k.name().to_string(), s.types_of(k).into())).collect();
     serde_json::json!({
         "sort": s.sort_by_category,
         "dirs": dirs,
         "custom": custom,
         "types": types,
         // Those that name a folder or are an exception, for the browser's dialog to say where a file goes.
-        "rules": s.rules.iter().map(|r| serde_json::json!({ "site": r.site, "name": r.name, "dir": r.folder })).collect::<Vec<_>>(),
+        "rules": s.rules.iter().map(|r| serde_json::json!({ "site": r.site, "name": r.name, "dir": s.folder_by_rule(r) })).collect::<Vec<_>>(),
         "temp_dir": app.mgr.temp_dir().to_string_lossy(),
         "temp_custom": s.temp_dir.is_some(),
     })
@@ -2520,6 +2550,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
+    out["categories"] = serde_json::json!(s.categories);
+    out["category_types"] = serde_json::json!(s.category_types);
     out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     out["video_name"] = s.video_name.clone().into();
     out["ytdlp_nightly"] = s.ytdlp_nightly.into();
@@ -2665,6 +2697,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_port: b.remote_port,
         remote_password_hash,
         queues: b.queues,
+        categories: b.categories,
+        category_types: b.category_types,
         rules: b.rules,
         feeds: b.feeds,
         debrid: match b.debrid {
@@ -3138,6 +3172,7 @@ pub fn router(app: App) -> Router {
         .route("/api/models/huggingface", post(add_model))
         .route("/ext/ping", get(ext_ping).options(ext_preflight))
         .route("/ext/add", post(ext_add).options(ext_preflight))
+        .route("/ext/look", post(ext_look).options(ext_preflight))
         .route("/ext/add-batch", post(ext_add_batch).options(ext_preflight).layer(big(BATCH_BODY)))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(axum::middleware::from_fn(explain_too_large))
@@ -3328,6 +3363,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_is_looked_at_without_being_added() {
+        let s = server("ext-look", 0).await;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        // A link that works once.
+        let site = axum::Router::new().route("/once.zip", get(move || {
+            let first = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            async move { if first { (StatusCode::OK, "the file").into_response() } else { StatusCode::GONE.into_response() } }
+        }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/once.zip", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, site).await.unwrap() });
+        let look = |h: Option<(&'static str, &'static str)>| {
+            let r = reqwest::Client::new().post(format!("{}/ext/look", s.base)).json(&serde_json::json!({ "url": url, "refuse_html": true }));
+            let r = h.into_iter().fold(r, |r, (k, v)| r.header(k, v));
+            async move { r.send().await.unwrap() }
+        };
+        assert_eq!(look(Some(("origin", "https://evil.example"))).await.status(), 403, "no web page may ask");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(look(None).await.json::<serde_json::Value>().await.unwrap(), serde_json::json!({ "ok": true }));
+        let no: serde_json::Value = look(None).await.json().await.unwrap();
+        assert!(no["ok"] == false && no["error"].as_str().is_some_and(|e| !e.is_empty()), "{no}");
+        assert!(s.mgr.list().is_empty(), "nothing is added");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_extension_chooses_among_the_folders_and_queues_it_was_offered() {
         let s = server("ext-choices", 0).await;
         let night = serde_json::json!({ "id": 2, "name": "Night" });
@@ -3353,6 +3414,15 @@ mod tests {
         let it = item(&add(2, serde_json::json!({ "folder": "Video", "queue": 7 })).await);
         assert!(it.path.parent().unwrap().ends_with("Video"));
         assert_eq!((it.queue, it.scheduled), (None, true), "a queue that is gone: Download Later, not at once");
+        // One of the user's own categories is offered as the others are, with its types.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "categories": [{ "name": "CAD", "extensions": ["step", "zip"] }], "rules": [{ "name": "plan", "category": "CAD" }] })).send().await.unwrap().status(), 204);
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        let cad = &ping["folders"]["dirs"]["CAD"];
+        assert_eq!((&ping["folders"]["types"]["CAD"], &ping["folders"]["rules"][0]["dir"]), (&serde_json::json!(["step", "zip"]), cad));
+        assert!(!ping["folders"]["types"]["Compressed"].as_array().unwrap().contains(&"zip".into()), "one place for each type");
+        assert_eq!(item(&add(8, serde_json::json!({ "folder": "CAD" })).await).path.parent(), Some(std::path::Path::new(cad.as_str().unwrap())));
+        let said: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!((&said["categories"][0]["name"], &said["category_types"]), (&"CAD".into(), &serde_json::json!({})));
         // Nothing it wasn't offered, and nothing made anew.
         for (n, folder) in [(3, serde_json::json!(9)), (4, serde_json::json!(0)), (5, serde_json::json!("/etc")), (6, serde_json::json!("../Video")), (7, serde_json::json!(2))] {
             let r = add(n, serde_json::json!({ "folder": folder })).await;

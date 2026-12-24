@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 use crate::i18n::{tr, trf};
+use reidm_core::category::OwnCategory;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -15,6 +16,9 @@ pub struct Request {
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct Media {
     pub format: String,
+    /// Only a part of the video.
+    #[serde(default)]
+    pub part: Option<reidm_core::cut::Part>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -139,6 +143,8 @@ pub struct Item {
     pub there: Option<reidm_core::Existing>,
     /// What the program run after each download had against this one.
     pub program_said: Option<String>,
+    /// It records something live.
+    pub recording: bool,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -207,6 +213,8 @@ struct RowWire {
     there: Option<reidm_core::Existing>,
     #[serde(default)]
     program_said: Option<String>,
+    #[serde(default)]
+    recording: bool,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -255,6 +263,7 @@ impl From<RowWire> for Item {
             moving: w.moving,
             there: w.there,
             program_said: w.program_said,
+            recording: w.recording,
         }
     }
 }
@@ -369,6 +378,11 @@ impl Item {
         self.status.is_active() || self.waiting_for_space || self.retry_at.is_some()
     }
 
+    /// *Pause* throws away what there is: a part of a video, which ffmpeg can only begin again.
+    pub fn pause_begins_again(&self) -> bool {
+        self.status == Status::Running && self.request.media.as_ref().is_some_and(|m| m.part.is_some()) && !self.recording
+    }
+
     /// It failed because its address no longer works, and a fresh one is all it needs: the
     /// service says so.
     pub fn address_expired(&self) -> bool {
@@ -412,6 +426,8 @@ pub enum Category {
     Compressed,
     Programs,
     Other,
+    /// One of the user's, by its place among them: see [`Types`].
+    Own(usize),
 }
 
 pub const CATEGORIES: [Category; 8] = [
@@ -450,13 +466,51 @@ impl Category {
             Category::Compressed => tr("Compressed"),
             Category::Programs => tr("Programs"),
             Category::Other => tr("Other"),
+            // Drawn under its own name, which [`Types`] knows.
+            Category::Own(_) => "",
         }
     }
+}
 
-    pub fn matches(&self, item: &Item) -> bool {
-        *self == Category::All || item.category() == *self
+/// Which types of files the user has put where: their own categories, and further types for reIDM's.
+#[derive(Debug, Default, PartialEq)]
+pub struct Types {
+    own: Vec<OwnCategory>,
+    further: std::collections::BTreeMap<String, Vec<String>>,
+    by_ext: std::collections::HashMap<String, Category>,
+}
+
+impl Types {
+    pub fn new(own: Vec<OwnCategory>, further: std::collections::BTreeMap<String, Vec<String>>) -> Types {
+        let mut by_ext = std::collections::HashMap::new();
+        for (c, types) in &further {
+            if let Some(c) = CATEGORIES.into_iter().find(|k| format!("{k:?}") == *c) {
+                by_ext.extend(types.iter().map(|t| (t.clone(), c)));
+            }
+        }
+        for (i, c) in own.iter().enumerate() {
+            by_ext.extend(c.extensions.iter().map(|t| (t.clone(), Category::Own(i))));
+        }
+        Types { own, further, by_ext }
     }
 
+    /// Whether these are what `s` says; a service that says nothing has none.
+    pub fn are_of(&self, s: &Settings) -> bool {
+        self.own.as_slice() == s.categories.as_deref().unwrap_or_default() && s.category_types.as_ref().map_or(self.further.is_empty(), |t| *t == self.further)
+    }
+
+    /// The names of the user's own.
+    pub fn own(&self) -> impl Iterator<Item = &str> {
+        self.own.iter().map(|c| c.name.as_str())
+    }
+
+    /// What a download is filed under.
+    pub fn category(&self, it: &Item) -> Category {
+        if self.by_ext.is_empty() {
+            return it.category();
+        }
+        it.name_lower().rsplit_once('.').and_then(|(_, e)| self.by_ext.get(e)).copied().unwrap_or(it.category())
+    }
 }
 
 /// What the category tree selects: a file-type category, or one of the status nodes.
@@ -472,9 +526,10 @@ pub enum View {
 }
 
 impl View {
-    pub fn matches(&self, it: &Item) -> bool {
+    /// `category`: what `it` is filed under.
+    pub fn matches(&self, it: &Item, category: Category) -> bool {
         match self {
-            View::Category(c) => c.matches(it),
+            View::Category(c) => *c == Category::All || *c == category,
             View::Unfinished => it.status != Status::Done,
             View::Finished => it.status == Status::Done,
             View::Queue => it.scheduled && it.queue.is_none() && it.status != Status::Done,
@@ -565,6 +620,12 @@ pub struct Settings {
     /// Folders and queues by site and name; `None` from a service that knows none (before 0.31).
     #[serde(default)]
     pub rules: Option<Vec<reidm_core::rules::Rule>>,
+    /// The user's own categories, and further types for reIDM's by name; `None` from a service that knows
+    /// none (before 0.33).
+    #[serde(default)]
+    pub categories: Option<Vec<OwnCategory>>,
+    #[serde(default)]
+    pub category_types: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// The sites a user name and password are saved for; `None` from a service that saves none.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,
@@ -983,6 +1044,9 @@ mod tests {
         assert_eq!(expired.state_text(), ("Error".to_string(), why.to_string()), "the reason on hovering");
         assert!(expired.address_expired() && !bad.address_expired() && !waiting.address_expired());
         assert_eq!(row(serde_json::json!({ "status": { "state": "Running" }, "note": "looking up the video" })).state_text().0, "Looking up the video…");
+        let part = |state: &str| row(serde_json::json!({ "status": { "state": state }, "media": { "format": "18", "part": { "from": "0:05" } } }));
+        assert!(part("Running").pause_begins_again() && !part("Queued").pause_begins_again() && !waiting.pause_begins_again());
+        assert!(row(serde_json::json!({ "status": { "state": "Running" }, "recording": true })).recording && !part("Running").recording);
         let old = row(serde_json::json!({}));
         assert_eq!((old.order, old.checksum_ok, old.waiting_for_space), (None, None, false), "an older service's row");
         let new = row(serde_json::json!({ "order": 4294967296u64, "checksum_ok": null }));

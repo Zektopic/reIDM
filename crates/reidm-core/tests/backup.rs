@@ -98,7 +98,8 @@ async fn a_backup_carries_on_elsewhere_and_holds_no_secrets() {
     a.update_settings(
         serde_json::from_value::<SettingsPatch>(serde_json::json!({
             "max_concurrent": 7, "queues": [{ "id": 5, "name": "Night" }], "remote_port": 4242,
-            "rules": [{ "site": "uni.example", "folder": study, "queue": 5 }],
+            "rules": [{ "site": "uni.example", "folder": study, "queue": 5 }, { "site": "cad.example", "category": "CAD" }],
+            "categories": [{ "name": "CAD", "extensions": ["step", "stl"], "folder": da.0.join("cad") }, { "name": "Books", "extensions": ["epub"] }], "category_types": { "Video": ["braw", "r3d"] },
             "feeds": [{ "id": 1, "name": "Casts", "url": "https://me:hush@feeds.example/x", "queue": 5, "take_existing": true, "enabled": false }],
         }))
         .unwrap(),
@@ -121,14 +122,20 @@ async fn a_backup_carries_on_elsewhere_and_holds_no_secrets() {
     assert_eq!(unpacked(&da.0.join("small.zip")).len(), 2);
     a.back_up(&da.0.join("small.zip"), false, true).unwrap();
 
+    std::fs::remove_dir(da.0.join("cad")).unwrap(); // which the other computer doesn't have
     let (b, db) = computer("b");
-    b.update_settings(serde_json::from_value(serde_json::json!({ "queues": [{ "id": 2, "name": "Mine" }, { "id": 3, "name": "night" }] })).unwrap()).unwrap();
+    b.update_settings(serde_json::from_value(serde_json::json!({ "queues": [{ "id": 2, "name": "Mine" }, { "id": 3, "name": "night" }], "categories": [{ "name": "books", "extensions": ["fb2", "stl"] }], "category_types": { "Images": ["r3d"] } })).unwrap()).unwrap();
     let r = b.restore(&file, true).unwrap();
     assert_eq!((r.list.paused, r.list.failed.len(), r.carried_on), (1, 0, 1));
     let s = b.settings();
     assert_eq!((s.max_concurrent, s.queues.len()), (7, 2));
     assert_eq!((s.rules[0].queue, s.feeds[0].queue, s.feeds[0].take_existing, s.feeds[0].url.as_str()), (Some(3), Some(3), false, "https://me@feeds.example/x"));
     assert_eq!(s.rules[0].folder, Some(da.0.join("dl").join("Study")), "a folder that isn't here goes among the downloads");
+    assert_eq!(s.rules[1].category.as_deref(), Some("CAD"));
+    // Mine stay as they are, and a type is in one place only.
+    let own: Vec<_> = s.categories.iter().map(|c| (c.name.as_str(), c.extensions.join(" "), c.folder.is_some())).collect();
+    assert_eq!(own, [("books", "fb2 stl".to_string(), false), ("CAD", "step".to_string(), false)]);
+    assert_eq!((s.kind_of("a.braw").name(), s.kind_of("a.r3d").name()), ("Video", "Images"));
     assert_ne!(s.remote_port, 4242);
     let id = b.list()[0].id;
     let it = b.get(id).unwrap();
@@ -136,7 +143,7 @@ async fn a_backup_carries_on_elsewhere_and_holds_no_secrets() {
     // Again: nothing twice, nothing replaced.
     let r = b.restore(&file, true).unwrap();
     assert_eq!((r.list.already, r.list.paused, r.carried_on), (1, 0, 0));
-    assert_eq!((b.settings().rules.len(), b.settings().feeds.len(), b.settings().queues.len()), (1, 1, 2));
+    assert_eq!((b.settings().rules.len(), b.settings().feeds.len(), b.settings().queues.len(), b.settings().categories.len()), (2, 1, 2, 2));
 
     slow.store(false, Ordering::Relaxed);
     let there: Vec<(u64, u64)> = b.get(id).unwrap().segments().iter().filter(|s| s.done > 0).map(|s| (s.start, s.start + s.done)).collect();

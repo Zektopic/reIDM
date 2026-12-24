@@ -13,7 +13,7 @@ impl App {
         let mut export = false;
         let mut import = false;
         /// Addresses, each with its folder, and the queue they wait in if they do.
-        type Picked = (Vec<(String, String)>, Option<u32>);
+        type Picked = (Vec<(String, String, String)>, Option<u32>);
         let mut queue: Option<Picked> = None;
         let (named, last) = (self.named_queues(), self.prefs.later_queue);
         let found = std::mem::take(&mut self.grab.found);
@@ -40,7 +40,7 @@ impl App {
                     }
                 });
                 ui.checkbox(&mut self.grab.whole, "The whole folder: every file in it and in its folders, saved in the same folders")
-                    .on_hover_text("For a server's list of a folder (a page called \u{201c}Index of \u{2026}\u{201d}), and for ftp:// folders. Nothing above the folder is looked at.");
+                    .on_hover_text("For a server's list of a folder (a page called \u{201c}Index of \u{2026}\u{201d}), for ftp:// folders, and for a Google Drive folder that is shared with everybody. Nothing above the folder is looked at.");
                 label(ui, p, "For pages that build their links with script, or need you signed in, use the browser extension's Resource grabber instead.");
 
                 ui.add_space(6.0);
@@ -136,7 +136,7 @@ impl App {
                 ui.horizontal(|ui| {
                     // Counted each frame, collected only when used.
                     let n = selected.iter().filter(|s| **s).count();
-                    let chosen = || found.iter().zip(selected.iter()).filter(|(_, s)| **s).map(|(f, _)| (f.url.clone(), f.folder.clone())).collect::<Vec<_>>();
+                    let chosen = || found.iter().zip(selected.iter()).filter(|(_, s)| **s).map(|(f, _)| (f.url.clone(), f.folder.clone(), f.filename.clone())).collect::<Vec<_>>();
                     if ui.add_enabled(n > 0, egui::Button::new(format!("Download {n} selected"))).clicked() {
                         queue = Some((chosen(), None));
                     }
@@ -166,10 +166,10 @@ impl App {
             let later = into.is_some();
             self.remember_queue(into);
             let dir = self.grab.folder.chosen();
-            if files.iter().any(|(_, folder)| !folder.is_empty()) {
+            if files.iter().any(|(_, folder, _)| !folder.is_empty()) {
                 self.queue_files(files, later, into, dir);
             } else {
-                self.queue_urls(files.into_iter().map(|(url, _)| url).collect(), later, into, dir);
+                self.queue_urls(files.into_iter().map(|(url, ..)| url).collect(), later, into, dir);
             }
         }
         if import {

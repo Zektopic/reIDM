@@ -211,11 +211,27 @@ impl ProxyForm {
     }
 }
 
+/// A category of the user's own, as edited: see [`reidm_core::category::OwnCategory`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnForm {
+    pub name: String,
+    /// `step, iges`.
+    pub types: String,
+    pub folder: String,
+}
+
+impl OwnForm {
+    fn blank(&self) -> bool {
+        [&self.name, &self.types, &self.folder].iter().all(|s| s.trim().is_empty())
+    }
+}
+
 /// A rule being written: see [`reidm_core::rules::Rule`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RuleForm {
     pub site: String,
     pub name: String,
+    /// A folder, or the name of a category.
     pub folder: String,
     pub queue: Option<u32>,
 }
@@ -283,6 +299,9 @@ pub struct OptionsForm {
     pub user_agent: Option<String>,
     pub sign_ins: Option<Vec<SignInForm>>,
     pub rules: Option<Vec<RuleForm>>,
+    /// The user's categories, and what is added to reIDM's; `None` from a service that knows none.
+    pub own: Option<Vec<OwnForm>>,
+    pub further: Option<Vec<(&'static str, String)>>,
     pub retry_failed: Option<bool>,
     pub continue_at_start: Option<bool>,
     pub keep_awake: Option<bool>,
@@ -396,7 +415,9 @@ impl OptionsForm {
             connect_timeout: s.connect_timeout_secs,
             min_free_mib: s.min_free_space_mib,
             user_agent: s.user_agent.clone(),
-            rules: s.rules.as_ref().map(|l| l.iter().map(|r| RuleForm { site: r.site.clone(), name: r.name.clone(), folder: r.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default(), queue: r.queue }).collect()),
+            rules: s.rules.as_ref().map(|l| l.iter().map(|r| RuleForm { site: r.site.clone(), name: r.name.clone(), folder: r.folder.as_ref().map(|f| f.display().to_string()).or_else(|| r.category.clone()).unwrap_or_default(), queue: r.queue }).collect()),
+            own: s.categories.as_ref().map(|l| l.iter().map(|c| OwnForm { name: c.name.clone(), types: c.extensions.join(", "), folder: c.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default() }).collect()),
+            further: s.category_types.as_ref().map(|t| reidm_core::category::ALL.iter().filter(|c| **c != reidm_core::Category::General).map(|c| (c.name(), t.get(c.name()).map(|l| l.join(", ")).unwrap_or_default())).collect()),
             sign_ins: s.sign_ins.as_ref().map(|l| l.iter().map(|a| SignInForm { site: a.site.clone(), user: a.user.clone(), password: String::new(), saved: Some((a.site.clone(), a.user.clone())) }).collect()),
             retry_failed: s.retry_failed,
             continue_at_start: s.continue_at_start,
@@ -487,7 +508,25 @@ impl OptionsForm {
         let logins = self.sign_ins.iter().flatten().any(half).then_some("A site login needs the site, a user name and a password (again, when the site or the name changes).");
         let aimless = |r: &RuleForm| !r.blank() && r.site.trim().is_empty() && r.name.trim().is_empty();
         let rules = self.rules.iter().flatten().any(aimless).then_some("A rule in Folders needs a site or a name to go by.");
-        self.proxy.as_ref().and_then(ProxyForm::problem).or(logins).or(rules)
+        let nameless = self.own.iter().flatten().any(|c| !c.blank() && c.name.trim().is_empty()).then_some("A category in Folders needs a name.");
+        self.proxy.as_ref().and_then(ProxyForm::problem).or(logins).or(rules).or(nameless)
+    }
+
+    /// The names a rule can send downloads to: reIDM's categories, and the user's as they are being edited.
+    pub fn category_names(&self) -> Vec<String> {
+        let own = self.own.iter().flatten().map(|c| c.name.trim().to_string()).filter(|n| !n.is_empty());
+        reidm_core::category::ALL.iter().map(|c| c.name().to_string()).chain(own).collect()
+    }
+
+    /// A category got another name: the rules that send downloads there follow.
+    pub fn renamed(&mut self, old: &str, new: &str) {
+        // On the way to another name it may be that of one of reIDM's, whose rules are not its own.
+        if reidm_core::category::ALL.iter().any(|c| c.name() == old.trim()) {
+            return;
+        }
+        for r in self.rules.iter_mut().flatten().filter(|r| !old.trim().is_empty() && r.folder.trim() == old.trim()) {
+            r.folder = new.to_string();
+        }
     }
 
     /// The settings patch for `POST /api/settings`: the fields that differ from `base`, the
@@ -552,8 +591,24 @@ impl OptionsForm {
                 .collect();
             put("sign_ins", true, list.into());
         }
+        if let Some(list) = self.own.as_ref().filter(|_| self.own != base.own) {
+            let own = |c: &OwnForm| serde_json::json!({ "name": c.name.trim(), "extensions": reidm_core::category::extensions_typed(&c.types), "folder": Some(c.folder.trim()).filter(|f| !f.is_empty()) });
+            put("categories", true, list.iter().filter(|c| !c.blank()).map(own).collect());
+        }
+        if let Some(list) = self.further.as_ref().filter(|_| self.further != base.further) {
+            let types: Map<String, Value> = list.iter().map(|(n, t)| (n.to_string(), reidm_core::category::extensions_typed(t).into())).collect();
+            put("category_types", true, types.into());
+        }
         if let Some(list) = self.rules.as_ref().filter(|_| self.rules != base.rules) {
-            let rule = |r: &RuleForm| serde_json::json!({ "site": r.site.trim(), "name": r.name.trim(), "folder": Some(r.folder.trim()).filter(|f| !f.is_empty()), "queue": r.queue });
+            let categories = if self.own.is_some() { self.category_names() } else { Vec::new() };
+            let rule = |r: &RuleForm| {
+                let category = categories.iter().find(|c| c.eq_ignore_ascii_case(r.folder.trim()));
+                let mut v = serde_json::json!({ "site": r.site.trim(), "name": r.name.trim(), "folder": Some(r.folder.trim()).filter(|f| !f.is_empty() && category.is_none()), "queue": r.queue });
+                if let Some(c) = category {
+                    v["category"] = c.clone().into();
+                }
+                v
+            };
             put("rules", true, list.iter().filter(|r| !r.blank()).map(rule).collect());
         }
         put("keep_awake", self.keep_awake.is_some() && self.keep_awake != base.keep_awake, self.keep_awake.into());
@@ -1502,6 +1557,31 @@ pub(crate) mod tests {
         assert_eq!(AT_ONCE, 1..=64);
         let conn = ADVANCED.iter().find(|a| a.key == "connections").unwrap();
         assert!(matches!(conn.kind, Kind::Num { min: 1, max: 32, .. }));
+    }
+
+    #[test]
+    fn categories_are_sent_whole_and_rules_follow_their_names() {
+        let mut s = loaded_08();
+        let old = OptionsForm::from_settings(&s);
+        assert_eq!((old.own.clone(), old.further.clone()), (None, None), "a service that knows none");
+        s.rules = Some(vec![reidm_core::rules::Rule { site: "cad.example".into(), category: Some("CAD".into()), ..Default::default() }]);
+        s.categories = Some(vec![reidm_core::category::OwnCategory { name: "CAD".into(), extensions: vec!["step".into(), "stl".into()], folder: None }]);
+        s.category_types = Some(Default::default());
+        let base = OptionsForm::from_settings(&s);
+        let mut f = base.clone();
+        assert!(f.changes(&base).is_empty());
+        assert_eq!((f.own.as_ref().unwrap()[0].types.as_str(), f.rules.as_ref().unwrap()[0].folder.as_str()), ("step, stl", "CAD"));
+        f.own.as_mut().unwrap()[0].name = "Models".into();
+        f.renamed("CAD", "Models");
+        f.own.as_mut().unwrap().push(OwnForm::default());
+        f.further.as_mut().unwrap().iter_mut().find(|(n, _)| *n == "Video").unwrap().1 = ".braw r3d".into();
+        assert_eq!(f.problem(), None);
+        let sent = serde_json::Value::Object(f.changes(&base));
+        assert_eq!(sent["categories"], json!([{ "name": "Models", "extensions": ["step", "stl"], "folder": null }]));
+        assert_eq!((&sent["category_types"]["Video"], &sent["category_types"]["Music"]), (&json!(["braw", "r3d"]), &json!([])));
+        assert_eq!(sent["rules"], json!([{ "site": "cad.example", "name": "", "folder": null, "queue": null, "category": "Models" }]));
+        f.own.as_mut().unwrap()[1].types = "x".into();
+        assert!(f.problem().unwrap().contains("name"));
     }
 
     #[test]

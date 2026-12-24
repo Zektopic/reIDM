@@ -75,6 +75,7 @@ out=""; home=""; temp=""; prev=""; cookies=""; chapters=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && case "$a" in chapter:*) ;; *) out="$a" ;; esac
   [ "$prev" = "--cookies" ] && cookies="$a"
+  [ "$prev" = "--config-locations" ] && cat "$a" > "$here/config.txt"
   [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; chapter:*) chapters="${a#chapter:}" ;; esac
   prev="$a"
 done
@@ -123,6 +124,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # What is live: ffmpeg writes it, from the beginning at each start, and says nothing.
   live) echo "REIDM-LIVE True"; echo "REIDM-NAME $file"
+        # Asked to end, it writes what it still has.
+        trap 'printf "the last of it" >> "$temp/$(basename "$file").part"; exit 130' INT
         n=$(($(wc -l < "$here/runs.txt"))); { printf 'minutes of run %s ' "$n"; head -c 5000 /dev/zero; } > "$temp/$(basename "$file").part"
         i=0; while [ ! -e "$here/go" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done ;;
   # It has ended, and something it started still holds its output.
@@ -430,15 +433,20 @@ fn with_ffmpeg(tools: &Path) {
 async fn a_part_of_a_video_is_a_download_of_its_own() {
     let (m, dl, tools, _dir) = setup("part", "part");
     with_ffmpeg(&tools);
-    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), ..Default::default() }).unwrap();
+    let direct = reidm_core::Proxy { mode: reidm_core::ProxyMode::None, ..Default::default() };
+    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), proxy: Some(direct), ..Default::default() }).unwrap();
     let id = m.add(part(&dl, "5", "0:15", false)).unwrap();
     // How far ffmpeg is, by its file.
     let it = wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded == 30_000)).await;
-    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video")), "800 kbit/s for ten seconds");
+    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video; after a pause it begins again")), "800 kbit/s for ten seconds");
     std::fs::write(tools.join("go"), "").unwrap();
     let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p 0.05-0.15.mp4").as_path()));
+    // ffmpeg has no limit of its own: it goes through reIDM, with a password that is on no command line.
+    let config = std::fs::read_to_string(tools.join("config.txt")).unwrap();
+    assert!(config.starts_with("--proxy \"http://reidm:") && config.contains("@127.0.0.1:"), "{config}");
     let run = &runs(&tools)[0];
+    assert!(!run.contains("http://reidm:"), "{run}");
     assert_eq!(arg_of(run, "--download-sections").as_deref(), Some("*5.000-15.000"));
     for not in ["--force-keyframes-at-cuts", "--concurrent-fragments", "youtube:formats=dashy", "--sub-langs", "--sponsorblock-remove"] {
         assert!(!run.contains(not), "{not}: {run}");
@@ -695,6 +703,53 @@ async fn what_is_recorded_of_something_live_is_kept() {
     assert_eq!((kept(1).as_deref(), std::fs::read(&it.path).unwrap()), (Some("minutes of run 1"), b"video".to_vec()));
 }
 
+/// *Stop and keep*: yt-dlp is asked to end, what ffmpeg writes on its way out is waited for, and the
+/// recording is the finished download.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_is_ended_and_kept_in_one_go() {
+    let (m, dl, tools, _dir) = setup("keep", "live");
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    // It notes that it was run, and copies `-i FILE` to its last argument.
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n[ \"$1\" = -version ] && { echo ffmpeg version 8; exit 0; }\nfor a in \"$@\"; do [ \"$p\" = -i ] && from=\"$a\"; p=\"$a\"; done\n[ -e \"$(dirname \"$0\")/broken\" ] && { echo half > \"$p\"; exit 1; }\nprintf remuxed- | cat - \"$from\" > \"$p\"\n");
+    assert!(m.stop_and_keep(1).is_err(), "nothing there");
+    let id = m.add(video(&dl, "best")).unwrap();
+    let recording = |id: u64| m.get(id).is_some_and(|i| i.is_recording() && i.downloaded > 5000);
+    wait_for(&m, id, |_| recording(id)).await;
+    m.stop_and_keep(id).unwrap();
+    m.stop_and_keep(id).unwrap(); // a second press changes nothing
+    let it = wait_for(&m, id, |s| !matches!(s, Status::Running)).await;
+    assert_eq!((&it.status, &it.path), (&Status::Done, &dl.join("Clip [abc] 360p.mp4")));
+    let got = std::fs::read(&it.path).unwrap();
+    assert!(got.starts_with(b"remuxed-minutes of run 1"), "{:?}", String::from_utf8_lossy(&got[..30]));
+    assert!(got.ends_with(b"the last of it"), "what is written after the request to end is in it");
+    assert_eq!((it.size, it.is_recording(), it.finished_at.is_some()), (Some(got.len() as u64), false, true));
+    let left: Vec<_> = std::fs::read_dir(&dl).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != ".reidm-parts").collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(m.stop_and_keep(id).is_err(), "it is done");
+
+    // An ffmpeg that can't do it: the recording as it was written, whole.
+    std::fs::write(tools.join("ffmpeg/broken"), "").unwrap();
+    let mut other = video(&dl, "best");
+    other.url = "https://www.youtube.com/watch?v=abd".into();
+    let id = m.add(other).unwrap();
+    wait_for(&m, id, |_| recording(id)).await;
+    m.stop_and_keep(id).unwrap();
+    let it = wait_for(&m, id, |s| !matches!(s, Status::Running)).await;
+    assert_eq!(it.status, Status::Done);
+    let got = std::fs::read(&it.path).unwrap();
+    assert!(got.starts_with(b"minutes of run") && got.ends_with(b"the last of it"), "{}", it.path.display());
+
+    // One that isn't live has nothing to be ended.
+    std::fs::write(tools.join("mode"), "slow").unwrap();
+    let mut other = video(&dl, "18");
+    other.url = "https://www.youtube.com/watch?v=abe".into();
+    let id = m.add(other).unwrap();
+    wait_for(&m, id, |s| *s == Status::Running).await;
+    assert!(m.stop_and_keep(id).unwrap_err().to_string().contains("isn't recording"));
+    m.pause(id);
+    wait_for(&m, id, |s| *s == Status::Paused).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_video_ends_with_ytdlp_whoever_still_holds_its_output() {
     let (m, dl, _, _dir) = setup("held", "held");
@@ -795,6 +850,18 @@ async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
     assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated).10B).%(ext)s"));
     let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
     assert_eq!(after("--remux-video").as_deref(), ffmpeg.then_some("mkv"), "remuxed when there is ffmpeg to do it");
+}
+
+/// yt-dlp puts the environment's variables into a name before anything else, folder and all: a page's title
+/// must not reach that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_title_is_no_variable_of_the_environment() {
+    let (m, dl, tools, _dir) = setup("dollar", "");
+    let mut req = video(&dl, "18");
+    req.filename = Some("$HOME ${PATH} 5% 1080p.mp4".into());
+    let id = m.add(req).unwrap();
+    wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(arg_of(&runs(&tools)[0].replace(' ', "_").replace("_-o_", " -o "), "-o").map(|o| o.contains("%(reidm|$)sHOME_%(reidm|$)s{PATH}_5%%_1080p.%(ext)s")), Some(true), "{}", runs(&tools)[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

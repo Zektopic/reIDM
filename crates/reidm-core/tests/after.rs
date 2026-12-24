@@ -69,6 +69,31 @@ async fn each_finished_file_is_handed_over_whole_and_as_one_argument() {
     assert!(m.settings().run_after.is_none());
 }
 
+/// Among the downloads, what a web site puts there would be run with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_among_the_downloads_is_not_run() {
+    let srv = http(|_, _, s| reply(s, "200 OK", "", b"hello"));
+    let (m, d) = manager("among");
+    let dl = d.0.join("dl");
+    std::fs::create_dir_all(&dl).unwrap();
+    let ran = d.0.join("ran");
+    let p = program(&dl, &format!("touch '{}'", ran.display()));
+    m.update_settings(SettingsPatch { run_after: Some(p.clone()), ..Default::default() }).unwrap();
+    let id = m.add(Request { url: srv.url("/x"), dir: Some(d.0.join("other")), ..Default::default() }).unwrap();
+    let it = until(&m, id, |i| i.program_said.is_some()).await;
+    assert!(it.program_said.unwrap().contains("folder of its own") && !ran.exists());
+    // Nor does a download take its place, whatever it is called there.
+    std::fs::create_dir_all(d.0.join("tools")).unwrap();
+    let p = program(&d.0.join("tools"), "exit 0");
+    std::os::unix::fs::symlink(d.0.join("tools"), d.0.join("same")).unwrap();
+    m.update_settings(SettingsPatch { run_after: Some(p.clone()), ..Default::default() }).unwrap();
+    let was = std::fs::read(&p).unwrap();
+    let opts = reidm_core::AddOptions { if_exists: Some(reidm_core::IfExists::Replace), ..Default::default() };
+    let id = m.add_with(Request { url: srv.url("/program.sh"), dir: Some(d.0.join("same")), ..Default::default() }, opts).unwrap().id;
+    let it = until(&m, id, |i| i.status == Status::Done && i.there.is_none()).await;
+    assert_eq!((std::fs::read(&p).unwrap(), it.path.file_name().unwrap().to_str()), (was, Some("program (1).sh")));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scanner_that_says_no_is_heard_and_the_archive_stays_shut() {
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

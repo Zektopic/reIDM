@@ -575,6 +575,33 @@ fn download_later_offers_the_queue_chosen_last() {
 }
 
 #[test]
+fn categories_of_ones_own_are_in_the_sidebar_and_in_options() {
+    let mut w = Window::new(four());
+    let mut s = w.app.snap.clone();
+    let mut service = crate::api::Service { version: "0".into(), settings: s.service.settings.clone(), ..Default::default() };
+    let settings = service.settings.as_mut().unwrap();
+    settings.categories = Some(serde_json::from_value(serde_json::json!([{ "name": "Disc images", "extensions": ["iso"] }])).unwrap());
+    settings.category_types = Some(Default::default());
+    settings.rules = Some(serde_json::from_value(serde_json::json!([{ "site": "cad.example", "category": "Disc images" }])).unwrap());
+    s.service = Arc::new(service);
+    w.app.snap = s;
+    w.settle();
+    w.click(w.at("Disc images"));
+    w.settle();
+    assert_eq!(w.app.vm.ids(&w.app.snap).collect::<Vec<_>>(), [3], "c.iso");
+    w.app.open_options();
+    w.app.options.tab = options_dialog::OptTab::Folders;
+    w.settle();
+    assert!(w.shows("Your own categories") && w.shows("Add a category…"));
+    // It goes, and what was shown is everything again.
+    let mut s = w.app.snap.clone();
+    s.service = Arc::new(crate::api::Service { version: "0".into(), settings: Some(crate::options::tests::loaded_08()), ..Default::default() });
+    w.app.snap = s;
+    w.settle();
+    assert_eq!(w.app.view, View::Category(Category::All));
+}
+
+#[test]
 fn download_complete_offers_to_extract_and_says_how_it_went() {
     let mut it = row(1, "a.part2.rar", "Done", 1000);
     let mut w = Window::new(vec![it.clone(), row(2, "b.pdf", "Done", 1000)]);
