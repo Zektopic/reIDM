@@ -22,6 +22,8 @@ sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
 flate2 = "1"
+# Files that a server sends packed with Brotli; the HTTP library brings the same decoder along.
+brotli-decompressor = "6"
 # Extracting downloaded archives: ZIP (deflate only, no C) and tar.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
@@ -49,5 +51,6 @@ reqwest = { workspace = true, features = ["system-proxy"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSFileManager"] }
 
 [dev-dependencies]
+brotli = "9"
 # Paused time, so a minute's countdown is tested in no time.
 tokio = { workspace = true, features = ["test-util"] }

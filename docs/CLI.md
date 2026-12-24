@@ -117,10 +117,11 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
-                 [--mirror URL]... [--if-exists HOW]
+                 [--mirror URL]... [--if-exists HOW] [--from TIME] [--to TIME] [--exact]
+                 [--chapters] [--picture] [--name TEMPLATE]
 ```
 
-Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
+Queues one or more addresses in the service — web links, **magnet links** (or a torrent's info hash alone), and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
 them, and `--queue NAME` puts them in one of [your queues](#queue).
@@ -140,6 +141,26 @@ $ reidm add --video 'bestvideo[height<=720]+bestaudio/best[height<=720]' 'https:
 1 queued, 0 resumed, 0 already complete, 0 failed
 $ reidm list
    7  Done        153.7 MiB/153.7 MiB   /home/me/Downloads/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ] 720p.mp4
+```
+
+`--from` and `--to` get only a part of a video, between two times such as `1:20`, `1:02:03` or `80`
+(seconds); either may be left out. The part can begin some seconds early; `--exact` cuts it right there by
+making it anew, which is slow. This needs ffmpeg. Such an address is taken for a video without `--video`.
+
+```sh
+reidm add 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' --from 1:20 --to 3:05
+```
+
+`--chapters` also saves each chapter of a video as a file, in a folder beside it (with ffmpeg; a video without
+chapters comes alone). `--picture` gets the picture that stands for a video, not the video.
+
+`--name` names the file of each video by a template: text with `{title}`, `{artist}`, `{channel}`, `{track}`,
+`{album}`, `{date}`, `{quality}`, `{site}` and `{id}` in it, in quotes. To name every video like that, set the option once; an
+example shows what comes of it:
+
+```text
+$ reidm options video_name '{artist} - {title}'
+video_name = "{artist} - {title}"   (such as: Blender Studio - Big Buck Bunny.mp4)
 ```
 
 Adding an address reIDM already has doesn't create a duplicate: a stopped download carries on,

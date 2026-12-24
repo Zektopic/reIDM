@@ -27,6 +27,61 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// What `reidm add` can want of a video besides its format. Any of these says that it is one.
+#[derive(clap::Args)]
+#[group(multiple = true, conflicts_with_all = ["no_video", "checksum", "mirror"])]
+struct VideoArgs {
+    /// Only the part of the video from here (`1:20`, `1:02:03`, or seconds). Needs ffmpeg.
+    #[arg(long, value_name = "TIME")]
+    from: Option<String>,
+    /// Only the part of the video up to here.
+    #[arg(long, value_name = "TIME")]
+    to: Option<String>,
+    /// Cut the part exactly there, which makes it anew: slow. Without it, the part can begin some
+    /// seconds early.
+    #[arg(long)]
+    exact: bool,
+    /// The video, and each of its chapters as a file, in a folder beside it. Needs ffmpeg.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact"])]
+    chapters: bool,
+    /// Not the video: only the picture that stands for it.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact", "chapters", "video"])]
+    picture: bool,
+    /// How to name the file: text with {title}, {artist}, {channel}, {track}, {album}, {date},
+    /// {quality}, {site} and {id} in it. Without it, as set in Options (`reidm options video_name`).
+    #[arg(long, value_name = "TEMPLATE", conflicts_with = "output")]
+    name: Option<String>,
+}
+
+impl VideoArgs {
+    /// The fields of `media` that say so; none when nothing was asked for.
+    fn media(&self) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let mut m = serde_json::Map::new();
+        match reidm_core::cut::Part::typed(self.from.as_deref().unwrap_or(""), self.to.as_deref().unwrap_or(""), self.exact)? {
+            Some(p) => {
+                m.insert("part".into(), serde_json::to_value(p)?);
+            }
+            None if self.exact => bail!("--exact is about a part of the video: say which with --from and --to"),
+            None => {}
+        }
+        if self.chapters {
+            m.insert("chapters".into(), true.into());
+        }
+        if self.picture {
+            m.insert("quality".into(), "picture".into());
+        }
+        if let Some(n) = &self.name {
+            reidm_core::media::name_preview(n)?;
+            m.insert("name".into(), n.as_str().into());
+        }
+        Ok(m)
+    }
+
+    fn any(&self) -> bool {
+        self.from.is_some() || self.to.is_some() || self.exact || self.name.is_some() || self.chapters || self.picture
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the background service the browser extension talks to.
@@ -99,6 +154,8 @@ enum Cmd {
         /// in Options.
         #[arg(long, value_name = "HOW", conflicts_with = "video", value_parser = |s: &str| reidm_core::IfExists::from_name(s).ok_or("use number, ask, replace or skip"))]
         if_exists: Option<reidm_core::IfExists>,
+        #[command(flatten)]
+        of_video: VideoArgs,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -726,8 +783,10 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
         return Ok(());
     };
     let now = all.get(name).with_context(|| format!("there is no option {name:?}; `reidm options` lists them"))?;
+    // A name template says more by an example.
+    let example = |v: &serde_json::Value| v.as_str().filter(|_| name == "video_name").and_then(|n| reidm_core::media::name_preview(n).ok()).map(|p| format!("   (such as: {p})")).unwrap_or_default();
     if words.is_empty() {
-        println!("{name} = {}", shown(now));
+        println!("{name} = {}{}", shown(now), example(now));
         return Ok(());
     }
     let value = option_value(now, words)?;
@@ -737,7 +796,7 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
     if after.get(name) == Some(now) && value != *now {
         bail!("{name} can't be set like this; it is still {}", shown(now));
     }
-    println!("{name} = {}", shown(&after[name]));
+    println!("{name} = {}{}", shown(&after[name]), example(&after[name]));
     Ok(())
 }
 
@@ -1698,15 +1757,20 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), .. } => {
-            let (format, urls) = format_and_pages(format, urls)?;
+        Cmd::Add { urls, referer, output, later, queue, video, of_video, .. } if video.is_some() || of_video.any() => {
+            let (format, urls) = format_and_pages(video.unwrap_or_default(), urls)?;
+            let mut more = of_video.media()?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
             let media = match format.as_str() {
-                "" => serde_json::json!(true),
-                f if reidm_core::valid_format(f) => serde_json::json!({ "format": f }),
+                "" if more.is_empty() => serde_json::json!(true),
+                "" => more.into(),
+                f if reidm_core::valid_format(f) => {
+                    more.insert("format".into(), f.into());
+                    more.into()
+                }
                 f => bail!("not a yt-dlp format selector: {f:?}"),
             };
             let mut results = Vec::new();
@@ -1720,7 +1784,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, if_exists, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, no_video, if_exists, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -2388,6 +2452,24 @@ mod tests {
         }
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done", "shutdown"]).unwrap().cmd, Cmd::WhenDone { action: Some(a) } if a == "shutdown"));
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done"]).unwrap().cmd, Cmd::WhenDone { action: None }));
+    }
+
+    #[test]
+    fn a_part_of_a_video_is_asked_for_by_its_times() {
+        let read = |args: &[&str]| match Cli::try_parse_from(["reidm", "add", "https://youtu.be/x"].iter().chain(args)) {
+            Ok(Cli { cmd: Cmd::Add { of_video, .. }, .. }) => of_video.any().then(|| of_video.media().map(serde_json::Value::from)),
+            Ok(_) => panic!("not an add"),
+            Err(_) => None,
+        };
+        assert_eq!(read(&["--from", "80", "--to", "3:05"]).unwrap().unwrap(), serde_json::json!({ "part": { "from": "1:20", "to": "3:05" } }));
+        assert_eq!(read(&["--to", "5", "--exact"]).unwrap().unwrap(), serde_json::json!({ "part": { "to": "0:05", "exact": true } }));
+        assert_eq!(read(&["--chapters"]).unwrap().unwrap(), serde_json::json!({ "chapters": true }));
+        assert_eq!(read(&["--picture"]).unwrap().unwrap(), serde_json::json!({ "quality": "picture" }));
+        assert!(read(&["--chapters", "--picture"]).is_none() && read(&["--chapters", "--from", "1"]).is_none());
+        assert_eq!(read(&["--name", "{artist} - {title}"]).unwrap().unwrap(), serde_json::json!({ "name": "{artist} - {title}" }));
+        assert!(read(&["--name", "../{title}"]).unwrap().is_err() && read(&["--name", "{title}", "-o", "a.mp4"]).is_none());
+        assert!(read(&["--from", "3:05", "--to", "80"]).unwrap().is_err() && read(&["--exact"]).unwrap().is_err());
+        assert!(read(&[]).is_none() && read(&["--from", "1", "--no-video"]).is_none());
     }
 
     #[test]

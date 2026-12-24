@@ -138,6 +138,13 @@ pub fn is_torrent_url(url: &str) -> bool {
     url::Url::parse(u).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".torrent"))
 }
 
+/// The magnet link of the torrent whose info hash `text` is, as sites and chats give it, and nothing else:
+/// 40 hex digits, or 32 letters and digits of base32.
+pub fn magnet_of_hash(text: &str) -> Option<String> {
+    let t = text.trim();
+    t.bytes().all(|b| b.is_ascii_alphanumeric()).then(|| btih_hex(t)).flatten().map(|h| format!("magnet:?xt=urn:btih:{h}"))
+}
+
 /// The name a magnet link gives (`dn=`), if any.
 pub fn magnet_name(url: &str) -> Option<String> {
     let q = url.split_once('?')?.1;
@@ -531,6 +538,8 @@ impl Manager {
     /// answered with its description, which can take a while.
     pub async fn inspect_torrent(&self, url: Option<&str>, bytes: Option<Vec<u8>>) -> Result<TorrentInfo> {
         let s = self.session().await?;
+        let of_hash = url.and_then(magnet_of_hash);
+        let url = of_hash.as_deref().or(url);
         let bytes = match (bytes, url) {
             (Some(b), _) if b.len() > MAX_TORRENT_FILE => bail!("that file is larger than {} MiB, too large to be a .torrent", MAX_TORRENT_FILE >> 20),
             (Some(b), _) => Some(b),
@@ -1713,6 +1722,13 @@ mod tests {
         assert_eq!(btih_hex("urn:btih:AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH").as_deref(), Some(hex));
         assert_eq!(btih_hex("urn:btih:aeruKZ4JVPG66AJDIVTYTK6N54ASGRLH").as_deref(), Some(hex), "either case");
         assert_eq!(btih_hex("urn:btih:not-a-hash"), None);
+        // Alone, it is that torrent's magnet link.
+        for alone in [hex, " AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH\n"] {
+            assert_eq!(magnet_of_hash(alone), Some(format!("magnet:?xt=urn:btih:{hex}")));
+        }
+        for not in ["", "https://example.com/a", &hex[1..], &format!("{hex}0"), &format!("{hex} x"), "0123456789abcdef0123456789abcdef"] {
+            assert_eq!(magnet_of_hash(not), None, "{not:?}");
+        }
         let key = |u: &str| crate::url_key(&url::Url::parse(u).unwrap());
         assert_eq!(key(&format!("magnet:?xt=urn:btih:{hex}&dn=a")), key("magnet:?dn=b&xt=urn:btih:AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH"));
     }

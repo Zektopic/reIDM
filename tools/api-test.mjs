@@ -301,6 +301,8 @@ try {
   const chosen = (await api('GET', '/api/settings')).body;
   check('settings of 0.32 are kept, within bounds', chosen.video_embed_subtitles === true && chosen.forget_finished_after_days === 3650, JSON.stringify([chosen.video_embed_subtitles, chosen.forget_finished_after_days]));
   await api('POST', '/api/settings', { forget_finished_after_days: 0 });
+  const named = await api('POST', '/api/media/name', { name: '{artist} - {title}' });
+  check('a name for videos is shown by an example', named.body.preview === 'Blender Studio - Big Buck Bunny.mp4', JSON.stringify(named.body));
   const odd = await api('POST', '/api/downloads', { url: `http://127.0.0.1:${SITE}/watch`, media: { format: 'best', audio_lang: "de'] x" } });
   check('a sound language that is none is refused', odd.status === 400, `${odd.status}`);
 

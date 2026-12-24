@@ -26,4 +26,5 @@ reIDM's local threat model and trust boundaries are documented in [docs/ARCHITEC
 - Server-supplied filenames and torrent file paths are sanitized to prevent path traversal and BiDi filename spoofing.
 - The program run after each download is off by default, named by its full path and started without a shell, with the file as one argument. It is set in the window or with the API's token only: not through remote control, an extension, aria2 RPC or a restored backup.
 - Helper binaries fetched on demand (`yt-dlp`, `Deno`, `ffmpeg`, `gallery-dl`) are verified against their published SHA-256 checksums before use.
+- yt-dlp is always started with `--ignore-config`, so that it reads no settings but reIDM's own.
 - A new version of reIDM is fetched only when the user asks, over HTTPS from this repository's releases, checked against the SHA-256 GitHub gives for the file, and opened only when they ask again. The installers aren't signed: the digest guards against a file changed on its way, not against somebody who can publish releases here.

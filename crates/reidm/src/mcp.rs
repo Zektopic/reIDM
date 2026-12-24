@@ -35,7 +35,7 @@ fn tools() -> Value {
                     "filename": { "type": "string", "description": "File name, for a single link." },
                     "later": { "type": "boolean", "description": "Add to Download Later instead of starting now." },
                     "queue": { "type": "string", "description": "Add to this queue (its name, as reIDM shows it) instead of starting now; it starts with that queue's schedule." },
-                    "quality": { "type": "string", "description": "For video pages: \"best\", \"audio\" (sound only, MP3), or a height such as \"720\". Left out, a link to a video's page (YouTube, Vimeo, TikTok, X and the like) or to a stream still gives the video, in the quality set in reIDM." },
+                    "quality": { "type": "string", "description": "For video pages: \"best\", \"audio\" (sound only, MP3), \"picture\" (the one that stands for the video), or a height such as \"720\". Left out, a link to a video's page (YouTube, Vimeo, TikTok, X and the like) or to a stream still gives the video, in the quality set in reIDM." },
                     "referer": { "type": "string", "description": "The page the links come from, for servers that check it." }
                 },
                 "required": ["urls"]

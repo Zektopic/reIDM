@@ -119,15 +119,15 @@ impl Manager {
             }
         }
         let done = Done;
-        let (http, data) = (self.http(), self.data_dir().to_path_buf());
+        let (http, data, nightly) = (self.http(), self.data_dir().to_path_buf(), self.settings().ytdlp_nightly);
         Some(async move {
             let _done = done;
-            update_all(&http, &data).await;
+            update_all(&http, &data, nightly).await;
         })
     }
 }
 
-async fn update_all(http: &reqwest::Client, data: &Path) {
+async fn update_all(http: &reqwest::Client, data: &Path, nightly: bool) {
     let dir = tools_dir(data);
     let again = |noted: PathBuf, stamp: &str| {
         clear_failure(&noted);
@@ -136,7 +136,7 @@ async fn update_all(http: &reqwest::Client, data: &Path) {
     let exe = |n: &str| dir.join(format!("{n}{EXE}"));
     again(exe("yt-dlp"), "yt-dlp.version");
     // Each notes its own failure.
-    let _ = media::ytdlp(http, data).await;
+    let _ = media::ytdlp(http, data, nightly).await;
     if exe("deno").is_file() {
         again(exe("deno"), "deno.version");
         let _ = media::update_deno(http, data, media::DENO_REPO).await;
@@ -291,6 +291,50 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&at).unwrap(), if ok { body } else { "#!/bin/sh\necho one\n" });
             assert!(!dir.join("ffmpeg.old").exists() && !dir.join("ffmpeg.partial").exists());
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn yt_dlps_nightly_builds_are_a_choice_and_so_is_the_way_back() {
+        let data = std::env::temp_dir().join(format!("reidm-nightly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(tools_dir(&data)).unwrap();
+        let (tag, files) = (std::sync::Arc::new(Mutex::new(String::new())), std::sync::Arc::new(Mutex::new(HashMap::new())));
+        let base = releases(tag.clone(), files.clone());
+        let http = reqwest::Client::new();
+        let asset = if std::env::consts::ARCH == "aarch64" { "yt-dlp_linux_aarch64" } else { "yt-dlp_linux" };
+        let script = |t: &str| format!("#!/bin/sh\necho {t}\n");
+        let publish = |repo: &str, t: &str, good: bool| {
+            let body = script(t).into_bytes();
+            let mut f = files.lock().unwrap();
+            f.insert(format!("{repo}/download/{t}/SHA2-256SUMS"), format!("{}  {asset}\n", if good { sum(&body) } else { "0".repeat(64) }).into_bytes());
+            f.insert(format!("{repo}/download/{t}/{asset}"), body);
+            *tag.lock().unwrap() = t.into();
+        };
+        let get = |repo: &str, nightly: bool| {
+            let (http, data, repo) = (http.clone(), data.clone(), format!("{base}/{repo}"));
+            async move {
+                let exe = media::ytdlp_from(&http, &data, &repo, nightly).await.unwrap();
+                std::fs::read_to_string(exe).unwrap()
+            }
+        };
+        publish("stable", "2026.12.12", true);
+        assert_eq!(get("stable", false).await, script("2026.12.12"));
+        // Looked at a moment ago, but it is the other kind that is wanted now.
+        publish("nightly", "2026.12.22.232701", true);
+        assert_eq!(get("nightly", true).await, script("2026.12.22.232701"));
+        publish("nightly", "2026.12.23.232701", true);
+        assert_eq!(get("nightly", true).await, script("2026.12.22.232701"), "once a day, as the others");
+        publish("stable", "2026.12.12", true);
+        assert_eq!(get("stable", false).await, script("2026.12.12"), "and back, to an older one");
+        // One that isn't what was published is not used, and the videos go on with the one there is.
+        publish("nightly", "2026.12.24.1", false);
+        assert_eq!(get("nightly", true).await, script("2026.12.12"));
+        assert!(failed_recently(&tools_dir(&data).join("yt-dlp"), Duration::from_secs(60)).unwrap().contains("checksum"));
+        let asked = Manager::open(&data, data.join("dl"), 2).unwrap();
+        asked.update_settings(crate::SettingsPatch { ytdlp_nightly: Some(true), ..Default::default() }).unwrap();
+        assert!(failed_recently(&tools_dir(&data).join("yt-dlp"), Duration::from_secs(60)).is_none(), "chosen anew: tried anew");
         let _ = std::fs::remove_dir_all(&data);
     }
 

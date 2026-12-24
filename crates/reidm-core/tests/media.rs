@@ -69,17 +69,19 @@ pwd > "$here/ran-in.txt"
 printf '%s\n' "$@" > "$here/args.txt"
 # Every run's arguments, one run per line.
 echo "$*" >> "$here/runs.txt"
-out=""; home=""; temp=""; prev=""; cookies=""
+# Without this first, the real one reads settings that aren't reIDM's.
+case "$1" in --version|--ignore-config) ;; *) echo "ERROR: started without --ignore-config" >&2; exit 1 ;; esac
+out=""; home=""; temp=""; prev=""; cookies=""; chapters=""
 for a in "$@"; do
-  [ "$prev" = "-o" ] && out="$a"
+  [ "$prev" = "-o" ] && case "$a" in chapter:*) ;; *) out="$a" ;; esac
   [ "$prev" = "--cookies" ] && cookies="$a"
-  [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; esac
+  [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; chapter:*) chapters="${a#chapter:}" ;; esac
   prev="$a"
 done
 [ -n "$home" ] && out="$home/$out"
 printf '%s' "$temp" > "$here/temp.txt"
 [ -n "$cookies" ] && { printf '%s' "$cookies" > "$here/cookies-at.txt"; ls -l "$cookies" | cut -c1-10 > "$here/cookies-mode.txt"; }
-file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')
+file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)\.40B/abc/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')
 case "$(cat "$here/mode" 2>/dev/null)" in
   oldpart) case " $* " in *" --concurrent-fragments "*) echo "ERROR: fragment 1 not found, unable to continue" >&2; exit 1 ;; esac ;;
   fail) echo "WARNING: [youtube] something minor" >&2; echo "ERROR: [youtube] abc: Video unavailable" >&2; exit 1 ;;
@@ -100,6 +102,14 @@ case "$(cat "$here/mode" 2>/dev/null)" in
                echo "ERROR: [generic] Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed" >&2; exit 1
              fi ;;
   forbidden) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
+  # A part, which ffmpeg writes without a word of how far it is. The video is 40 seconds long.
+  part) echo "REIDM-LENGTH 40.0"; echo "REIDM-NAME $file"; echo "REIDM-SIZE NA 800 10"
+        case " $* " in *"*50.000-"*) sleep 5; printf 'empty' > "$file"; echo "REIDM-FILE $file"; exit 0 ;; esac
+        head -c 30000 /dev/zero > "$temp/cut.mp4.part"
+        i=0; while [ ! -e "$here/go" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done ;;
+  picture) [ -e "$here/bare" ] && exit 0
+           case " $* " in *" --write-thumbnail "*) ;; *) exit 1 ;; esac
+           printf 'a picture' > "$(printf '%s' "$file" | sed 's/mp4$/jpg/')"; exit 0 ;;
   # Subtitles alone: two languages beside where the video would have gone, and no file line.
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
         sub=$(printf '%s' "$out" | sed 's/%(ext)s/en.srt/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
@@ -107,6 +117,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
   # A cover that can't be put into the file: the file is there, and yt-dlp ends with an error.
   badcover) case " $* " in *" --embed-metadata "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 140"
               echo "ERROR: Postprocessing: Supported filetypes for thumbnail embedding are: mp3, mkv/mka" >&2; exit 1 ;; esac ;;
+  oldffmpeg) case " $* " in *"-movie_timescale "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
+              echo "ERROR: Postprocessing: Error splitting the argument list: Option not found" >&2; exit 1 ;; esac ;;
   badsubs) case " $* " in *" --embed-subs "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # A title in another encoding, on both outputs.
@@ -114,6 +126,7 @@ case "$(cat "$here/mode" 2>/dev/null)" in
 esac
 # Asked to skip the download (subtitles alone) and with none to give: nothing at all, as yt-dlp.
 case " $* " in *" --skip-download "*) exit 0 ;; esac
+[ -n "$chapters" ] && [ ! -e "$here/bare" ] && { mkdir -p "$chapters"; printf 'one' > "$chapters/01 Intro.mp4"; printf 'two' > "$chapters/02 End.mp4"; }
 echo "REIDM-NAME $file"
 echo "REIDM-PROGRESS 500 1000 NA NA 137"
 echo "REIDM-PROGRESS 1000 1000 NA NA 137"
@@ -221,6 +234,32 @@ async fn two_videos_of_one_name_are_two_files() {
     let c = wait_for(&m, c, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_ne!(c.path.file_stem(), a.path.file_stem(), "{}", c.path.display());
     assert_eq!(std::fs::read_to_string(tools.join("runs.txt")).unwrap().lines().count(), 2, "asked again once, with another name");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn videos_are_named_as_options_says_unless_somebody_named_them() {
+    let (m, dl, _tools, _dir) = setup("names", "");
+    for bad in ["../{title}", "{titel}"] {
+        assert!(m.update_settings(SettingsPatch { video_name: Some(bad.into()), ..Default::default() }).is_err(), "{bad}");
+    }
+    m.update_settings(SettingsPatch { video_name: Some(" {id}: {title}".into()), ..Default::default() }).unwrap();
+    let finished = |r: Request| async {
+        let id = m.add(r).unwrap();
+        wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.path.file_name().unwrap().to_string_lossy().into_owned()
+    };
+    assert_eq!(finished(video(&dl, "18")).await, "abc_ Clip.mp4");
+    assert_eq!(finished(Request { filename: Some("mine.mp4".into()), ..video(&dl, "22") }).await, "mine.mp4");
+    let mut own = video(&dl, "37");
+    own.media.as_mut().unwrap().name = Some("{title}".into());
+    assert_eq!(finished(own).await, "Clip.mp4");
+    // One that waits keeps the name it was added with; no file on Windows can be called CON.
+    let later = reidm_core::AddOptions { later: true, ..Default::default() };
+    m.update_settings(SettingsPatch { video_name: Some("CON".into()), ..Default::default() }).unwrap();
+    let id = m.add_with(video(&dl, "38"), later).unwrap().id;
+    m.update_settings(SettingsPatch { video_name: Some(String::new()), ..Default::default() }).unwrap();
+    m.resume(id).unwrap();
+    assert_eq!(wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.path, dl.join("_CON.mp4"));
+    assert_eq!(finished(video(&dl, "43")).await, "Clip [abc] 360p.mp4");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -352,6 +391,137 @@ async fn a_video_begun_over_one_connection_carries_on_that_way() {
     assert_eq!(it.status, Status::Done, "{:?}", it.status);
     let args = std::fs::read_to_string(tools.join("args.txt")).unwrap();
     assert!(!args.lines().any(|a| a == "--concurrent-fragments"), "the second attempt is over one connection");
+}
+
+/// A part from and to these times, of a video in format 18.
+fn part(dl: &Path, from: &str, to: &str, exact: bool) -> Request {
+    let mut r = video(dl, "18");
+    r.media.as_mut().unwrap().part = reidm_core::cut::Part::typed(from, to, exact).unwrap();
+    r
+}
+
+/// Its own ffmpeg, whatever this computer has.
+fn with_ffmpeg(tools: &Path) {
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_a_video_is_a_download_of_its_own() {
+    let (m, dl, tools, _dir) = setup("part", "part");
+    with_ffmpeg(&tools);
+    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), ..Default::default() }).unwrap();
+    let id = m.add(part(&dl, "5", "0:15", false)).unwrap();
+    // How far ffmpeg is, by its file.
+    let it = wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded == 30_000)).await;
+    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video")), "800 kbit/s for ten seconds");
+    std::fs::write(tools.join("go"), "").unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p 0.05-0.15.mp4").as_path()));
+    let run = &runs(&tools)[0];
+    assert_eq!(arg_of(run, "--download-sections").as_deref(), Some("*5.000-15.000"));
+    for not in ["--force-keyframes-at-cuts", "--concurrent-fragments", "youtube:formats=dashy", "--sub-langs", "--sponsorblock-remove"] {
+        assert!(!run.contains(not), "{not}: {run}");
+    }
+    assert!(run.contains("--embed-metadata --no-embed-chapters"), "{run}");
+    // The whole video, another part, and the same part once more.
+    let later = reidm_core::AddOptions { later: true, ..Default::default() };
+    assert_eq!(m.add_with(video(&dl, "18"), later).unwrap().outcome, Outcome::New);
+    assert_eq!(m.add_with(part(&dl, "5", "", false), later).unwrap().outcome, Outcome::New);
+    assert_eq!(m.add_with(part(&dl, "0:05", "15", false), later).unwrap().outcome, Outcome::AlreadyComplete);
+    let exact = m.add(part(&dl, "5", "15", true)).unwrap();
+    let it = wait_for(&m, exact, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_ne!(it.path, dl.join("Clip [abc] 360p 0.05-0.15.mp4"));
+    assert!(runs(&tools).last().unwrap().contains("--force-keyframes-at-cuts"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_cannot_be_had_leaves_nothing_and_says_why() {
+    let (m, dl, tools, _dir) = setup("nopart", "part");
+    with_ffmpeg(&tools);
+    let failed = |s: &Status| matches!(s, Status::Done | Status::Failed(_));
+    let id = m.add(part(&dl, "50", "60", false)).unwrap();
+    let it = wait_for(&m, id, failed).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("ends at 0:40")), "{:?}", it.status);
+    assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 0);
+    // ffmpeg knows no SOCKS proxies, and would connect without.
+    let socks = reidm_core::Proxy { mode: reidm_core::ProxyMode::Manual, kind: reidm_core::ProxyKind::Socks5, host: "127.0.0.1".into(), port: 9, ..Default::default() };
+    m.update_settings(SettingsPatch { proxy: Some(socks), ..Default::default() }).unwrap();
+    std::fs::remove_file(tools.join("runs.txt")).unwrap();
+    let id = m.add(part(&dl, "5", "15", false)).unwrap();
+    let it = wait_for(&m, id, failed).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("SOCKS")), "{:?}", it.status);
+    assert!(runs(&tools).is_empty(), "nothing was asked of the site");
+    let mut both = part(&dl, "5", "15", false);
+    both.media.as_mut().unwrap().subtitles_only = true;
+    assert!(m.add(both).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_chapters_come_as_files_beside_it() {
+    let (m, dl, tools, _dir) = setup("chapters", "");
+    with_ffmpeg(&tools);
+    let mut with = video(&dl, "18");
+    with.media.as_mut().unwrap().chapters = true;
+    let id = m.add(with.clone()).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p.mp4").as_path()), "the whole video too");
+    let folder = dl.join("Clip [abc] 360p - chapters");
+    assert_eq!((std::fs::read(folder.join("01 Intro.mp4")).unwrap(), std::fs::read(folder.join("02 End.mp4")).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+    let chapters = folder.metadata().unwrap().modified().unwrap();
+    // Once more: another folder, and none for a video without chapters.
+    for (bare, folders) in [(false, 2), (true, 2)] {
+        if bare {
+            std::fs::write(tools.join("bare"), "").unwrap();
+        }
+        m.redownload(id).unwrap();
+        let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+        assert_eq!(it.status, Status::Done);
+        assert_eq!(std::fs::read_dir(&dl).unwrap().flatten().filter(|e| e.path().is_dir()).count(), folders);
+    }
+    assert_eq!(folder.metadata().unwrap().modified().unwrap(), chapters, "what was there is left alone");
+    with.media.as_mut().unwrap().part = reidm_core::cut::Part::typed("5", "", false).unwrap();
+    assert!(m.add(with).is_err(), "one or the other");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_picture_alone_is_a_picture() {
+    let (m, dl, tools, _dir) = setup("picture", "picture");
+    m.update_settings(SettingsPatch { default_dir: Some(dl.clone()), video_subtitles: Some("en".into()), ..Default::default() }).unwrap();
+    let picture = Request { dir: None, media: Some(reidm_core::pages::media_for("picture", &m.settings()).unwrap()), ..video(&dl, "18") };
+    let id = m.add(picture.clone()).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Images/Clip [abc].jpg").as_path()));
+    assert_eq!((std::fs::read(&it.path).unwrap().as_slice(), it.downloaded), (&b"a picture"[..], 9));
+    let run = &runs(&tools)[0];
+    assert!(run.contains("--skip-download") && !run.contains("--write-subs") && !run.contains("--write-auto-subs") && !run.contains(" -f "), "{run}");
+    std::fs::write(tools.join("bare"), "").unwrap();
+    m.redownload(id).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Failed(_))).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("no picture")), "{:?}", it.status);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mp4_counts_as_apples_players_do_where_ffmpeg_can() {
+    let (m, dl, tools, _dir) = setup("timescale", "oldffmpeg");
+    with_ffmpeg(&tools);
+    let get = |format: &str, container: Option<&str>| {
+        let mut r = video(&dl, format);
+        let media = r.media.as_mut().unwrap();
+        (media.container, media.name) = (container.map(str::to_string), Some(format!("video {format}")));
+        let id = m.add(r).unwrap();
+        let m = m.clone();
+        async move { assert_eq!(wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.status, Status::Done) }
+    };
+    get("18", Some("mkv")).await;
+    assert!(!runs(&tools)[0].contains("movie_timescale"), "nothing to do with MKV");
+    // Refused: without it, the title and chapters still in, and the next one not tried with it.
+    get("22", None).await;
+    get("37", Some("mp4")).await;
+    let runs = runs(&tools);
+    assert_eq!(runs.len(), 4);
+    assert!(runs[1].contains("--postprocessor-args Merger+ffmpeg_o:-movie_timescale 1000"), "{}", runs[1]);
+    assert!(runs[2..].iter().all(|r| !r.contains("movie_timescale") && r.contains("--embed-metadata")));
 }
 
 fn runs(tools: &Path) -> Vec<String> {
@@ -512,7 +682,7 @@ async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
     let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     assert_eq!(after("-f").as_deref(), Some("bestvideo[height<=720][vcodec^=vp]/bestvideo[height<=720]/bestvideo"), "the picture alone");
     assert_eq!(after("--merge-output-format").as_deref(), Some("mkv"));
-    assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated)s).%(ext)s"));
+    assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated).10B).%(ext)s"));
     let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
     assert_eq!(after("--remux-video").as_deref(), ffmpeg.then_some("mkv"), "remuxed when there is ffmpeg to do it");
 }

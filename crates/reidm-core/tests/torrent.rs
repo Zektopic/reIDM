@@ -394,6 +394,11 @@ async fn one_torrent_is_one_download_whatever_form_its_link_takes() {
     // The same info hash in base32, as some sites write it, and the .torrent itself.
     let b32 = base32(&hex(&hash));
     let b = m.add_with(Request { url: format!("magnet:?xt=urn:btih:{b32}&dn=song.mp3"), ..Default::default() }, later()).unwrap();
+    // Its info hash alone, either way.
+    for alone in [&b32, &hash] {
+        let c = m.add_with(Request { url: format!(" {alone}"), ..Default::default() }, later()).unwrap();
+        assert_eq!(c.id, b.id, "{alone}");
+    }
     assert_eq!(b.id, a.id, "hex and base32 name the same torrent");
     assert_eq!(m.add_torrent_file(&bytes, None, Vec::new(), None, reidm_core::AddOptions { later: true, ..Default::default() }).unwrap().id, a.id);
 

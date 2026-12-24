@@ -137,6 +137,17 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
+- **A video's picture, and its chapters.** *Its picture only*, the last of the qualities, saves the picture that stands
+  for the video, in `Images`. *Each chapter as a file too*, under *Only a part of it, or its chapters*, puts the
+  chapters into a folder beside the video, each a file of its own (`01 Intro.mp4`): with *Sound only*, the tracks
+  of an album in one long video. It needs ffmpeg, and a site that gives chapters; a video without comes alone. Removing the video from the
+  list with its file leaves the folder.
+- **Only a part of a video**: under the address of one video, *Only a part of it, or its chapters* takes the times it begins and
+  ends at (`1:20`, `1:02:03`); an empty one is the video's own beginning or end. The part is taken as it is and may
+  begin some seconds early; *Exactly* cuts it right there by making it anew, which keeps the processor busy for a
+  while. ffmpeg fetches the part, which has consequences: stopped, it begins again; the speed limit doesn't hold it
+  back; with a SOCKS proxy it is refused, as ffmpeg would connect without it. The file's name ends with the times,
+  and subtitles, chapters and SponsorBlock are left out, since they go by the whole video's times.
 - **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
   page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
   file. In the same places, and only when the link opens without signing in: what is shared with your
@@ -202,16 +213,15 @@ a resolution and a codec per video, or for all of them at once — **1080p H.264
 anywhere), **720p H.264**, **4K**, **Best quality**, **Audio M4A**, **Audio MP3**, or any
 resolution and codec by hand. *You get* says what each video will really be: where a video lacks
 the codec at that height, it gets the nearest it has (*804p H.264*, *1080p VP9 (no H.264)*).
-Besides the resolutions there are **Video only** (the picture without sound), **Audio only** and
-**Subtitles only** (the subtitle files alone). Under the presets, for every video:
+Besides the resolutions there are **Video only** (the picture without sound), **Audio only**,
+**Subtitles only** (the subtitle files alone) and **Picture only**. Under the presets, for every video:
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
 - **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
   keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
-  padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
-  A name another file has already gets the video's id and format added.
+  padded to the same width; the rest is as in *Names of videos* below, whose template is filled in here to begin with.
 
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
@@ -234,12 +244,22 @@ segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-p
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
 
+**Names of videos** (Options › Advanced, or `reidm options video_name`): how the file of every video is named that you
+gave no name yourself. Text with any of `{title}`, `{artist}` (else the channel), `{channel}`, `{track}` (else the title),
+`{album}`, `{date}` (2026-12-21), `{quality}` (1080p, or audio), `{site}` and `{id}` in it, such as `{artist} - {title}`; an example under
+the box shows what comes of it. Characters that some system refuses in names are replaced, long parts are cut to
+fit, and a name can't lead out of its folder. A name another file has already gets the video's id and format added. Empty, a
+video is named after its title, id and quality.
+
 **The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
 yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
 reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, Deno and (on Windows) ffmpeg once a
 month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
 when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
 place only once it runs here. One installed on this computer is updated with the computer.
+When the newest release doesn't help either, *Use yt-dlp's nightly builds* (Options › Advanced) takes the build of the
+day, where a site's change is often mended weeks before the next release, though it is tested less. It comes with the next
+video or with **Update now**, checked in the same way. Switched off again, the newest release comes back.
 
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
@@ -444,7 +464,7 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - click a **magnet link** in the browser (reIDM's extension takes it; Alt+click leaves it to
   another program), or download a **`.torrent` file** — reIDM fetches it with your cookies, so a
   private tracker's work too, and adds the torrent it describes;
-- **Tasks › Add torrent…**: paste a magnet link or a `.torrent` address, or *Browse .torrent…*
+- **Tasks › Add torrent…**: paste a magnet link, a torrent's info hash or a `.torrent` address, or *Browse .torrent…*
   (one file or several; several are offered one after another, with *Skip this one*).
   **Show files** lists what is in it — tick only the files you want — then **Download** or
   **Download later**. For a magnet link, the list waits until a peer describes the torrent, which
@@ -454,6 +474,9 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - drop `.torrent` files on the window, or put them in the **watched folder** (Options ›
   Torrents): each one put there is added and starts, and is renamed `….torrent.added`;
 - `reidm add 'magnet:?xt=…'` or `reidm add file.torrent` in a terminal.
+- **An info hash alone**, as some sites give it (40 hex digits, or 32 letters and digits), counts as its magnet link in all of
+  these places, and so does a line of its own in **Add URL**, where magnet links can be pasted too. Peers are then found
+  through the DHT and your extra trackers only.
 
 A torrent sits in the list like any download: it takes a turn in *Downloads at the same time*,
 stops and resumes where it was (even across restarts), and is filed by what it holds (a film in
@@ -1022,6 +1045,8 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | … and save this password for archives · … and forget the archive passwords saved so far | none | |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
+| Use yt-dlp's nightly builds | off | newer than its releases, and tested less; for when a site's videos stopped working |
+| Names of videos | title, id and quality | below the list, with an example; see [Adding downloads](#adding-downloads) |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
 | Answer Click'n'Load (port 9666) | off | |

@@ -28,6 +28,8 @@ enum Res {
     Audio,
     /// The video's subtitles, not the video.
     Subtitles,
+    /// The picture that stands for the video, not the video.
+    Picture,
 }
 
 impl Res {
@@ -38,10 +40,11 @@ impl Res {
             Res::VideoOnly => "Video only".into(),
             Res::Audio => "Audio only".into(),
             Res::Subtitles => "Subtitles only".into(),
+            Res::Picture => "Picture only".into(),
         }
     }
     fn all() -> Vec<Res> {
-        std::iter::once(Res::Best).chain(HEIGHTS.iter().map(|h| Res::Up(*h))).chain([Res::VideoOnly, Res::Audio, Res::Subtitles]).collect()
+        std::iter::once(Res::Best).chain(HEIGHTS.iter().map(|h| Res::Up(*h))).chain([Res::VideoOnly, Res::Audio, Res::Subtitles, Res::Picture]).collect()
     }
 }
 
@@ -106,6 +109,7 @@ impl Choice {
                 serde_json::json!({ "format": audio_selector(a), "audio": convert })
             }
             Res::Subtitles => serde_json::json!({ "format": "best", "subtitles_only": true }),
+            Res::Picture => serde_json::json!({ "quality": "picture" }),
             Res::Best => video(selector(None, self.codec)),
             Res::Up(h) => video(selector(Some(h), self.codec)),
             Res::VideoOnly => video(video_only_selector(None, self.codec)),
@@ -116,6 +120,7 @@ impl Choice {
         match self.res {
             Res::Audio => self.audio.label(),
             Res::Subtitles => "SRT",
+            Res::Picture => "JPG",
             _ => self.codec.label(),
         }
     }
@@ -136,6 +141,7 @@ impl Row {
         match self.choice.res {
             Res::Audio => return format!("sound · {}", self.choice.audio.label()),
             Res::Subtitles => return "subtitles".into(),
+            Res::Picture => return "picture".into(),
             _ => {}
         }
         let cap = match self.choice.res {
@@ -169,6 +175,7 @@ impl Row {
         let ext = match self.choice.res {
             Res::Audio => self.choice.audio.code(),
             Res::Subtitles => "srt",
+            Res::Picture => "jpg",
             _ => container.unwrap_or("mp4"),
         };
         format!("{}.{ext}", reidm_core::sanitize_filename(&self.entry.title))
@@ -229,8 +236,9 @@ impl PlaylistWindow {
 }
 
 impl PlaylistWindow {
-    pub fn open_with(&mut self, url: Option<String>, video_dir: String, music_dir: String) {
+    pub fn open_with(&mut self, url: Option<String>, video_dir: String, music_dir: String, name: String) {
         self.open = true;
+        self.name = name;
         self.own_folder = true;
         self.video_dir = video_dir;
         self.music_dir = music_dir;
@@ -320,7 +328,13 @@ impl PlaylistWindow {
                     ui.separator();
                     ui.label("Name files");
                     ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("{title}").desired_width(220.0))
-                        .on_hover_text("{n} the video's number in the list, {title}, {channel}, {date} (2026-12-21), {id}, and any text: “{n} - {title}”. Empty: the title and the video's id.");
+                        .on_hover_text("{n} the video's number in the list, {title}, {artist}, {channel}, {track}, {album}, {date} (2026-12-21), {quality}, {site}, {id}, and any text: “{n} - {title}”. Empty: the title.");
+                    if !self.name.trim().is_empty() {
+                        match reidm_core::media::name_preview(&self.name.replace("{n}", "01")) {
+                            Ok(n) => ui.label(RichText::new(n).color(p.text_dim).size(12.0)),
+                            Err(e) => ui.label(RichText::new(e.to_string()).color(p.err).size(12.0)),
+                        };
+                    }
                 });
                 ui.separator();
 
@@ -490,6 +504,8 @@ fn choice_editor(ui: &mut egui::Ui, id: &str, c: &mut Choice) {
             }
         } else if c.res == Res::Subtitles {
             ui.label("SRT, or as the site has them");
+        } else if c.res == Res::Picture {
+            ui.label("JPG, or as the site has it");
         } else {
             for v in VideoCodec::ALL {
                 ui.selectable_value(&mut c.codec, v, v.label());

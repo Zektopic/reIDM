@@ -485,6 +485,13 @@ pub struct Settings {
     /// Put the title, artist and chapters into videos and music, and the cover into music (needs ffmpeg).
     #[serde(default = "yes")]
     pub video_metadata: bool,
+    /// How the files of videos are named ([`crate::media::output_template`]), where nobody named one; empty for
+    /// the title, id and quality.
+    #[serde(default)]
+    pub video_name: String,
+    /// yt-dlp's nightly builds instead of its releases.
+    #[serde(default)]
+    pub ytdlp_nightly: bool,
     /// A cookies file (the Netscape `cookies.txt` a browser add-on exports) for video sites that
     /// want you signed in, used when the browser didn't hand over cookies of its own.
     #[serde(default)]
@@ -700,6 +707,8 @@ impl Settings {
             video_sponsorblock: false,
             video_default: VideoDefault::default(),
             video_metadata: true,
+            video_name: String::new(),
+            ytdlp_nightly: false,
             video_cookie_file: None,
             extract_archives: false,
             extract_then_trash: false,
@@ -881,6 +890,9 @@ impl Settings {
                 bail!("videos can be saved as {}, not {:?}", crate::media::CONTAINERS.join(", "), v.container);
             }
         }
+        if let Some(n) = patch.video_name.as_deref().filter(|n| !n.trim().is_empty()) {
+            crate::media::name_preview(n).map_err(|e| anyhow::anyhow!("the names of videos: {e}"))?;
+        }
         if let Some(rs) = &patch.rules {
             let queues = patch.queues.as_ref().unwrap_or(&self.queues);
             crate::rules::validate(rs, |q| q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q))?;
@@ -1053,6 +1065,12 @@ impl Settings {
         }
         if let Some(v) = patch.video_metadata {
             self.video_metadata = v;
+        }
+        if let Some(v) = &patch.video_name {
+            self.video_name = v.trim().to_string();
+        }
+        if let Some(v) = patch.ytdlp_nightly {
+            self.ytdlp_nightly = v;
         }
         if let Some(v) = patch.video_cookie_file {
             self.video_cookie_file = (!v.as_os_str().is_empty()).then_some(v);
@@ -1250,6 +1268,11 @@ pub struct SettingsPatch {
     pub video_default: Option<VideoDefault>,
     #[serde(default)]
     pub video_metadata: Option<bool>,
+    /// An empty one for the usual name.
+    #[serde(default)]
+    pub video_name: Option<String>,
+    #[serde(default)]
+    pub ytdlp_nightly: Option<bool>,
     /// The cookies file for video sites; an empty path for none.
     #[serde(default)]
     pub video_cookie_file: Option<PathBuf>,

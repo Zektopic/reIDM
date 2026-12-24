@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **A whole folder.** Site Grabber's *The whole folder* (always on for `ftp://`), `reidm folder` and `POST /api/folder` take a server's "Index of" page or an FTP folder with the folders in it, saved in the same folders. Nothing above the address, or on another site, is asked for.
+* **A file of that name is there already:** Options › Advanced lets you choose between numbering the new one (as before), being asked (*Keep both*, *Replace*, *Skip*) and replacing. The old file goes only when the new one is whole. Also in *Add URL*, `reidm add --if-exists` and the API's `if_exists`.
+* **The headers a download is asked with**, to see, change, and paste from the browser (`Name: value` lines or *Copy as cURL*): Properties › Headers, `reidm headers`, `GET`/`POST /api/downloads/{id}/headers`. They go to the address's own host alone.
+* **A program after each download** (Options › Advanced, off by default): a virus scanner or a script of yours, started without a shell with the file as an argument. When it ends with another code than 0 the download says *Problem reported*, and its archive isn't extracted.
+* **Reorder the queue by dragging**: sorted by #, a row dropped between two others goes there. Also `reidm queue order`, and `before`/`after` in the API.
+* Each queue has its own colour in the list and the sidebar, with its name on hover, and *Download later* offers the queue chosen last (Add URL, batch, site grabber).
+* **Extract** in the *Download complete* window, which stays and says how it goes. With *Extract archives when they finish* on, a split archive is extracted by itself once the last of its volumes is here, whichever that is; before, it was tried with the first, and failed.
+* **IPv4 when a server refuses over IPv6**: after a 403 over IPv6 the same is asked once over IPv4, and the download stays there if that works (file hosts tie a link to the address that opened the page). FTP tries a server's next address when one doesn't answer, and works over IPv6.
+* **A self-signed certificate can be allowed for an `ftps://` server too.**
+* **Files of a torrent that weren't chosen no longer stay behind as empty files** once the torrent is finished and not shared.
+* **Only a part of a video**: from one time to another, under a video's address in *Add URL*, or
+  `reidm add ADDRESS --from 1:20 --to 3:05`. It may begin some seconds early; *Exactly* (`--exact`) cuts it right
+  there, slowly. Needs ffmpeg.
+* **Names of videos** (Options › Advanced, `reidm options video_name`): a template such as `{artist} - {title}` for every
+  video you give no name yourself, with an example of what comes of it. Also for one download: `--name`.
+* **A video's picture alone** (*Its picture only*, `--picture`), and **its chapters as files** in a folder beside it
+  (`--chapters`): the tracks of an album in one long video, say.
+* **yt-dlp's nightly builds** as a choice (Options › Advanced), for when a site's videos stopped working and the
+  newest release doesn't help. Checked against their published checksums like the releases; switched off, the
+  release comes back.
+* **A file that a site gives only to the browser is downloaded there**: a link given to reIDM by hand is looked at
+  first, and where reIDM is refused (403) the browser takes it, and says so.
+* **A torrent's info hash alone** counts as its magnet link, in *Add torrent*, *Add URL* and `reidm add`. *Add URL* takes
+  magnet links too.
+
+### Fixed
+* *Restart* of a finished download whose name came from the server left the old file where it was and saved the new one as `name (1)`. It takes the old one's place, as other restarts do.
+* A file that a server sends packed with Brotli, though it wasn't asked to, is unpacked, as with gzip.
+* Long MP4s joined by ffmpeg 9.1 or later should no longer go silent after some minutes on Apple's players (not tried on one).
+* Subtitles fetched alone showed 0 B once they were done.
+
 ## 0.32.0
 
 ### Added
@@ -52,6 +86,10 @@
 * **LibreWolf, Waterfox and beta browsers** can start reIDM: the helper is registered with them where they are installed (Linux, macOS).
 * **An RPM for Fedora and openSUSE, and a plain archive for every other Linux** with an `install.sh` that needs no administrator
   rights. Each release has `SHA256SUMS`.
+
+### Security
+* yt-dlp reads no settings but reIDM's own. **Everyone who downloads videos should update.** (Your own yt-dlp settings for the
+  terminal no longer change reIDM's videos.)
 
 ### Fixed
 * **Torrents don't come back by themselves.** A finished torrent that is still shared, and whose files you deleted or moved, was

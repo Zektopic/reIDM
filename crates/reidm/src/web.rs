@@ -451,7 +451,33 @@ enum AskMedia {
     Is(bool),
     /// A quality by its name: see [`reidm_core::pages::media_for`].
     Quality(String),
-    So(Media),
+    So(Box<AskSo>),
+}
+
+/// More than the quality: the fields of [`Media`], with the format named by a `quality`, or left out for
+/// the one set in Options.
+#[derive(Deserialize, Clone)]
+struct AskSo {
+    #[serde(default)]
+    quality: Option<String>,
+    #[serde(flatten)]
+    media: Media,
+}
+
+impl AskSo {
+    fn media(self, mgr: &Manager) -> anyhow::Result<Media> {
+        let mut m = self.media;
+        let by_name = match self.quality.as_deref() {
+            Some(q) => reidm_core::pages::media_for(q, &mgr.settings())?,
+            None if m.format.is_empty() => reidm_core::pages::default_media(&mgr.settings()),
+            None => return Ok(m),
+        };
+        m.format = by_name.format;
+        m.audio = m.audio.or(by_name.audio);
+        m.container = m.container.or(by_name.container);
+        m.picture_only |= by_name.picture_only;
+        Ok(m)
+    }
 }
 
 impl AskMedia {
@@ -461,7 +487,7 @@ impl AskMedia {
             AskMedia::Is(false) => None,
             AskMedia::Is(true) => Some(reidm_core::pages::default_media(&mgr.settings())),
             AskMedia::Quality(q) => Some(reidm_core::pages::media_for(&q, &mgr.settings())?),
-            AskMedia::So(m) => Some(m),
+            AskMedia::So(m) => Some(m.media(mgr)?),
         })
     }
 }
@@ -1595,6 +1621,8 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "torrents": s.torrents,
         // A quality can be left to the settings, or named (from 0.31).
         "media_default": true,
+        // Whether videos are named as Options says when nobody names one (from 0.33).
+        "video_name": !s.video_name.is_empty(),
         // Where each type of file goes, for the extension's "Download file info" dialog; the folders
         // used lately, and the queues besides *Download Later*, to choose from there.
         "folders": folders_json(&app),
@@ -1636,6 +1664,10 @@ struct ExtAdd {
     /// holding a browser download: a refusal hands the download back to the browser intact.
     #[serde(default)]
     verify: bool,
+    /// Check it as `verify` does, for a link that the browser isn't downloading: `url` is still taken for
+    /// what it looks like, a video's page or a shared file.
+    #[serde(default)]
+    check: bool,
     /// With `verify`: refuse an address that turns out to be a web page.
     #[serde(default)]
     refuse_html: bool,
@@ -1681,7 +1713,11 @@ fn ext_error(e: anyhow::Error) -> Response {
 }
 
 fn ext_refusal(e: anyhow::Error) -> (StatusCode, serde_json::Value) {
-    (StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false, "error": format!("{e:#}") }))
+    let mut v = serde_json::json!({ "ok": false, "error": format!("{e:#}") });
+    if e.is::<reidm_core::Forbidden>() {
+        v["forbidden"] = true.into();
+    }
+    (StatusCode::BAD_REQUEST, v)
 }
 
 async fn ext_add(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtAdd>) -> Response {
@@ -1778,7 +1814,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
     }
 
     let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), if_exists: None };
-    let r = if b.verify {
+    let r = if b.verify || b.check {
         app.mgr.add_checked(req, opts).await
     } else {
         let mgr = app.mgr.clone();
@@ -2032,6 +2068,22 @@ async fn media_playlist(State(app): State<App>, h: HeaderMap, Json(b): Json<UrlB
 }
 
 #[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// What a video's file would be called by a name template, or what is wrong with it.
+async fn media_name(State(app): State<App>, h: HeaderMap, Json(b): Json<NameBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match reidm_core::media::name_preview(&b.name) {
+        Ok(p) => Json(serde_json::json!({ "preview": p })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 struct InspectBody {
     #[serde(default)]
     url: Option<String>,
@@ -2217,6 +2269,10 @@ struct SettingsBody {
     video_default: Option<reidm_core::VideoDefault>,
     #[serde(default)]
     video_metadata: Option<bool>,
+    #[serde(default)]
+    video_name: Option<String>,
+    #[serde(default)]
+    ytdlp_nightly: Option<bool>,
     #[serde(default)]
     video_cookie_file: Option<String>,
     #[serde(default)]
@@ -2462,6 +2518,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
     out["video_embed_subtitles"] = s.video_embed_subtitles.into();
+    out["video_name"] = s.video_name.clone().into();
+    out["ytdlp_nightly"] = s.ytdlp_nightly.into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2595,6 +2653,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_sponsorblock: b.video_sponsorblock,
         video_default: b.video_default,
         video_metadata: b.video_metadata,
+        video_name: b.video_name,
+        ytdlp_nightly: b.ytdlp_nightly,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         extract_then_trash: b.extract_then_trash,
@@ -3057,6 +3117,7 @@ pub fn router(app: App) -> Router {
         .route("/api/when-done/cancel", post(cancel_when_done))
         .route("/api/media/playlist", post(media_playlist))
         .route("/api/media/info", post(media_info))
+        .route("/api/media/name", post(media_name))
         .route("/api/media/lookup", post(start_lookup))
         .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
         .route("/api/media/lookup/:token/pick", post(pick_lookup))
@@ -3224,10 +3285,19 @@ mod tests {
             ("/api/downloads/batch", serde_json::json!({ "urls": ["https://example.com/a.zip"], "later": true, "media": "720" }), None, None),
             ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": "mp3" }), Some("bestaudio/best".into()), None),
             ("/api/downloads", serde_json::json!({ "url": "https://example.com/a-lecture", "later": true, "media": true }), best.clone(), None),
+            // More than the quality, which may be named, or left as set in Options.
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "part": { "from": "1:20" } } }), best.clone(), None),
+            ("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "quality": "mp3", "part": { "from": 80, "to": "3:05" } } }), Some("bestaudio/best".into()), None),
         ] {
             let got = added(post(path, body.clone()).await);
             assert_eq!((got.0, got.1.as_deref()), (format, name), "{path} {body}");
         }
+        let sound = post("/api/downloads", serde_json::json!({ "url": PAGE, "later": true, "media": { "quality": "mp3", "part": { "from": 80, "to": "3:05" } } })).await;
+        let media = s.mgr.get(sound["id"].as_u64().unwrap()).unwrap().request.media.unwrap();
+        assert_eq!((media.audio.as_deref(), media.part), (Some("mp3"), reidm_core::cut::Part::typed("1:20", "3:05", false).unwrap()));
+        // One the browser isn't downloading, looked at all the same: a video's page is still the video.
+        let looked = post("/ext/add", serde_json::json!({ "url": PAGE, "later": true, "check": true })).await;
+        assert!(s.mgr.get(looked["id"].as_u64().unwrap()).unwrap().request.media.is_some(), "{looked}");
         // The browser is getting a file from there (an answer reIDM can check against): that file.
         let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
         assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");

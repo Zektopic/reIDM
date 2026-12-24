@@ -160,6 +160,16 @@ before the pause lands; the browser then keeps that one. Links you click, the ri
 the video picker, playlists and the resource grabber work exactly as in Chromium, and the page
 hook needs Firefox 128 or later (older versions fall back to the manifests `webRequest` sees).
 
+### Files that only the browser gets
+
+Some servers give a file to the browser and refuse it to anything else (403). For a download the browser started,
+that changes nothing: it goes on there. A link that you give reIDM by hand, from the right-click menu, the popup or a
+file in a video's list, is looked at first, and when reIDM is refused, the browser downloads it itself, with its
+own sign-in: a notification says so, and so does *Just now* in the popup. If the browser is refused too, the link is in
+reIDM's list with the reason. Links for later, several at once, and in Chromium those of incognito windows go straight to
+reIDM. A stream in pieces can't be left to the browser: put together by the extension, all of it would have to fit in
+the computer's memory.
+
 ### What always stays with the browser
 
 | | Why |

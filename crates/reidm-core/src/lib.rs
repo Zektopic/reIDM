@@ -12,6 +12,7 @@ mod carry_on;
 pub mod category;
 mod certs;
 pub mod checksum;
+pub mod cut;
 pub mod debrid;
 mod disk;
 mod encoding;
@@ -347,10 +348,25 @@ pub fn url_key(u: &url::Url) -> String {
     format!("{}{host}{port}{}{query}", u.scheme(), u.path())
 }
 
+/// Why a checked download wasn't added: its server answered 403, which some do to anybody but the browser.
+#[derive(Debug)]
+pub struct Forbidden(String);
+
+impl std::fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Forbidden {}
+
 /// Whether `i`, already known to have the right address, is the download `media` describes.
-/// The same page in two formats is two downloads.
+/// The same page in two formats, or two parts of its video, are two downloads.
 fn same_media(i: &Item, media: Option<&Media>) -> bool {
-    i.request.media.as_ref().map(|m| &m.format) == media.map(|m| &m.format)
+    match (&i.request.media, media) {
+        (Some(a), Some(b)) => a.same_as(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 fn url_key_of(raw: &str) -> Option<String> {
@@ -881,6 +897,8 @@ struct Inner {
     /// yt-dlp met a certificate it doesn't know: it is told to trust the computer's own from
     /// then on.
     tools_trust_computer: AtomicBool,
+    /// ffmpeg refused [`media`]'s option for Apple's players, which an older one doesn't know.
+    ffmpeg_knows_no_timescale: AtomicBool,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -1505,6 +1523,7 @@ impl Manager {
             hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             tools_trust_computer: AtomicBool::default(),
+            ffmpeg_knows_no_timescale: AtomicBool::default(),
             #[cfg(test)]
             faults: Arc::default(),
         })))
@@ -1740,6 +1759,7 @@ impl Manager {
         if patch.debrid.is_some() {
             self.0.debrid_hosts.clear();
         }
+        let nightly = patch.ytdlp_nightly;
         let limit = {
             let mut s = self.0.settings.lock().unwrap();
             // Applied to a copy first: a proxy the HTTP client can't use is refused with nothing
@@ -1748,6 +1768,9 @@ impl Manager {
             if next.apply(patch)?.client {
                 *self.0.http.write().unwrap() = http_client(&next)?;
                 *self.0.http4.lock().unwrap() = None;
+            }
+            if nightly.is_some_and(|n| n != s.ytdlp_nightly) {
+                media::ytdlp_switched(self.data_dir());
             }
             *s = next;
             s.effective_limit()
@@ -2065,7 +2088,13 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await.map_err(|e| anyhow!(trouble::explain(&e, false, &self.settings().proxy)))?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| {
+            let why = trouble::explain(&e, false, &self.settings().proxy);
+            if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
+                return Forbidden(why).into();
+            }
+            anyhow!(why)
+        })?;
         self.persisted().await;
         Ok(out)
     }
@@ -2158,6 +2187,9 @@ impl Manager {
 
     /// Check a request and work out where it goes, before the list is locked.
     fn prepare(&self, mut req: Request, probe: Option<Probe>) -> Result<Prepared> {
+        if let Some(magnet) = torrent::magnet_of_hash(&req.url).filter(|_| req.media.is_none()) {
+            req.url = magnet;
+        }
         let u = url::Url::parse(req.url.trim()).context("invalid URL")?;
         // A magnet link, or a .torrent file's address, is a torrent to download — not the
         // .torrent file itself.
@@ -2183,6 +2215,10 @@ impl Manager {
             }
             req.checksum = Some(c.checked()?);
         }
+        // Now rather than when it starts: another name halfway through would leave its pieces behind.
+        if let Some(m) = req.media.as_mut().filter(|m| m.name.is_none() && req.filename.is_none()) {
+            m.name = Some(self.0.settings.lock().unwrap().video_name.clone()).filter(|n| !n.is_empty());
+        }
         if let Some(m) = &req.media {
             if !valid_format(&m.format) {
                 bail!("not a format selector: {:?}", m.format);
@@ -2193,6 +2229,7 @@ impl Manager {
             if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
                 bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
             }
+            m.check()?;
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
         // The caller's name first (the browser's choice), then the server's, then the URL's.
@@ -2212,6 +2249,7 @@ impl Manager {
             let s = self.0.settings.lock().unwrap();
             let rule = s.rule_for(&req, &hint);
             let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
+                (Some(m), _) if m.picture_only && s.sort_by_category => s.folder(Category::Images),
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
                 _ if req.torrent.is_some() => s.torrent_folder_for(&hint),

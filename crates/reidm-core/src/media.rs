@@ -15,6 +15,7 @@
 //! yt-dlp's own ffmpeg build.
 
 use super::*;
+use crate::cut::Part;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -24,6 +25,7 @@ use tokio::io::AsyncBufReadExt;
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Media {
     /// A yt-dlp format selector, e.g. `137+bestaudio/bestvideo[height<=1080]+bestaudio`.
+    #[serde(default)]
     pub format: String,
     /// Keep only the sound, converted to this format (`mp3`, `m4a`, `opus`, `flac`); needs ffmpeg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,47 +40,141 @@ pub struct Media {
     /// else English.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subtitles_only: bool,
-    /// How to name the file: plain text with `{title}`, `{channel}`, `{date}` and `{id}` (see
-    /// [`output_template`]); the video's title and id when `None`.
+    /// How to name the file: plain text with `{title}`, `{channel}`, `{date}` and others in it (see
+    /// [`output_template`]). Without it, and without a name for the file, the one in the settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The language of the sound, for a video dubbed in several (`de`, `pt-BR`); the one it was made in
     /// when `None`, or when it has none in that language. See [`in_language`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_lang: Option<String>,
+    /// Only this part of the video. ffmpeg fetches it, in one go: stopped, it begins again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+    /// Only the picture that stands for the video, not the video.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture_only: bool,
+    /// Beside the video, each of its chapters as a file, in a folder of their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chapters: bool,
+}
+
+impl Media {
+    /// Whether what is asked for goes together.
+    pub(crate) fn check(&self) -> Result<()> {
+        if let Some(p) = &self.part {
+            p.check()?;
+        }
+        if [self.part.is_some(), self.subtitles_only, self.picture_only, self.chapters].iter().filter(|b| **b).count() > 1 {
+            bail!("ask for one of these at a time: a part of the video, its chapters as files, its subtitles only, its picture only");
+        }
+        Ok(())
+    }
+
+    /// Whether both ask for the same thing of a page, which is then one download.
+    pub(crate) fn same_as(&self, other: &Media) -> bool {
+        self.format == other.format && self.part == other.part && self.picture_only == other.picture_only && self.chapters == other.chapters
+    }
+
+    /// Not the video itself, but something that comes with it.
+    fn aside(&self) -> bool {
+        self.subtitles_only || self.picture_only
+    }
 }
 
 /// The containers [`Media::container`] may name. MKV holds every codec; MP4 and WebM are
 /// remuxed into, which some codecs can't go in.
 pub const CONTAINERS: [&str; 3] = ["mp4", "mkv", "webm"];
 
-/// A file name for yt-dlp from reIDM's template: plain text with `{title}`, `{channel}`, `{date}`
-/// (YYYY-MM-DD) and `{id}`, and the right extension after it. `%` in the text is doubled so it
-/// can't become one of yt-dlp's fields, characters Windows refuses in names become `_`, and a
-/// path separator or `..` is refused, so a name can't leave its folder. `None` for an empty or
-/// unusable template (an unknown or unclosed `{…}`).
-pub fn output_template(name: &str) -> Option<String> {
+/// What may stand in a name template: its name, yt-dlp's fields for it (the first the site gives, else what
+/// is after `|`), the most bytes it may take, and an example.
+const NAME_FIELDS: [(&str, &str, usize, &str); 9] = [
+    ("title", "title", 150, "Big Buck Bunny"),
+    ("artist", "artist,creator,uploader,channel|unknown artist", 80, "Blender Studio"),
+    ("channel", "channel,uploader|unknown channel", 80, "Blender"),
+    ("track", "track,title", 150, "Bunny's Theme"),
+    ("album", "album,playlist_title|no album", 80, "Open Movies"),
+    ("date", "upload_date>%Y-%m-%d|undated", 10, "2026-12-21"),
+    ("quality", "height&{}p|audio", 10, "1080p"),
+    ("site", "extractor_key", 40, "Youtube"),
+    ("id", "id", 40, "aqz-KE-bpKQ"),
+];
+
+/// One piece of a name template: text, made safe for every system, or one of [`NAME_FIELDS`].
+enum Piece {
+    Text(String),
+    Field(usize),
+}
+
+/// A name template, checked: text with fields in braces. A path separator or `..` is refused, so a name
+/// can't leave its folder; the characters Windows refuses in names become `_`.
+fn read_template(name: &str) -> Result<Vec<Piece>> {
     let name = name.trim();
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") || name.chars().count() > 200 {
-        return None;
+    if name.is_empty() {
+        bail!("the name is empty");
     }
-    let text = |t: &str| t.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().replace('%', "%%");
-    let (mut out, mut rest) = (String::new(), name);
+    if name.contains(['/', '\\']) || name.contains("..") {
+        bail!("a name can't have / or \\ or .. in it: it is a file's name, not a folder's");
+    }
+    let mut out = Vec::new();
+    let text = |out: &mut Vec<Piece>, t: &str| {
+        let mut t: String = t.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() || crate::is_bidi_control(c) { '_' } else { c }).collect();
+        // A file whose name begins with a dot is hidden.
+        if out.is_empty() && t.starts_with('.') {
+            t.replace_range(..1, "_");
+        }
+        if !t.is_empty() {
+            out.push(Piece::Text(t));
+        }
+    };
+    let mut rest = name;
     while let Some(i) = rest.find('{') {
-        out.push_str(&text(&rest[..i]));
+        text(&mut out, &rest[..i]);
         let after = &rest[i + 1..];
-        let j = after.find('}')?;
-        out.push_str(match &after[..j] {
-            "title" => "%(title).150B",
-            "channel" => "%(channel,uploader|unknown channel)s",
-            "date" => "%(upload_date>%Y-%m-%d|undated)s",
-            "id" => "%(id)s",
-            _ => return None,
-        });
-        rest = &after[j + 1..];
+        let (field, then) = after.split_once('}').context("a { without its }")?;
+        let known = NAME_FIELDS.iter().position(|f| f.0 == field);
+        out.push(Piece::Field(known.with_context(|| format!("there is no {{{field}}}; there are {}", NAME_FIELDS.map(|f| format!("{{{}}}", f.0)).join(", ")))?));
+        rest = then;
     }
-    out.push_str(&text(rest));
+    text(&mut out, rest);
+    if text_len(&out) + 10 * out.len() > MOST_NAME {
+        bail!("that is too long for a file's name");
+    }
+    Ok(out)
+}
+
+/// The most bytes a name may come to. Drives take 255, with the extension and what a piece's name ends with.
+const MOST_NAME: usize = 200;
+
+fn text_len(pieces: &[Piece]) -> usize {
+    pieces.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
+}
+
+/// A file name for yt-dlp from reIDM's template: plain text with [`NAME_FIELDS`] in braces, and the right
+/// extension after it. `%` in the text is doubled so it can't become one of yt-dlp's fields, and what each
+/// field may take is cut so that the whole fits. `None` for an empty or unusable template.
+pub fn output_template(name: &str) -> Option<String> {
+    let pieces = read_template(name).ok()?;
+    let wanted: usize = pieces.iter().map(|p| if let Piece::Field(i) = p { NAME_FIELDS[*i].2 } else { 0 }).sum();
+    let room = MOST_NAME - text_len(&pieces);
+    let mut out = String::new();
+    for p in &pieces {
+        match p {
+            Piece::Text(t) => out.push_str(&t.replace('%', "%%")),
+            Piece::Field(i) => {
+                let (_, field, most, _) = NAME_FIELDS[*i];
+                let most = if wanted > room { (most * room / wanted).max(10) } else { most };
+                out.push_str(&format!("%({field}).{most}B"));
+            }
+        }
+    }
     Some(format!("{out}.%(ext)s"))
+}
+
+/// What a file would be called by this template, for a video made up; or what is wrong with it.
+pub fn name_preview(name: &str) -> Result<String> {
+    let stem: String = read_template(name)?.into_iter().map(|p| if let Piece::Field(i) = p { NAME_FIELDS[i].3.to_string() } else if let Piece::Text(t) = p { t } else { String::new() }).collect();
+    Ok(crate::sanitize_filename(&format!("{stem}.mp4")))
 }
 
 /// The selector for the picture without sound ("Video only"): the best video at most `height`
@@ -280,6 +376,10 @@ fn without_browser_ffmpeg(list: &str) -> String {
     list.split([' ', ':']).filter(|l| !l.is_empty() && !l.rsplit('/').next().is_some_and(|n| n.starts_with("libffmpeg"))).collect::<Vec<_>>().join(":")
 }
 
+/// Told to every yt-dlp, before anything else: read no settings but those reIDM names
+/// (`--config-locations`). Others would change every video, and what they may say isn't harmless.
+const ONLY_OURS: &str = "--ignore-config";
+
 /// Whether yt-dlp couldn't check a site's certificate. It brings a list of its own, which an
 /// antivirus or a company that looks into HTTPS isn't on.
 fn untrusted(said: &str) -> bool {
@@ -330,12 +430,13 @@ pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<
 async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
-    let exe = ytdlp(&m.http(), &data_dir).await?;
+    let exe = ytdlp(&m.http(), &data_dir, m.settings().ytdlp_nightly).await?;
     let js = js_runtime(&m.http(), &data_dir).await;
     let mut cmd = tool_command(&exe, &data_dir);
     if m.0.tools_trust_computer.load(Ordering::Relaxed) {
         trust_the_computer(&mut cmd, &data_dir);
     }
+    cmd.arg(ONLY_OURS);
     cmd.args(["-J", "--no-warnings", "--no-colors", "--encoding", "utf-8"]).args(args);
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
@@ -525,6 +626,10 @@ pub fn valid_format(s: &str) -> bool {
 }
 
 const YTDLP_REPO: &str = "https://github.com/yt-dlp/yt-dlp/releases";
+/// A build of every day something changed, with the same files and checksums as the releases.
+const YTDLP_NIGHTLY_REPO: &str = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases";
+/// What follows the tag in the note of which yt-dlp is there, for a nightly build.
+const NIGHTLY: &str = " nightly";
 pub(crate) const DENO_REPO: &str = "https://github.com/denoland/deno/releases";
 pub(crate) const FFMPEG_REPO: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases";
 /// How often to look for a newer yt-dlp. YouTube breaks old versions; a day is soon enough.
@@ -892,17 +997,24 @@ pub(crate) fn place_executable(tmp: &Path, path: &Path) -> Result<()> {
 }
 
 /// The yt-dlp to run: reIDM's own copy, fetched or updated as needed; a system one only when
-/// reIDM's can't be had (offline on first use, or no build for this system).
-pub(crate) async fn ytdlp(http: &reqwest::Client, data_dir: &Path) -> Result<PathBuf> {
-    ytdlp_from(http, data_dir, YTDLP_REPO).await
+/// reIDM's can't be had (offline on first use, or no build for this system). `nightly`: its newest build,
+/// not its newest release; the other kind is replaced at once.
+pub(crate) async fn ytdlp(http: &reqwest::Client, data_dir: &Path, nightly: bool) -> Result<PathBuf> {
+    ytdlp_from(http, data_dir, if nightly { YTDLP_NIGHTLY_REPO } else { YTDLP_REPO }, nightly).await
 }
 
-async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Result<PathBuf> {
+/// The other kind of yt-dlp was chosen: a failure to get the last one says nothing of this one.
+pub(crate) fn ytdlp_switched(data_dir: &Path) {
+    clear_failure(&tools_dir(data_dir).join(format!("yt-dlp{EXE}")));
+}
+
+pub(crate) async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str, nightly: bool) -> Result<PathBuf> {
     let dir = tools_dir(data_dir);
     let path = dir.join(format!("yt-dlp{EXE}"));
     let stamp = dir.join("yt-dlp.version");
-    // Installed, and either checked within the day or the last check failed within the hour.
-    let current = || path.is_file() && (modified_within(&stamp, CHECK_EVERY) || failed_recently(&path, RECHECK_AFTER_FAILURE).is_some());
+    let there = || std::fs::read_to_string(&stamp).unwrap_or_default().trim().to_string();
+    // Installed, of the kind asked for, and either checked within the day or the last check failed within the hour.
+    let current = || path.is_file() && (modified_within(&stamp, CHECK_EVERY) && there().ends_with(NIGHTLY) == nightly || failed_recently(&path, RECHECK_AFTER_FAILURE).is_some());
     if current() {
         return Ok(path);
     }
@@ -921,21 +1033,22 @@ async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Resu
     }
     let fetched = async {
         let tag = latest_tag(repo).await?;
-        if path.is_file() && std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) == Some(tag.as_str()) {
-            return Ok(tag); // still the newest
+        let known_as = format!("{tag}{}", if nightly { NIGHTLY } else { "" });
+        if path.is_file() && there() == known_as {
+            return Ok(known_as); // still the newest
         }
-        tracing::info!("fetching yt-dlp {tag}");
+        tracing::info!("fetching yt-dlp {known_as}");
         std::fs::create_dir_all(&dir)?;
         let tmp = on_trial(&path);
         fetch_verified(http, &format!("{repo}/download/{tag}/{asset}"), &format!("{repo}/download/{tag}/SHA2-256SUMS"), asset, &tmp).await?;
         place_if_it_runs(&tmp, &path).await?;
-        anyhow::Ok(tag)
+        anyhow::Ok(known_as)
     }
     .await;
     match fetched {
-        Ok(tag) => {
+        Ok(known_as) => {
             clear_failure(&path);
-            let _ = std::fs::write(&stamp, tag);
+            let _ = std::fs::write(&stamp, known_as);
             Ok(path)
         }
         Err(e) => {
@@ -1276,7 +1389,7 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
         return format!("{msg} (neither yt-dlp nor this computer trusts the site's certificate. An antivirus or a company network that looks into HTTPS has a certificate of its own, which must be installed in the system)");
     }
     if msg.to_ascii_lowercase().contains("unable to extract") || msg.contains("Requested format is not available") {
-        return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”)");
+        return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”. When that doesn't help, yt-dlp's nightly builds, in Options › Advanced, may know it already)");
     }
     if msg.contains("Unsupported URL") {
         return "yt-dlp finds no video on this page; if one plays there, open the list of the reIDM button over it (or the extension's popup) and pick a stream".into();
@@ -1313,6 +1426,23 @@ pub(crate) async fn kill_tree(child: &mut tokio::process::Child) {
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
 }
 
+/// Put the chapters in `from` into a folder beside the finished `video` and named after it. `None` when
+/// there are none.
+fn place_chapters(from: &Path, video: &Path) -> Result<Option<PathBuf>> {
+    let files: Vec<PathBuf> = std::fs::read_dir(from).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+    let (Some(dir), Some(stem), false) = (video.parent(), video.file_stem(), files.is_empty()) else { return Ok(None) };
+    let to = crate::unique_path(dir, &format!("{} - chapters", stem.to_string_lossy()), |_| false);
+    std::fs::create_dir(&to).with_context(|| format!("cannot make {}", to.display()))?;
+    for f in files {
+        let dest = to.join(f.file_name().context("a chapter without a name")?);
+        // On another drive, a rename can't move it.
+        if std::fs::rename(&f, &dest).is_err() {
+            std::fs::copy(&f, &dest).with_context(|| format!("cannot save {}", dest.display()))?;
+        }
+    }
+    Ok(Some(to))
+}
+
 /// The next line from yt-dlp, decoded leniently: a title in another encoding must not end the
 /// reading (yt-dlp would then block on a full pipe, and the download hang). `buf` keeps a line
 /// read halfway when the caller's `select!` moves on, so this is safe to cancel.
@@ -1334,6 +1464,17 @@ async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<
     }
 }
 
+/// The steps of yt-dlp after which ffmpeg has written the file anew.
+const FFMPEG_STEPS: [&str; 7] = ["Merger", "VideoRemuxer", "ExtractAudio", "EmbedSubtitle", "ModifyChapters", "Metadata", "SplitChapters"];
+
+/// Have ffmpeg count an MP4's length in thousandths of a second, as it always did. Since 9.1 it counts finer,
+/// and Apple's players go silent some minutes into a long one. It passes this over for any other type of file.
+fn count_in_thousandths(cmd: &mut tokio::process::Command) {
+    for step in FFMPEG_STEPS {
+        cmd.args(["--postprocessor-args", &format!("{step}+ffmpeg_o:-movie_timescale 1000")]);
+    }
+}
+
 /// How one run of yt-dlp ended.
 enum Ended {
     Stopped,
@@ -1345,6 +1486,10 @@ enum Ended {
     Restart,
     /// Stopped by reIDM: another file already has the name it chose.
     NameTaken,
+    /// Stopped by reIDM: the name it chose is one of Windows' devices (`CON.mp4`), which no file there can have.
+    NameReserved,
+    /// Stopped by reIDM: the video, this long, ends before the part asked for begins.
+    TooShort(crate::cut::Moment),
 }
 
 /// How many times one download runs yt-dlp again after a failure partway through. Each run
@@ -1389,6 +1534,17 @@ impl Manager {
                 None
             }
         }
+    }
+}
+
+/// Whether ffmpeg would leave a SOCKS proxy out and connect directly, which somebody who set one must not
+/// find out afterwards: it knows only HTTP proxies. `told`: what yt-dlp is given; it follows the environment
+/// when that is nothing.
+fn ffmpeg_would_go_around(told: Option<&str>) -> bool {
+    let socks = |p: &str| p.trim().to_ascii_lowercase().starts_with("socks");
+    match told {
+        Some(p) => socks(p),
+        None => ["all_proxy", "http_proxy", "https_proxy"].iter().any(|n| [n.to_string(), n.to_uppercase()].iter().any(|n| std::env::var(n).is_ok_and(|v| socks(&v)))),
     }
 }
 
@@ -1481,7 +1637,7 @@ impl Manager {
         if !tools.join(format!("yt-dlp{EXE}")).is_file() {
             self.set_note(id, Some("getting yt-dlp (first time only)"));
         }
-        let Some(ytdlp) = unless_stopped(&live.cancel, ytdlp(&self.http(), &data_dir)).await else { return Ok(false) };
+        let Some(ytdlp) = unless_stopped(&live.cancel, ytdlp(&self.http(), &data_dir, self.settings().ytdlp_nightly)).await else { return Ok(false) };
         let ytdlp = ytdlp?;
         if !tools.join(format!("deno{EXE}")).is_file() && ["deno", "node", "bun"].iter().all(|n| find_on_path(n).is_none()) {
             self.set_note(id, Some("getting Deno for yt-dlp (first time only)"));
@@ -1505,13 +1661,18 @@ impl Manager {
             Some(l) => in_language(&media.format, &l),
             None => media.format.clone(),
         };
-        let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.subtitles_only);
+        let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.aside());
         let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
         // What is known of the video goes into the file, until that has failed for it once.
-        let mut embed = extras.metadata && !media.subtitles_only;
+        let mut embed = extras.metadata && !media.aside();
+        if media.part.is_some() || media.picture_only {
+            // Both go by the times of the whole video.
+            extras.subtitles.clear();
+            extras.sponsorblock = false;
+        }
         extras.embed_subtitles &= !extras.subtitles.is_empty() && !media.subtitles_only && !sound_only(&media);
         // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
-        let merging = embed || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
+        let merging = embed || media.part.is_some() || media.chapters || media.picture_only || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1524,6 +1685,12 @@ impl Manager {
         } else {
             None
         };
+        if (media.part.is_some() || media.chapters) && ffmpeg.is_none() {
+            bail!("a video's parts and chapters are cut out by ffmpeg: install it (Linux: sudo apt install ffmpeg; macOS: brew install ffmpeg), or download the whole video");
+        }
+        if media.part.is_some() && ffmpeg_would_go_around(self.settings().proxy.for_videos(&item.request.url).as_deref()) {
+            bail!("a part of a video is fetched by ffmpeg, which can't use a SOCKS proxy and would connect without it: download the whole video, or use an HTTP proxy");
+        }
         self.set_note(id, Some("looking up the video"));
 
         let page = url::Url::parse(&item.request.url)?;
@@ -1539,17 +1706,25 @@ impl Manager {
             (None, Some(stem)) => format!("{}.%(ext)s", stem.replace('%', "%%")),
             // The height keeps two qualities of one video apart: with the same name, yt-dlp
             // would take the first file for the second and download nothing.
+            (None, None) if media.picture_only => "%(title).150B [%(id)s].%(ext)s".to_string(),
             (None, None) => "%(title).150B [%(id)s] %(height&{}p|audio)s.%(ext)s".to_string(),
+        };
+        let name = match (&media.part, name.strip_suffix(".%(ext)s")) {
+            // A name somebody typed stays as it is.
+            (Some(p), Some(stem)) if item.request.filename.is_none() => format!("{stem} {}.%(ext)s", p.label()),
+            _ => name,
         };
         // Pieces in a folder of their own among the unfinished downloads, the finished file in
         // `dir`. A download begun before there was a temporary folder carries on beside its file.
-        let beside = !leftovers(&item.path).is_empty() && !media.subtitles_only;
+        let beside = !leftovers(&item.path).is_empty() && !media.aside();
         let work = self.begin_part(&mut item).await?;
         // Cookies and the proxy's password stay among the user's own files: another drive may be
         // one everybody reads.
         let private = if beside || disk::is_beside(&work) { data_dir.clone() } else { work.clone() };
-        // Subtitles alone go into a folder of their own first: whatever appears there is them.
+        // Subtitles alone, or the picture, go into a folder of their own first: whatever appears there is them.
+        // So do the chapters.
         let subs_dir = work.join("subtitles");
+        let chapters_dir = work.join("chapters");
         if !beside {
             std::fs::create_dir_all(&work)?;
         }
@@ -1559,13 +1734,16 @@ impl Manager {
         let becomes = media.audio.as_deref().or(container);
         // In pieces over several connections first; over one if the partial file was begun
         // that way and yt-dlp can't continue it in pieces.
-        let mut pieces = true;
+        // A part is ffmpeg's to fetch, from the format's plain address.
+        let mut pieces = media.part.is_none();
         let mut carried_on = 0;
         // What yt-dlp said when YouTube refused the video to the signed-in viewer; from then on
         // it is asked for without the sign-in.
         let mut refused: Option<String> = None;
         // How many names were taken by other files already; see `Ended::NameTaken`.
         let mut taken = 0;
+        // Whether the name has to begin otherwise; see `Ended::NameReserved`.
+        let mut reserved = false;
         loop {
             // The video's id and format tell two videos of one title apart, and two formats of one.
             let name = match (taken, name.strip_suffix(".%(ext)s")) {
@@ -1573,10 +1751,12 @@ impl Manager {
                 (1, Some(stem)) => format!("{stem} [%(id)s %(format_id)s].%(ext)s"),
                 (n, Some(stem)) => format!("{stem} [%(id)s %(format_id)s] ({n}).%(ext)s"),
             };
+            let name = if reserved { format!("_{name}") } else { name };
             if live.cancel.load(Ordering::SeqCst) {
                 return Ok(false);
             }
             let mut cmd = tool_command(&ytdlp, &data_dir);
+            cmd.arg(ONLY_OURS);
             let trusting = self.0.tools_trust_computer.load(Ordering::Relaxed);
             if trusting {
                 trust_the_computer(&mut cmd, &data_dir);
@@ -1591,6 +1771,12 @@ impl Manager {
                     cmd.args(["--extractor-args", "youtube:formats=dashy"]);
                 }
             }
+            // The whole download's size, video and audio together, known before either starts. Of a part, what
+            // its length and the bitrate make.
+            let size = match &media.part {
+                None => "before_dl:REIDM-SIZE %(filesize,filesize_approx)s %(tbr)s %(duration)s".to_string(),
+                Some(p) => format!("before_dl:REIDM-SIZE NA %(tbr)s {}", p.to.filter(|_| !p.exact).map_or("NA".into(), |to| ((to.0 - p.from.unwrap_or_default().0) as f64 / 1000.0).to_string())),
+            };
             cmd.args(["--newline", "--no-colors", "--no-playlist", "--continue", if server_date { "--mtime" } else { "--no-mtime" }, "--progress", "--encoding", "utf-8"])
                 // yt-dlp's default skips a piece it can't get and joins the rest, which makes a
                 // video with a hole in it that reIDM would call finished. Stopping instead lets
@@ -1598,15 +1784,16 @@ impl Manager {
                 .arg("--abort-on-unavailable-fragments")
                 .args(["--progress-template", "download:REIDM-PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes)s %(info.filesize,info.filesize_approx)s %(progress.total_bytes_estimate)s %(info.format_id)s"])
                 .args(["--print", "before_dl:REIDM-NAME %(filename)s"])
-                // The whole download's size, video and audio together, known before either starts.
-                .args(["--print", "before_dl:REIDM-SIZE %(filesize,filesize_approx)s %(tbr)s %(duration)s"])
+                .args(["--print", &size])
                 .args(["--print", "after_move:REIDM-FILE %(filepath)s"]);
-            if media.subtitles_only {
+            if media.aside() {
                 let _ = std::fs::remove_dir_all(&subs_dir);
                 std::fs::create_dir_all(&subs_dir)?;
-                cmd.args(["--skip-download", "--write-auto-subs"]).arg("-o").arg(subs_dir.join(&name));
+                cmd.arg("--skip-download").arg("-o").arg(subs_dir.join(&name));
+                // A premiere has its picture before it has any format.
+                cmd.args(if media.picture_only { &["--write-thumbnail", "--ignore-no-formats-error"][..] } else { &["--write-auto-subs"] });
                 if ffmpeg.is_some() {
-                    cmd.args(["--convert-subs", "srt"]);
+                    cmd.args(if media.picture_only { ["--convert-thumbnails", "jpg"] } else { ["--convert-subs", "srt"] });
                 }
             } else {
                 cmd.args(["-f", &format]).args(["--merge-output-format", container.unwrap_or("mp4/webm/mkv")]);
@@ -1615,13 +1802,27 @@ impl Manager {
                     cmd.args(["--remux-video", c]);
                 }
             }
+            if let Some(p) = &media.part {
+                cmd.args(["--download-sections", &p.section(), "--print", "before_dl:REIDM-LENGTH %(duration)s"]);
+                if p.exact {
+                    cmd.arg("--force-keyframes-at-cuts");
+                }
+            }
+            if media.chapters {
+                let _ = std::fs::remove_dir_all(&chapters_dir);
+                cmd.arg("--split-chapters").arg("-P").arg(format!("chapter:{}", chapters_dir.display())).args(["-o", "chapter:%(section_number)02d %(section_title).100B.%(ext)s"]);
+            }
             if beside {
                 cmd.arg("-o").arg(dir.join(&name));
-            } else if !media.subtitles_only {
+            } else if !media.aside() {
                 cmd.arg("-P").arg(format!("home:{}", dir.display())).arg("-P").arg(format!("temp:{}", work.display())).arg("-o").arg(&name);
             }
             if let Some(f) = &ffmpeg {
                 cmd.arg("--ffmpeg-location").arg(f);
+            }
+            let thousandths = ffmpeg.is_some() && !media.aside() && !matches!(container, Some("mkv" | "webm")) && media.audio.as_deref().is_none_or(|a| a == "m4a") && !self.0.ffmpeg_knows_no_timescale.load(Ordering::Relaxed);
+            if thousandths {
+                count_in_thousandths(&mut cmd);
             }
             if let Some(js) = &js {
                 cmd.args(["--js-runtimes", js]);
@@ -1641,12 +1842,15 @@ impl Manager {
             // Left out without ffmpeg: the file matters more than its cover.
             if embed && ffmpeg.is_some() {
                 cmd.arg("--embed-metadata");
+                if media.part.is_some() {
+                    cmd.arg("--no-embed-chapters"); // the whole video's
+                }
                 if sound_only(&media) {
                     cmd.args(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
                 }
             }
             // Nothing to cut when there is no video.
-            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only, (extras.embed_subtitles && ffmpeg.is_some()).then_some(container)));
+            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.aside(), (extras.embed_subtitles && ffmpeg.is_some()).then_some(container)));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
             if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
                 cmd.args(["--referer", r]);
@@ -1685,7 +1889,7 @@ impl Manager {
             let before = tokio::task::spawn_blocking(move || std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()).await.unwrap_or_default();
             let child = cmd.spawn().with_context(|| format!("cannot run {}", ytdlp.display()));
             let ended = match child {
-                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.subtitles_only, becomes, &before).await,
+                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.aside(), becomes, &before, media.part.as_ref().map(|p| (p, work.as_path()))).await,
                 Err(e) => Err(e),
             };
             if let Some(p) = &cookies {
@@ -1695,8 +1899,21 @@ impl Manager {
             let signed_in = cookies.is_some() || jar.is_some();
             match ended? {
                 Ended::Stopped => return Ok(false),
+                Ended::TooShort(length) => {
+                    // ffmpeg makes a file without a picture of what isn't there, and may have by now. It had no
+                    // other's name.
+                    Self::delete_part(&work);
+                    if let Some(it) = self.get(id).filter(|it| it.path.is_file() && it.path.file_name().is_some_and(|n| !before.contains(n))) {
+                        let _ = std::fs::remove_file(&it.path);
+                    }
+                    bail!("the video ends at {length}, before the part begins; add it again with another time");
+                }
                 Ended::Restart => {
                     tracing::info!("download {id}: the speed limit changed; restarting yt-dlp with the new one");
+                    continue;
+                }
+                Ended::NameReserved => {
+                    reserved = true;
                     continue;
                 }
                 Ended::NameTaken => {
@@ -1704,19 +1921,40 @@ impl Manager {
                     tracing::info!("download {id}: another file has that name; the video's id and format go into this one's");
                     continue;
                 }
-                Ended::Done(_) if media.subtitles_only => {
+                Ended::Done(_) if media.aside() => {
                     let me = self.clone();
-                    let (from, to) = (subs_dir.clone(), dir.clone());
-                    let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to)).await.map_err(|e| anyhow!("{e}"))?;
+                    let (from, to, picture) = (subs_dir.clone(), dir.clone(), media.picture_only);
+                    let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to, picture)).await.map_err(|e| anyhow!("{e}"))?;
                     Self::delete_part(&work);
                     placed?;
+                    live.progress.store(self.get(id).and_then(|it| it.size).unwrap_or(0), Ordering::Relaxed);
                     return Ok(true);
                 }
                 Ended::Done(path) => {
+                    let chapters = if media.chapters {
+                        let (from, beside) = (chapters_dir.clone(), path.clone());
+                        match tokio::task::spawn_blocking(move || place_chapters(&from, &beside)).await.map_err(|e| anyhow!("{e}"))? {
+                            Ok(d) => {
+                                if d.is_none() {
+                                    tracing::info!("download {id}: the video has no chapters");
+                                }
+                                d
+                            }
+                            Err(e) => {
+                                tracing::warn!("download {id}: its chapters could not be saved: {e:#}");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     Self::delete_part(&work);
                     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     live.progress.store(len, Ordering::Relaxed);
                     if !self.placed(id, &path, &live) {
+                        if let Some(d) = chapters {
+                            let _ = std::fs::remove_dir_all(d);
+                        }
                         return Ok(true);
                     }
                     if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
@@ -1726,11 +1964,23 @@ impl Manager {
                     // Marked as from the internet, as the browser would have marked it.
                     let (url, referer) = (item.request.url.clone(), item.request.referer.clone());
                     if self.settings().mark_downloads {
-                        let _ = tokio::task::spawn_blocking(move || disk::mark_from_internet(&path, &url, referer.as_deref())).await;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            for f in chapters.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+                                disk::mark_from_internet(&f.path(), &url, referer.as_deref());
+                            }
+                            disk::mark_from_internet(&path, &url, referer.as_deref())
+                        })
+                        .await;
                     }
                     return Ok(true);
                 }
                 Ended::Failed { stderr, code, progressed } => {
+                    // Said before it does anything; the pieces are there, and are put together again.
+                    if thousandths && stderr.iter().any(|l| l.contains("Option not found") || l.contains("movie_timescale")) {
+                        tracing::info!("this ffmpeg doesn't know -movie_timescale; going on without");
+                        self.0.ffmpeg_knows_no_timescale.store(true, Ordering::Relaxed);
+                        continue;
+                    }
                     // The video is there; what to put into it, or its container, was the trouble.
                     if (embed || extras.embed_subtitles) && stderr.iter().any(|l| l.starts_with("ERROR: Postprocessing")) {
                         tracing::info!("download {id}: {}; carrying on without its cover and title, and with subtitles beside it", explain(&stderr, code));
@@ -1769,6 +2019,9 @@ impl Manager {
                         refused = Some(why);
                         continue;
                     }
+                    if why.contains("ffmpeg exited with code") && media.part.is_some() {
+                        bail!("ffmpeg could not get that part ({why}): the site may not allow it. Try again, or download the whole video");
+                    }
                     // The first answer is the one that says what is wrong for this viewer.
                     bail!("{}", refused.unwrap_or(why));
                 }
@@ -1776,11 +2029,14 @@ impl Manager {
         }
     }
 
-    /// Move subtitles fetched alone into the download's folder, each under a name of its own,
-    /// and make the first the download's file.
-    fn place_subtitles(&self, id: u64, from: &Path, to: &Path) -> Result<()> {
+    /// Move subtitles fetched alone, or the picture, into the download's folder, each under a name of its
+    /// own, and make the first the download's file.
+    fn place_subtitles(&self, id: u64, from: &Path, to: &Path, picture: bool) -> Result<()> {
         let mut found: Vec<PathBuf> = std::fs::read_dir(from)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
         found.sort();
+        if found.is_empty() && picture {
+            bail!("the site gives no picture for this video");
+        }
         if found.is_empty() {
             bail!("the video has no subtitles in the languages asked for (Options › Advanced, or the playlist's Subtitles)");
         }
@@ -1805,9 +2061,9 @@ impl Manager {
     }
 
     /// Follow one run of yt-dlp to its end: its progress into the download's row, Pause, and
-    /// changes to the speed limit.
+    /// changes to the speed limit. `cut`: the part of the video that ffmpeg fetches, and the folder it does it in.
     #[allow(clippy::too_many_arguments)]
-    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool, becomes: Option<&str>, before: &HashSet<OsString>) -> Result<Ended> {
+    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool, becomes: Option<&str>, before: &HashSet<OsString>, cut: Option<(&Part, &Path)>) -> Result<Ended> {
         let mut out = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?);
         let err_lines = {
             let mut err = tokio::io::BufReader::new(child.stderr.take().context("no stderr")?);
@@ -1836,6 +2092,7 @@ impl Manager {
         let mut last_space = Instant::now();
         let mut buf = Vec::new();
         let mut why_stopped = None;
+        let (mut cutting, mut last_look) = (false, Instant::now());
         loop {
             // reIDM doesn't see yt-dlp's writes, so it looks at the space now and then.
             if last_space.elapsed() >= crate::SPACE_CHECK_EVERY {
@@ -1853,20 +2110,51 @@ impl Manager {
                 break;
             }
             let now_limits = (self.0.settings.lock().unwrap().effective_limit(), live.limiter.rate());
-            if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY {
+            // Not a part, which would begin again, and which ffmpeg fetches as fast as it can all the same.
+            if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY && cut.is_none() {
                 why_stopped = Some(Ended::Restart);
                 break;
+            }
+            // ffmpeg says nothing of how far it is, so its file is looked at.
+            if let Some((_, work)) = cut.filter(|_| cutting && last_look.elapsed() >= Duration::from_millis(500)) {
+                last_look = Instant::now();
+                let done = std::fs::read_dir(work).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>()).unwrap_or(0);
+                live.progress.store(done, Ordering::Relaxed);
+                if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                    it.downloaded = done;
+                    // The estimate was too low.
+                    it.size = it.size.filter(|s| *s > done);
+                }
             }
             tokio::select! {
                 line = next_line(&mut out, &mut buf) => match line {
                     Ok(Some(l)) => match l.strip_prefix("REIDM-NAME ") {
+                        Some(n) if saves_a_file && Path::new(n.trim()).file_name().and_then(|f| f.to_str()?.split('.').next()).is_some_and(crate::is_reserved_device) => {
+                            why_stopped = Some(Ended::NameReserved);
+                            break;
+                        }
                         // Subtitles alone are named when they are put into the folder.
                         Some(n) if saves_a_file && !self.ytdlp_may_use(id, Path::new(n.trim()), becomes, before) => {
                             why_stopped = Some(Ended::NameTaken);
                             break;
                         }
-                        Some(_) => {}
-                        None => self.ytdlp_said(id, live, &l, &mut parts, &mut whole, &mut final_path, &mut last_save).await,
+                        Some(_) => {
+                            if cut.is_some() {
+                                cutting = true;
+                                self.set_note(id, Some("getting that part of the video"));
+                            }
+                        }
+                        None if l.starts_with("REIDM-LENGTH ") => {
+                            let length = l[13..].trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| crate::cut::Moment((v * 1000.0) as u64));
+                            if let Some(length) = length.filter(|l| cut.is_some_and(|(p, _)| p.from.unwrap_or_default() >= *l)) {
+                                why_stopped = Some(Ended::TooShort(length));
+                                break;
+                            }
+                        }
+                        None => {
+                            cutting &= !l.starts_with("REIDM-PROGRESS ");
+                            self.ytdlp_said(id, live, &l, &mut parts, &mut whole, &mut final_path, &mut last_save).await
+                        }
                     },
                     _ => break,
                 },
@@ -1992,12 +2280,20 @@ mod tests {
     #[test]
     fn a_name_template_becomes_ytdlps_and_cant_leave_its_folder() {
         assert_eq!(output_template("{n} - {title}"), None, "{{n}} is filled in by the window");
-        assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id)s].%(ext)s"));
-        assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel)s %(upload_date>%Y-%m-%d|undated)s.%(ext)s"));
+        assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id).40B].%(ext)s"));
+        assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel).80B %(upload_date>%Y-%m-%d|undated).10B.%(ext)s"));
         assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");
-        for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}"] {
+        for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}", "{title:%s}", &"x".repeat(200)] {
             assert_eq!(output_template(bad), None, "{bad:?}");
+            assert!(name_preview(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(output_template(".{id}").as_deref(), Some("_%(id).40B.%(ext)s"), "not hidden");
+        assert_eq!(name_preview("{artist} - {track}: {quality} 100%").unwrap(), "Blender Studio - Bunny's Theme_ 1080p 100%.mp4");
+        assert!(name_preview("{artiste}").unwrap_err().to_string().contains("{artist}"), "the ones there are");
+        // However many: each gets less.
+        let long = output_template(&"{title}{artist}".repeat(5)).unwrap();
+        let most: usize = long.split(").").skip(1).filter_map(|p| p.split_once('B')?.0.parse::<usize>().ok()).sum();
+        assert!((100..=200).contains(&most), "{long}");
     }
 
     #[test]
@@ -2235,13 +2531,13 @@ mod tests {
         let d = tools_with_ytdlp("backoff", false);
         let http = reqwest::Client::new();
         // No stamp: due for a check, which fails — the copy there is used all the same.
-        let p = ytdlp_from(&http, &d, &repo).await.unwrap();
+        let p = ytdlp_from(&http, &d, &repo, false).await.unwrap();
         assert!(p.is_file());
         let asked = hits.load(Ordering::SeqCst);
         assert!(asked >= 1, "the check went to the server");
         // The next video doesn't ask again (for an hour), and doesn't wait.
         let t = Instant::now();
-        ytdlp_from(&http, &d, &repo).await.unwrap();
+        ytdlp_from(&http, &d, &repo, false).await.unwrap();
         // Two seconds, not 500 ms: a loaded CI machine can take that long just to schedule the
         // check. What matters is that it does not wait for the hour's back-off, and that the
         // server hears nothing more.
@@ -2260,10 +2556,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("reidm-tools-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let http = reqwest::Client::new();
-        assert!(ytdlp_from(&http, &d, &repo).await.is_err());
+        assert!(ytdlp_from(&http, &d, &repo, false).await.is_err());
         let asked = hits.load(Ordering::SeqCst);
         let t = Instant::now();
-        let e = ytdlp_from(&http, &d, &repo).await.unwrap_err();
+        let e = ytdlp_from(&http, &d, &repo, false).await.unwrap_err();
         // See the test above: scheduling on a busy CI machine, not the remembered failure,
         // sets the pace here.
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
@@ -2282,7 +2578,7 @@ mod tests {
         std::fs::write(tools_dir(&d).join("deno.version"), "test").unwrap();
         let http = reqwest::Client::new();
         let quick = Duration::from_secs(1);
-        assert!(tokio::time::timeout(quick, ytdlp_from(&http, &d, "http://127.0.0.1:9/never")).await.is_ok(), "yt-dlp waited on the lock");
+        assert!(tokio::time::timeout(quick, ytdlp_from(&http, &d, "http://127.0.0.1:9/never", false)).await.is_ok(), "yt-dlp waited on the lock");
         assert!(tokio::time::timeout(quick, js_runtime(&http, &d)).await.unwrap().is_some(), "Deno waited on the lock");
         let _ = std::fs::remove_dir_all(&d);
     }

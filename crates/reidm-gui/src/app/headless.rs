@@ -862,6 +862,22 @@ fn a_new_version_is_fetched_and_opened_only_when_asked_and_only_when_it_can_be_c
 }
 
 #[test]
+fn a_name_for_videos_is_shown_by_an_example() {
+    let mut w = Window::new(four());
+    w.app.open_options();
+    w.settle();
+    let s = serde_json::from_value(serde_json::json!({ "default_dir": "/d", "connections": 8, "video_name": "{artist} - {title}" })).unwrap();
+    w.app.options.form = crate::options::OptionsForm::from_settings(&s);
+    w.app.prefs.advanced_settings = true;
+    w.app.options.tab = options_dialog::OptTab::Advanced;
+    w.settle();
+    assert!(w.shows("Such as: Blender Studio - Big Buck Bunny.mp4"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    *w.app.options.form.more_text("video_name").unwrap() = "{artiste}".into();
+    w.settle();
+    assert!(w.shows("there is no {artiste}"));
+}
+
+#[test]
 fn options_shows_the_video_tools_and_updates_them() {
     let mut w = Window::new(four());
     w.app.open_options();

@@ -851,6 +851,22 @@ impl App {
                 ui.end_row();
             }
         });
+        if let Some(name) = f.more_text("video_name") {
+            section(ui, "Names of videos");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(name).hint_text("title, id and quality").desired_width(400.0))
+                    .on_hover_text("Text, with any of {title}, {artist}, {channel}, {track}, {album}, {date}, {quality}, {site} and {id} in it. For videos you give no name yourself.");
+                if ui.add_enabled(!name.is_empty(), egui::Button::new(tr("Default")).small()).on_hover_text("Back to the title, id and quality").clicked() {
+                    name.clear();
+                }
+            });
+            match reidm_core::media::name_preview(if name.trim().is_empty() { "{title} [{id}] {quality}" } else { name }) {
+                Ok(n) => label(ui, p, &format!("Such as: {n}")),
+                Err(e) => {
+                    ui.label(RichText::new(e.to_string()).color(p.err).size(12.0));
+                }
+            }
+        }
         section(ui, "This window");
         if self.tray_available == Some(true) {
             ui.add_enabled_ui(self.prefs.tray, |ui| {
