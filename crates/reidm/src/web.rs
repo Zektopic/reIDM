@@ -3441,15 +3441,30 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn guesses_sent_all_at_once_get_no_more_tries_than_one_by_one() {
         let s = server("remote-burst", 0).await;
-        let port = free_port();
-        assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port, "remote_password": "correct horse battery" })).send().await.unwrap().status(), 204);
-        let url = format!("http://127.0.0.1:{port}/login");
+        // A port that was free a moment ago may be another test's by now, whose server would answer
+        // every guess: it is remote control only once its sign-in page is there.
+        let mut url = None;
+        for _ in 0..20 {
+            let port = free_port();
+            assert_eq!(s.post("/api/settings", serde_json::json!({ "remote_access": true, "remote_port": port, "remote_password": "correct horse battery" })).send().await.unwrap().status(), 204);
+            let page = match reqwest::get(format!("http://127.0.0.1:{port}/")).await {
+                Ok(r) => r.text().await.unwrap_or_default(),
+                Err(_) => continue,
+            };
+            if page.contains("name=\"password\"") || page.contains("name=password") {
+                url = Some(format!("http://127.0.0.1:{port}/login"));
+                break;
+            }
+        }
+        let url = url.expect("remote control on some port");
         let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
         let sent: Vec<_> = (0..24).map(|n| tokio::spawn(c.post(&url).form(&[("password", format!("guess {n}"))]).send())).collect();
         let mut looked_at = 0;
         for r in sent {
-            if r.await.unwrap().unwrap().status() != 429 {
-                looked_at += 1;
+            match r.await.unwrap().unwrap().status().as_u16() {
+                429 => {}
+                401 | 200 => looked_at += 1,
+                other => panic!("answered {other}, which is no answer to a password"),
             }
         }
         assert_eq!(looked_at, 5, "of 24 at once, only as many as one by one were checked");
