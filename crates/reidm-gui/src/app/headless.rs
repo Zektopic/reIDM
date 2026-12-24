@@ -228,6 +228,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
         ("scheduler", |a| a.open_scheduler(), |a| a.sched.open),
         ("limiter", |a| a.open_limiter(), |a| a.limiter.open),
         ("Properties", |a| a.open_props(2), |a| a.props.is_some()),
+        ("headers", |a| a.open_headers(2), |a| a.headers.is_some()),
         ("refresh", |a| a.open_refresh(2), |a| a.refresh.is_some()),
         ("feeds", |a| a.open_feeds(), |a| a.feeds.open),
         ("gallery", |a| a.open_gallery(), |a| a.gallery.open),

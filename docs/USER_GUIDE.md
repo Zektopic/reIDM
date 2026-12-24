@@ -421,6 +421,20 @@ is used only if the file at the end of it is the same, by its size and its versi
 
 From a terminal: `reidm refresh <id> <new-url>`.
 
+### The headers a download is asked with
+
+Some sites give a file only to a request that says the right things: the page it came from, a cookie, a key.
+Properties › **Headers** › *See and change…* shows what reIDM says for this download, and lets you change it.
+To take over what your browser says, open its developer tools (F12) › *Network*, right-click the request,
+choose *Copy as cURL*, and paste that into the window. `Name: value` lines work too. Then resume the
+download; one that is running goes on with the new ones by itself.
+
+What may sign you in (cookies, `Authorization`, any name reIDM doesn't know) isn't shown again, only that it
+is there. These headers go to the address's own host and nowhere else, and are forgotten when the download
+gets an address on another host. Which part of the file is asked for, and how, stays reIDM's to say (`Range`,
+`Host`, `Accept-Encoding` and the like). A video takes *Referer*, *User-Agent* and *Cookie*; FTP and torrents
+have no headers.
+
 ## Torrents
 
 reIDM downloads torrents, and shares them back — *seeding* — the way a torrent client does.

@@ -67,6 +67,11 @@ const site = http.createServer((req, res) => {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="nas"' });
     return res.end();
   }
+  if (u.pathname === '/keyed.bin') {
+    if (req.headers['x-key'] === 'k3y') return serve(F, req, res, false);
+    res.writeHead(403);
+    return res.end();
+  }
   if (u.pathname.startsWith('/pub/')) {
     const lists = { '/pub/': ['../', 'f.bin', 'in%20here/', '/slow.bin'], '/pub/in%20here/': ['../', 'f.bin'] };
     if (u.pathname.endsWith('/f.bin')) return serve(F, req, res, false);
@@ -313,6 +318,19 @@ try {
   const opt = await cli(['options', 'if_exists', 'ask']);
   check('cli options sets what to do', opt.code === 0 && (await api('GET', '/api/settings')).body.if_exists === 'ask', opt.out);
   await cli(['options', 'if_exists', 'number']);
+
+  // The headers of one download.
+  const keyed = await add({ url: `http://127.0.0.1:${SITE}/keyed.bin`, cookie: 'sid=s3cret' });
+  check('refused without the key', (await done(keyed)).status.state === 'Failed');
+  const pasted = await cli(['headers', String(keyed), 'set'], 'X-Key: k3y\nRange: bytes=5-\n');
+  const heads = await cli(['headers', String(keyed)]);
+  check('cli headers sets and lists them, the secret ones unsaid', pasted.code === 0 && heads.out.includes('X-Key: (secret)') && heads.out.includes('Cookie: (secret)') && !/s3cret|k3y/.test(heads.out), pasted.out + heads.out);
+  const seenBy = JSON.stringify([(await api('GET', '/api/downloads')).body, (await api('GET', `/api/downloads/${keyed}`)).body, (await api('GET', '/api/downloads/rows')).body]);
+  check('nor told in the list', !/s3cret|k3y/.test(seenBy));
+  await api('POST', `/api/downloads/${keyed}/resume`);
+  check('and it goes through', (await done(keyed)).status.state === 'Done');
+  const leftOut = await cli(['headers', String(keyed), 'remove', 'x-key']);
+  check('cli headers remove', leftOut.code === 0 && !(await cli(['headers', String(keyed)])).out.includes('X-Key'), leftOut.out);
 
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
   const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });

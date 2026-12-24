@@ -19,6 +19,7 @@ pub mod extract;
 pub mod feeds;
 mod follow;
 mod forget;
+pub mod headers;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -161,6 +162,9 @@ pub struct Request {
     /// Other addresses of the same file, for when this one gives up: see [`mirrors`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrors: Vec<String>,
+    /// Any other header to ask with, for the address's own host only; see [`headers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<headers::Header>,
 }
 
 /// The address a link on a page had, before the server sent the browser on to one that may be
@@ -181,6 +185,7 @@ impl Request {
         self.authorization = None;
         self.site_cookies.clear();
         self.origin = None;
+        self.headers.clear();
     }
 }
 
@@ -2081,6 +2086,7 @@ impl Manager {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         req.tidy_mirrors();
+        req.check_headers()?;
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
                 bail!("a checksum can only be checked for a single file downloaded from a web address, not a video or a torrent");
@@ -3340,6 +3346,12 @@ impl Manager {
     /// it is now, and kept nowhere else: with a new address it stays behind.
     fn headers(&self, req: &Request) -> HeaderMap {
         let mut h = HeaderMap::new();
+        for own in &req.headers {
+            if let (Ok(k), Ok(mut v)) = (header::HeaderName::from_bytes(own.name.as_bytes()), HeaderValue::from_bytes(own.value.as_bytes())) {
+                v.set_sensitive(true);
+                h.insert(k, v);
+            }
+        }
         if let Some(v) = signin::header(&self.0.settings.lock().unwrap().sign_ins, req) {
             h.insert(header::AUTHORIZATION, v);
         }
@@ -3491,6 +3503,7 @@ impl Manager {
             // Those were for the machine that had the file before.
             (it.request.cookie, it.request.authorization) = (None, None);
             it.request.site_cookies.clear();
+            it.request.headers.clear();
         }
         db.set_url(id, new.url);
         drop(db);

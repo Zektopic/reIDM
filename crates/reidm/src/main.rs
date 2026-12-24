@@ -422,6 +422,18 @@ enum Cmd {
         #[arg(long)]
         on: bool,
     },
+    /// The headers a download is asked with: show them, `set` some from standard input (`Name: value`
+    /// lines, or a request copied as cURL from the browser's developer tools), or `remove` one. What
+    /// the secret ones say is not shown.
+    Headers {
+        /// The download's number, as `reidm list` shows it.
+        id: u64,
+        /// `list`, `set` or `remove`.
+        #[arg(default_value = "list")]
+        action: String,
+        /// For `remove`: the header's name.
+        name: Option<String>,
+    },
     /// Give an unfinished download a new address for the same file (an expired link, a mirror).
     Refresh {
         /// The download's number, as `reidm list` shows it.
@@ -2094,6 +2106,35 @@ async fn main() -> Result<()> {
             feed_command(action.as_deref().unwrap_or("list"), &args, FeedEdit { name, include, exclude, every, queue, dir, take_existing, off, on }).await?
         }
         Cmd::Queue { action, args, start, stop, days, limit, at_once } => queue_command(action.as_deref().unwrap_or("list"), &args, QueueEdit { start, stop, days, limit, at_once }).await?,
+        Cmd::Headers { id, action, name } => {
+            let path = format!("/api/downloads/{id}/headers");
+            let list = || async { anyhow::Ok(serde_json::from_str::<Vec<reidm_core::headers::Shown>>(&api_get(&path).await?)?) };
+            match action.as_str() {
+                "list" | "ls" => {
+                    for h in list().await? {
+                        println!("{}: {}", h.name, h.value.as_deref().unwrap_or("(secret)"));
+                    }
+                }
+                // Never as arguments: other users can read a command line.
+                "set" => {
+                    let text = read_input("-")?;
+                    api_post_empty(&path, serde_json::json!({ "paste": text })).await?;
+                    println!("#{id}: set");
+                }
+                "remove" | "rm" => {
+                    let name = name.context("which one? reidm headers ID remove NAME")?;
+                    let (mut all, had) = (list().await?, name.to_ascii_lowercase());
+                    let n = all.len();
+                    all.retain(|h| h.name.to_ascii_lowercase() != had);
+                    if all.len() == n {
+                        bail!("#{id} is not asked with {name}; `reidm headers {id}` lists what it is");
+                    }
+                    api_post_empty(&path, serde_json::json!({ "headers": all })).await?;
+                    println!("#{id}: {name} removed");
+                }
+                other => bail!("{other:?}: use list, set or remove"),
+            }
+        }
         Cmd::Refresh { id, url } => {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");

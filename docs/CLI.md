@@ -20,6 +20,7 @@ reidm <command> [options]
 | [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
+| [`headers`](#headers) | yes | see, change or paste the headers a download is asked with |
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
@@ -328,6 +329,23 @@ $ reidm refresh 7 'https://cdn.example.com/file.bin?expires=…&sig=…'
 download #7 continues from https://cdn.example.com/file.bin?expires=…&sig=…
 $ reidm refresh 7 https://example.com/something-else.bin
 Error: the new address is a different file: it is 123 bytes, the download is 50000000 bytes
+```
+
+### `headers`
+
+```text
+reidm headers ID [list | set | remove NAME]
+```
+
+What a download is asked with. `set` reads standard input, so that no key is on a command line: `Name: value`
+lines, or a request copied as cURL from the browser's developer tools; those of the same names are replaced
+and the others stay. Secret ones are listed without what they say. See
+[the user guide](USER_GUIDE.md#the-headers-a-download-is-asked-with).
+
+```sh
+echo 'Referer: https://example.com/files' | reidm headers 12 set
+reidm headers 12 set < copied-as-curl.txt
+reidm headers 12 remove X-Api-Key
 ```
 
 ### `limit`

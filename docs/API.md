@@ -225,6 +225,9 @@ gives up, the next that has a file of that size takes over: where the last stopp
 `checksum` to prove that the parts belong together, from the first byte otherwise. The download's
 `request.url` is then the address in use, and `request.mirrors` the others.
 
+`"headers": [{ "name": "X-Api-Key", "value": "…" }]` (from 0.33) are any other headers to ask with, for the
+address's own host alone; see [Headers](#headers).
+
 `"if_exists"` (from 0.33) says what to do when the folder has a file of that name already: `number` (keep
 both, the new one as `name (1).zip`), `ask`, `replace` or `skip`; without it, the setting `if_exists`. With
 `ask` and `replace` the download runs under the numbered name too, and only when it is whole, and its
@@ -393,6 +396,29 @@ or music by its name, and for an unfinished video from yt-dlp, torrent or FTP do
 
 The address needs no token: its code opens that one download, on this computer, until the service stops. It
 answers `Range` requests; bytes that aren't there yet are waited for, and a connection goes to fetch them.
+
+### Headers
+
+#### `GET /api/downloads/{id}/headers`
+
+What a download is asked with (from 0.33). `secret` ones come without their value: `Cookie`, `Authorization`,
+and every name reIDM doesn't know to be harmless.
+
+```json
+[{ "name": "Referer", "value": "https://example.com/files", "secret": false }, { "name": "Cookie", "value": null, "secret": true }]
+```
+
+#### `POST /api/downloads/{id}/headers`
+
+Either `{ "headers": […] }`, all of them in the form above: one left out is no longer sent, and a secret one
+whose `value` is `null` stays as it is. Or `{ "paste": "…" }`: `Name: value` lines or a cURL command, which take
+the place of those of the same names. A command for another host than the download's is refused. `204`; `400`
+with the reason, and then nothing has changed. A running download goes on with the new ones when its server
+can resume, else they count from its next start.
+
+They are sent to the address's own host only, and forgotten when the download gets an address on another.
+`Range`, `If-Range`, `Host`, `Accept-Encoding` and others that decide which bytes come and how are reIDM's own and
+can't be set. Videos take `Referer`, `User-Agent` and `Cookie`; torrents and FTP have none.
 
 ### Refreshing an address
 

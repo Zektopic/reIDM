@@ -22,6 +22,7 @@ mod stats;
 mod grabber;
 #[cfg(test)]
 mod headless;
+mod headers;
 mod intake;
 mod integration;
 mod lifecycle;
@@ -129,6 +130,7 @@ pub struct App {
     sched: SchedEdit,
     limiter: LimiterEdit,
     props: Option<PropsState>,
+    headers: Option<headers::HeadersState>,
     show_integration: bool,
 
     ctx: egui::Context,
@@ -306,6 +308,7 @@ impl App {
             sched: SchedEdit::default(),
             limiter: LimiterEdit::default(),
             props: None,
+            headers: None,
             show_integration: false,
             ctx: ctx.clone(),
             completed: Vec::new(),
@@ -480,6 +483,8 @@ impl App {
             self.cancel_options();
         } else if self.add.open {
             self.add.open = false;
+        } else if self.headers.is_some() {
+            self.headers = None;
         } else if self.props.is_some() {
             self.props = None;
         } else if self.show_integration {
@@ -758,6 +763,7 @@ impl eframe::App for App {
         self.look_window(&ctx, &p);
         self.mini_window(&ctx, &p);
         self.props_window(&ctx, &p);
+        self.headers_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);
         self.limiter_window(&ctx, &p);

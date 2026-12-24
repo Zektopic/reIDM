@@ -73,6 +73,18 @@ impl App {
                     if let Some(ua) = detail.as_ref().and_then(|d| d.request.user_agent.clone()) {
                         row(ui, "Sent as", ua);
                     }
+                    if it.torrent.is_none() && self.snap.service.settings.as_ref().is_some_and(|s| s.rest.contains_key("if_exists")) && !reidm_core::ftp::is_ftp(&it.request.url) {
+                        label(ui, p, "Headers");
+                        ui.horizontal(|ui| {
+                            if ui.button("See and change…").on_hover_text("What the site is told: the page it came from, cookies, keys. They can be pasted from the browser's developer tools.").clicked() {
+                                cmd = Some("headers");
+                            }
+                            if matches!(&it.status, Status::Failed(e) if e.contains("HTTP 401") || e.contains("HTTP 403")) {
+                                label(ui, p, "The site refused it: those the browser sends may help.");
+                            }
+                        });
+                        ui.end_row();
+                    }
                     if let Some(m) = &it.request.media {
                         row(ui, "Fetched with", format!("yt-dlp, format {}", m.format));
                     }
@@ -460,7 +472,9 @@ impl App {
             });
         }
         if let Some(c) = cmd {
-            if c == "again" {
+            if c == "headers" {
+                self.open_headers(id);
+            } else if c == "again" {
                 self.download_again(id);
             } else if c == "play" {
                 self.play(id);

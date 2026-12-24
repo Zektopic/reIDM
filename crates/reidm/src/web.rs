@@ -436,6 +436,9 @@ struct AddBody {
     /// When a file of its name is there already: `number`, `ask`, `replace` or `skip`.
     #[serde(default)]
     if_exists: Option<reidm_core::IfExists>,
+    /// Any other headers to ask with, for the address's own host only.
+    #[serde(default)]
+    headers: Vec<reidm_core::headers::Header>,
 }
 
 /// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
@@ -528,6 +531,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         site_cookies: Vec::new(),
         origin: None,
         mirrors: b.mirrors,
+        headers: b.headers,
     };
     let req = match with_video(&app.mgr, req, b.media) {
         Ok(r) => r,
@@ -861,6 +865,52 @@ async fn set_connections(State(app): State<App>, h: HeaderMap, Path(id): Path<u6
     }
     let mgr = app.mgr.clone();
     match blocking(move || mgr.set_connections(id, b.connections)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+/// The headers a download is asked with; what a secret one says is left out.
+async fn headers_of(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.headers_of(id)).await {
+        Ok(l) => Json(l).into_response(),
+        Err(_) => not_found(id),
+    }
+}
+
+#[derive(Deserialize)]
+struct HeadersBody {
+    /// All of them; a secret one without a value stays as it is.
+    #[serde(default)]
+    headers: Option<Vec<reidm_core::headers::Shown>>,
+    /// Instead: `Name: value` lines or a cURL command, in place of the headers they name.
+    #[serde(default)]
+    paste: Option<String>,
+}
+
+async fn set_headers(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, body: axum::body::Bytes) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // What was wrong with it is not repeated: it holds secrets.
+    let b: HeadersBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::BAD_REQUEST, "give \"headers\", a list of {\"name\", \"value\"}, or \"paste\", a text").into_response(),
+    };
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    let r = blocking(move || match (b.headers, b.paste) {
+        (Some(l), None) => mgr.set_headers(id, l),
+        (None, Some(t)) => mgr.paste_headers(id, &t).map(|_| ()),
+        _ => Err(anyhow::anyhow!("give either \"headers\" or \"paste\"")),
+    });
+    match r.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -2949,6 +2999,7 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/extract", post(extract))
         .route("/api/downloads/:id/files", post(set_files))
         .route("/api/downloads/:id/existing", post(answer_existing))
+        .route("/api/downloads/:id/headers", get(headers_of).post(set_headers))
         .route("/api/downloads/:id/connections", post(set_connections))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
