@@ -335,6 +335,32 @@ async fn a_file_packed_for_the_way_is_unpacked() {
     assert_eq!((it.status, std::fs::read(&it.path).unwrap()), (Status::Done, b"MZ not packed at all".to_vec()));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_packed_with_brotli_is_unpacked_only_if_it_is() {
+    let plain: Vec<u8> = (0..3_000_000u32).map(|i| ((i.wrapping_mul(2_654_435_761) >> 13) as u8) & 0x3f).collect();
+    let mut br = Vec::new();
+    brotli::BrotliCompress(&mut plain.as_slice(), &mut br, &brotli::enc::BrotliEncoderParams { quality: 1, ..Default::default() }).unwrap();
+    // Bytes after its end, few and many; one cut short; one that is something else; next to nothing.
+    let more = |n: usize| [br.clone(), vec![7; n]].concat();
+    let cases: Vec<(&str, Vec<u8>, &[u8])> = vec![
+        ("/setup.exe", br.clone(), &plain),
+        ("/bundle.js.br", br.clone(), &br),
+        ("/one-more.exe", more(1), &[]),
+        ("/more.exe", more(200_000), &[]),
+        ("/half.exe", br[..br.len() / 2].to_vec(), &[]),
+        ("/other.exe", b"MZ not packed at all".to_vec(), &[]),
+        ("/tiny.exe", vec![0x06], &[]),
+    ];
+    for (name, sent, want) in cases {
+        let s = sent.clone();
+        let srv = http(move |_, _, c| reply(c, "200 OK", "Content-Encoding: br\r\n", &s));
+        let (m, _d) = manager("brotli");
+        let it = ended(&m, m.add(Request { url: srv.url(name), ..Default::default() }).unwrap()).await;
+        assert_eq!(it.status, Status::Done, "{name}");
+        assert!(std::fs::read(&it.path).unwrap() == if want.is_empty() { &sent } else { want }, "{name}");
+    }
+}
+
 /// "The connection broke off, try again" said nothing to somebody whose server is too old, and
 /// reIDM tried again for two hours.
 #[tokio::test(flavor = "multi_thread")]
