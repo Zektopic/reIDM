@@ -3796,7 +3796,9 @@ impl Manager {
                 // Update in place rather than inserting: the download may have been removed while
                 // the probe was in flight, and re-inserting would resurrect it.
                 let Some(slot) = db.items.get_mut(&id) else { return Ok(false) };
-                if let (Some(d), Some(name)) = (&dir, &server_name) {
+                // Downloaded again, and still called what its own earlier file is: that is its place.
+                let own = |d: &Path, name: &str| slot.replace && slot.path == d.join(name);
+                if let Some((d, name)) = dir.as_ref().zip(server_name.as_ref()).filter(|(d, name)| !own(d, name)) {
                     if let Some(t) = there.as_ref().filter(|_| slot.if_exists == IfExists::Skip) {
                         // Said once. Resume means that it is wanted all the same.
                         slot.if_exists = IfExists::Number;

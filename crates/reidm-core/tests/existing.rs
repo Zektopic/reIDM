@@ -165,3 +165,21 @@ async fn a_skipped_file_is_not_fetched() {
     assert_eq!(m.get(id).unwrap().path, dl.join("a (1).txt"));
     assert_eq!(std::fs::read(dl.join("a.txt")).unwrap(), b"old");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_started_again_takes_its_own_files_place_and_asks_nothing() {
+    let (srv, (m, _d, dl)) = (site(), manager("again"));
+    m.update_settings(SettingsPatch { sort_by_category: Some(false), if_exists: Some(IfExists::Ask), ..Default::default() }).unwrap();
+    // Its name comes from the address, and from the server.
+    for path in ["/b.txt", "/named"] {
+        let id = add(&m, srv.url(path), None).unwrap();
+        let first = ended(&m, id).await.path;
+        std::fs::write(&first, b"damaged").unwrap();
+        m.restart(id).await.unwrap();
+        let it = ended(&m, id).await;
+        assert_eq!((it.path.clone(), it.there), (first.clone(), None), "{path}");
+        assert_eq!(std::fs::read(&first).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 1, "{path}");
+        m.remove(id, true);
+    }
+}
