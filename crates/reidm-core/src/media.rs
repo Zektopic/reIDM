@@ -415,7 +415,7 @@ pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<
 async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
-    let exe = ytdlp(&m.http(), &data_dir).await?;
+    let exe = ytdlp(&m.http(), &data_dir, m.settings().ytdlp_nightly).await?;
     let js = js_runtime(&m.http(), &data_dir).await;
     let mut cmd = tool_command(&exe, &data_dir);
     if m.0.tools_trust_computer.load(Ordering::Relaxed) {
@@ -610,6 +610,10 @@ pub fn valid_format(s: &str) -> bool {
 }
 
 const YTDLP_REPO: &str = "https://github.com/yt-dlp/yt-dlp/releases";
+/// A build of every day something changed, with the same files and checksums as the releases.
+const YTDLP_NIGHTLY_REPO: &str = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases";
+/// What follows the tag in the note of which yt-dlp is there, for a nightly build.
+const NIGHTLY: &str = " nightly";
 pub(crate) const DENO_REPO: &str = "https://github.com/denoland/deno/releases";
 pub(crate) const FFMPEG_REPO: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases";
 /// How often to look for a newer yt-dlp. YouTube breaks old versions; a day is soon enough.
@@ -977,17 +981,24 @@ pub(crate) fn place_executable(tmp: &Path, path: &Path) -> Result<()> {
 }
 
 /// The yt-dlp to run: reIDM's own copy, fetched or updated as needed; a system one only when
-/// reIDM's can't be had (offline on first use, or no build for this system).
-pub(crate) async fn ytdlp(http: &reqwest::Client, data_dir: &Path) -> Result<PathBuf> {
-    ytdlp_from(http, data_dir, YTDLP_REPO).await
+/// reIDM's can't be had (offline on first use, or no build for this system). `nightly`: its newest build,
+/// not its newest release; the other kind is replaced at once.
+pub(crate) async fn ytdlp(http: &reqwest::Client, data_dir: &Path, nightly: bool) -> Result<PathBuf> {
+    ytdlp_from(http, data_dir, if nightly { YTDLP_NIGHTLY_REPO } else { YTDLP_REPO }, nightly).await
 }
 
-async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Result<PathBuf> {
+/// The other kind of yt-dlp was chosen: a failure to get the last one says nothing of this one.
+pub(crate) fn ytdlp_switched(data_dir: &Path) {
+    clear_failure(&tools_dir(data_dir).join(format!("yt-dlp{EXE}")));
+}
+
+pub(crate) async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str, nightly: bool) -> Result<PathBuf> {
     let dir = tools_dir(data_dir);
     let path = dir.join(format!("yt-dlp{EXE}"));
     let stamp = dir.join("yt-dlp.version");
-    // Installed, and either checked within the day or the last check failed within the hour.
-    let current = || path.is_file() && (modified_within(&stamp, CHECK_EVERY) || failed_recently(&path, RECHECK_AFTER_FAILURE).is_some());
+    let there = || std::fs::read_to_string(&stamp).unwrap_or_default().trim().to_string();
+    // Installed, of the kind asked for, and either checked within the day or the last check failed within the hour.
+    let current = || path.is_file() && (modified_within(&stamp, CHECK_EVERY) && there().ends_with(NIGHTLY) == nightly || failed_recently(&path, RECHECK_AFTER_FAILURE).is_some());
     if current() {
         return Ok(path);
     }
@@ -1006,21 +1017,22 @@ async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &str) -> Resu
     }
     let fetched = async {
         let tag = latest_tag(repo).await?;
-        if path.is_file() && std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) == Some(tag.as_str()) {
-            return Ok(tag); // still the newest
+        let known_as = format!("{tag}{}", if nightly { NIGHTLY } else { "" });
+        if path.is_file() && there() == known_as {
+            return Ok(known_as); // still the newest
         }
-        tracing::info!("fetching yt-dlp {tag}");
+        tracing::info!("fetching yt-dlp {known_as}");
         std::fs::create_dir_all(&dir)?;
         let tmp = on_trial(&path);
         fetch_verified(http, &format!("{repo}/download/{tag}/{asset}"), &format!("{repo}/download/{tag}/SHA2-256SUMS"), asset, &tmp).await?;
         place_if_it_runs(&tmp, &path).await?;
-        anyhow::Ok(tag)
+        anyhow::Ok(known_as)
     }
     .await;
     match fetched {
-        Ok(tag) => {
+        Ok(known_as) => {
             clear_failure(&path);
-            let _ = std::fs::write(&stamp, tag);
+            let _ = std::fs::write(&stamp, known_as);
             Ok(path)
         }
         Err(e) => {
@@ -1361,7 +1373,7 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
         return format!("{msg} (neither yt-dlp nor this computer trusts the site's certificate. An antivirus or a company network that looks into HTTPS has a certificate of its own, which must be installed in the system)");
     }
     if msg.to_ascii_lowercase().contains("unable to extract") || msg.contains("Requested format is not available") {
-        return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”)");
+        return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”. When that doesn't help, yt-dlp's nightly builds, in Options › Advanced, may know it already)");
     }
     if msg.contains("Unsupported URL") {
         return "yt-dlp finds no video on this page; if one plays there, open the list of the reIDM button over it (or the extension's popup) and pick a stream".into();
@@ -1581,7 +1593,7 @@ impl Manager {
         if !tools.join(format!("yt-dlp{EXE}")).is_file() {
             self.set_note(id, Some("getting yt-dlp (first time only)"));
         }
-        let Some(ytdlp) = unless_stopped(&live.cancel, ytdlp(&self.http(), &data_dir)).await else { return Ok(false) };
+        let Some(ytdlp) = unless_stopped(&live.cancel, ytdlp(&self.http(), &data_dir, self.settings().ytdlp_nightly)).await else { return Ok(false) };
         let ytdlp = ytdlp?;
         if !tools.join(format!("deno{EXE}")).is_file() && ["deno", "node", "bun"].iter().all(|n| find_on_path(n).is_none()) {
             self.set_note(id, Some("getting Deno for yt-dlp (first time only)"));
@@ -2427,13 +2439,13 @@ mod tests {
         let d = tools_with_ytdlp("backoff", false);
         let http = reqwest::Client::new();
         // No stamp: due for a check, which fails — the copy there is used all the same.
-        let p = ytdlp_from(&http, &d, &repo).await.unwrap();
+        let p = ytdlp_from(&http, &d, &repo, false).await.unwrap();
         assert!(p.is_file());
         let asked = hits.load(Ordering::SeqCst);
         assert!(asked >= 1, "the check went to the server");
         // The next video doesn't ask again (for an hour), and doesn't wait.
         let t = Instant::now();
-        ytdlp_from(&http, &d, &repo).await.unwrap();
+        ytdlp_from(&http, &d, &repo, false).await.unwrap();
         // Two seconds, not 500 ms: a loaded CI machine can take that long just to schedule the
         // check. What matters is that it does not wait for the hour's back-off, and that the
         // server hears nothing more.
@@ -2452,10 +2464,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("reidm-tools-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let http = reqwest::Client::new();
-        assert!(ytdlp_from(&http, &d, &repo).await.is_err());
+        assert!(ytdlp_from(&http, &d, &repo, false).await.is_err());
         let asked = hits.load(Ordering::SeqCst);
         let t = Instant::now();
-        let e = ytdlp_from(&http, &d, &repo).await.unwrap_err();
+        let e = ytdlp_from(&http, &d, &repo, false).await.unwrap_err();
         // See the test above: scheduling on a busy CI machine, not the remembered failure,
         // sets the pace here.
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
@@ -2474,7 +2486,7 @@ mod tests {
         std::fs::write(tools_dir(&d).join("deno.version"), "test").unwrap();
         let http = reqwest::Client::new();
         let quick = Duration::from_secs(1);
-        assert!(tokio::time::timeout(quick, ytdlp_from(&http, &d, "http://127.0.0.1:9/never")).await.is_ok(), "yt-dlp waited on the lock");
+        assert!(tokio::time::timeout(quick, ytdlp_from(&http, &d, "http://127.0.0.1:9/never", false)).await.is_ok(), "yt-dlp waited on the lock");
         assert!(tokio::time::timeout(quick, js_runtime(&http, &d)).await.unwrap().is_some(), "Deno waited on the lock");
         let _ = std::fs::remove_dir_all(&d);
     }

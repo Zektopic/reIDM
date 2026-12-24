@@ -486,6 +486,9 @@ pub struct Settings {
     /// the title, id and quality.
     #[serde(default)]
     pub video_name: String,
+    /// yt-dlp's nightly builds instead of its releases.
+    #[serde(default)]
+    pub ytdlp_nightly: bool,
     /// A cookies file (the Netscape `cookies.txt` a browser add-on exports) for video sites that
     /// want you signed in, used when the browser didn't hand over cookies of its own.
     #[serde(default)]
@@ -695,6 +698,7 @@ impl Settings {
             video_default: VideoDefault::default(),
             video_metadata: true,
             video_name: String::new(),
+            ytdlp_nightly: false,
             video_cookie_file: None,
             extract_archives: false,
             extract_then_trash: false,
@@ -1043,6 +1047,9 @@ impl Settings {
         if let Some(v) = &patch.video_name {
             self.video_name = v.trim().to_string();
         }
+        if let Some(v) = patch.ytdlp_nightly {
+            self.ytdlp_nightly = v;
+        }
         if let Some(v) = patch.video_cookie_file {
             self.video_cookie_file = (!v.as_os_str().is_empty()).then_some(v);
         }
@@ -1234,6 +1241,8 @@ pub struct SettingsPatch {
     /// An empty one for the usual name.
     #[serde(default)]
     pub video_name: Option<String>,
+    #[serde(default)]
+    pub ytdlp_nightly: Option<bool>,
     /// The cookies file for video sites; an empty path for none.
     #[serde(default)]
     pub video_cookie_file: Option<PathBuf>,

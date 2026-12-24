@@ -1670,6 +1670,7 @@ impl Manager {
         if patch.debrid.is_some() {
             self.0.debrid_hosts.clear();
         }
+        let nightly = patch.ytdlp_nightly;
         let limit = {
             let mut s = self.0.settings.lock().unwrap();
             // Applied to a copy first: a proxy the HTTP client can't use is refused with nothing
@@ -1677,6 +1678,9 @@ impl Manager {
             let mut next = s.clone();
             if next.apply(patch)?.client {
                 *self.0.http.write().unwrap() = http_client(&next)?;
+            }
+            if nightly.is_some_and(|n| n != s.ytdlp_nightly) {
+                media::ytdlp_switched(self.data_dir());
             }
             *s = next;
             s.effective_limit()

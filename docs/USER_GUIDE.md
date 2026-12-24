@@ -252,6 +252,9 @@ reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, 
 month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
 when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
 place only once it runs here. One installed on this computer is updated with the computer.
+When the newest release doesn't help either, *Use yt-dlp's nightly builds* (Options › Advanced) takes the build of the
+day, where a site's change is often mended weeks before the next release, though it is tested less. It comes with the next
+video or with **Update now**, checked in the same way. Switched off again, the newest release comes back.
 
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
@@ -965,6 +968,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | … and save this password for archives · … and forget the archive passwords saved so far | none | |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
+| Use yt-dlp's nightly builds | off | newer than its releases, and tested less; for when a site's videos stopped working |
 | Names of videos | title, id and quality | below the list, with an example; see [Adding downloads](#adding-downloads) |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |

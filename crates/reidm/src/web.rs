@@ -2126,6 +2126,8 @@ struct SettingsBody {
     #[serde(default)]
     video_name: Option<String>,
     #[serde(default)]
+    ytdlp_nightly: Option<bool>,
+    #[serde(default)]
     video_cookie_file: Option<String>,
     #[serde(default)]
     extract_archives: Option<bool>,
@@ -2366,6 +2368,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     });
     out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     out["video_name"] = s.video_name.clone().into();
+    out["ytdlp_nightly"] = s.ytdlp_nightly.into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2494,6 +2497,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_default: b.video_default,
         video_metadata: b.video_metadata,
         video_name: b.video_name,
+        ytdlp_nightly: b.ytdlp_nightly,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         extract_then_trash: b.extract_then_trash,
