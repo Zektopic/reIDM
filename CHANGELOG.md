@@ -53,6 +53,10 @@
 * **An RPM for Fedora and openSUSE, and a plain archive for every other Linux** with an `install.sh` that needs no administrator
   rights. Each release has `SHA256SUMS`.
 
+### Security
+* yt-dlp reads no settings but reIDM's own. **Everyone who downloads videos should update.** (Your own yt-dlp settings for the
+  terminal no longer change reIDM's videos.)
+
 ### Fixed
 * **Torrents don't come back by themselves.** A finished torrent that is still shared, and whose files you deleted or moved, was
   downloaded again in full after a restart, unseen. It now stops sharing. A power cut can no longer leave all torrents failing at each start.

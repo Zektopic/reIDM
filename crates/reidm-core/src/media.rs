@@ -376,6 +376,10 @@ fn without_browser_ffmpeg(list: &str) -> String {
     list.split([' ', ':']).filter(|l| !l.is_empty() && !l.rsplit('/').next().is_some_and(|n| n.starts_with("libffmpeg"))).collect::<Vec<_>>().join(":")
 }
 
+/// Told to every yt-dlp, before anything else: read no settings but those reIDM names
+/// (`--config-locations`). Others would change every video, and what they may say isn't harmless.
+const ONLY_OURS: &str = "--ignore-config";
+
 /// Whether yt-dlp couldn't check a site's certificate. It brings a list of its own, which an
 /// antivirus or a company that looks into HTTPS isn't on.
 fn untrusted(said: &str) -> bool {
@@ -432,6 +436,7 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_jso
     if m.0.tools_trust_computer.load(Ordering::Relaxed) {
         trust_the_computer(&mut cmd, &data_dir);
     }
+    cmd.arg(ONLY_OURS);
     cmd.args(["-J", "--no-warnings", "--no-colors", "--encoding", "utf-8"]).args(args);
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
@@ -1751,6 +1756,7 @@ impl Manager {
                 return Ok(false);
             }
             let mut cmd = tool_command(&ytdlp, &data_dir);
+            cmd.arg(ONLY_OURS);
             let trusting = self.0.tools_trust_computer.load(Ordering::Relaxed);
             if trusting {
                 trust_the_computer(&mut cmd, &data_dir);
