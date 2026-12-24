@@ -306,7 +306,8 @@ fn looks_like_file(u: &Url, opts: &Options) -> bool {
     !ext.is_empty() && opts.types.iter().any(|t| t.eq_ignore_ascii_case(&ext))
 }
 
-/// Build a client and walk `start`. Convenience for callers that do not already have one.
+/// Build a client and walk `start`, connecting as the system says. Convenience for callers that do not
+/// already have one.
 pub async fn grab_page(start: &str, opts: &Options) -> Result<Vec<Found>> {
     grab_through(start, opts, &crate::Proxy::default()).await
 }

@@ -182,7 +182,7 @@ mod tests {
                 let n = s.read(&mut req).unwrap_or(0);
                 let path = String::from_utf8_lossy(&req[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
                 if path.ends_with("/latest") {
-                    let _ = write!(s, "HTTP/1.1 302 Found\r\nLocation: http://x/releases/tag/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", tag.lock().unwrap());
+                    let _ = write!(s, "HTTP/1.1 302 Found\r\nLocation: /releases/tag/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", tag.lock().unwrap());
                 } else if let Some(b) = files.lock().unwrap().get(path.trim_start_matches('/')) {
                     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
                     let _ = s.write_all(b);
@@ -225,6 +225,28 @@ mod tests {
         out.extend(at.to_le_bytes());
         out.extend([0, 0]);
         out
+    }
+
+    /// Where only a proxy leads out, a program is fetched through it, the question for the newest included.
+    #[tokio::test]
+    async fn a_program_is_fetched_through_the_proxy_of_options() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = crate::saved_settings(Path::new("there is no such folder"));
+        s.proxy.mode = crate::ProxyMode::Manual;
+        s.proxy.host = "127.0.0.1".into();
+        s.proxy.port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let mut req = [0u8; 4096];
+                let n = s.read(&mut req).unwrap_or(0);
+                let to = if String::from_utf8_lossy(&req[..n]).starts_with("GET http://tools.invalid/latest ") { "Location: http://tools.invalid/tag/v7\r\n" } else { "" };
+                let _ = write!(s, "HTTP/1.1 {}\r\n{to}Content-Length: 0\r\nConnection: close\r\n\r\n", if to.is_empty() { "200 OK" } else { "302 Found" });
+            }
+        });
+        let http = crate::http_client(&s).unwrap();
+        assert_eq!(media::latest_tag(&http, "http://tools.invalid").await.unwrap(), "v7");
     }
 
     #[cfg(unix)]

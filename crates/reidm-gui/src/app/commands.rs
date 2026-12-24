@@ -31,7 +31,7 @@ impl App {
         self.update_rx = Some(rx);
         std::thread::spawn(move || {
             let token = reidm_core::update::token_from_env();
-            let r = reidm_core::update::check(reidm_core::update::REPO, env!("CARGO_PKG_VERSION"), token.as_deref())
+            let r = reidm_core::update::check(reidm_core::update::REPO, env!("CARGO_PKG_VERSION"), token.as_deref(), &reidm_core::saved_settings(&crate::prefs::data_dir()))
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
         });
@@ -91,7 +91,7 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         u.installer = Installer::Coming { done, stop: stop.clone(), part };
         std::thread::spawn(move || {
-            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop, &reidm_core::saved_settings(&data)).map_err(|e| format!("{e:#}")));
         });
     }
 

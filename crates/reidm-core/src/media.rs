@@ -796,20 +796,18 @@ async fn with_retries<T, F: std::future::Future<Output = Result<T>>>(mut op: imp
 
 /// The newest release's tag, from where `releases/latest` redirects to, without the API (and
 /// its rate limit).
-async fn latest_tag(repo: &str) -> Result<String> {
-    let c = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent(concat!("reIDM/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+pub(crate) async fn latest_tag(http: &reqwest::Client, repo: &str) -> Result<String> {
     with_retries(|| async {
-        let r = c.get(format!("{repo}/latest")).send().await?;
-        let status = r.status();
-        let loc = r.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).with_context(|| format!("GitHub answered {status} instead of naming the latest release"))?;
-        let tag = loc.rsplit("/tag/").next().filter(|t| !t.is_empty() && !t.contains('/')).context("unexpected release address")?;
-        Ok(tag.to_string())
+        // The page it leads to isn't read: only its address is of interest.
+        let r = tokio::time::timeout(ANSWER_WITHIN, http.get(format!("{repo}/latest")).send()).await.context("the server did not answer")??;
+        Ok(tag_in(r.url().as_str()).with_context(|| format!("GitHub answered {} instead of naming the latest release", r.status()))?.to_string())
     })
     .await
+}
+
+/// The release's tag in the address of its page.
+pub(crate) fn tag_in(page: &str) -> Option<&str> {
+    page.rsplit_once("/tag/").map(|(_, t)| t).filter(|t| !t.is_empty() && !t.contains('/'))
 }
 
 /// A GET that must be answered within [`ANSWER_WITHIN`]. The engine's client has no overall
@@ -1032,7 +1030,7 @@ pub(crate) async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &s
         }
     }
     let fetched = async {
-        let tag = latest_tag(repo).await?;
+        let tag = latest_tag(http, repo).await?;
         let known_as = format!("{tag}{}", if nightly { NIGHTLY } else { "" });
         if path.is_file() && there() == known_as {
             return Ok(known_as); // still the newest
@@ -1255,7 +1253,7 @@ pub(crate) async fn update_deno(http: &reqwest::Client, data_dir: &Path, repo: &
         bail!("{why}");
     }
     let fetched = async {
-        let tag = latest_tag(repo).await?;
+        let tag = latest_tag(http, repo).await?;
         if own.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|t| t.trim() == tag) {
             return Ok(tag); // still the newest
         }

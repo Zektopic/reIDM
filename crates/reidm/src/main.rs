@@ -2191,7 +2191,7 @@ async fn main() -> Result<()> {
                 opts.types = reidm_core::grabber::COMMON_TYPES.iter().map(|s| s.to_string()).collect();
             }
             eprintln!("scanning {url} …");
-            let files = reidm_core::grabber::grab_page(&url, &opts).await?;
+            let files = reidm_core::grabber::grab_through(&url, &opts, &reidm_core::saved_settings(&default_data_dir()).proxy).await?;
             if files.is_empty() {
                 println!("no downloadable files found");
                 return Ok(());
@@ -2299,7 +2299,7 @@ async fn main() -> Result<()> {
         Cmd::UpdateCheck => {
             let current = env!("CARGO_PKG_VERSION");
             let token = reidm_core::update::token_from_env();
-            match reidm_core::update::check(reidm_core::update::REPO, current, token.as_deref()) {
+            match reidm_core::update::check(reidm_core::update::REPO, current, token.as_deref(), &reidm_core::saved_settings(&default_data_dir())) {
                 Ok(Some(rel)) => {
                     println!("reIDM {} is available (you have {current}).", rel.version());
                     println!("{}", rel.html_url);

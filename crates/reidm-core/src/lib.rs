@@ -925,6 +925,12 @@ pub fn other_extensions_on(data_dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// The options as the service last saved them in `data_dir`, for what the window and the command line do by
+/// themselves (looking for a new version, a page's links): they connect as the downloads do.
+pub fn saved_settings(data_dir: &Path) -> Settings {
+    std::fs::read(data_dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| Settings::new(default_download_dir(), 8, settings::default_max_concurrent()))
+}
+
 pub fn default_download_dir() -> PathBuf {
     if let Some(p) = portable_dir() {
         return p.join("Downloads");

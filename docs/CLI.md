@@ -797,7 +797,7 @@ It downloads and installs nothing. Exit status 1 if the check itself failed.
 | Variable | |
 |---|---|
 | `RUST_LOG` | log detail of `reidm daemon`, e.g. `RUST_LOG=reidm=debug,reidm_core=debug` (by default reIDM's own messages at `info`, the torrent library's at `warn`) |
-| `REIDM_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | a GitHub token for `update-check`, only needed against rate limits or a private fork |
+| `REIDM_GH_TOKEN` | a GitHub token for `update-check`, only needed for a private fork |
 | `REIDM_DATA_DIR` | uses this folder as the data folder, on any system — for a second, separate instance or a test (which needs a port of its own too) |
 | `REIDM_UI_PORT` | the service's port instead of 61002, for the service, the window and the commands alike |
 | `REIDM_REMOTE`, `REIDM_REMOTE_PORT`, `REIDM_REMOTE_PASSWORD` | remote control, set at each start of `reidm daemon` ([Server](SERVER.md)); `reidm remote password` takes the password from the last one too |
