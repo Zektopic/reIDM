@@ -490,7 +490,7 @@ async fn a_videos_picture_alone_is_a_picture() {
     let id = m.add(picture.clone()).unwrap();
     let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Images/Clip [abc].jpg").as_path()));
-    assert_eq!(std::fs::read(&it.path).unwrap(), b"a picture");
+    assert_eq!((std::fs::read(&it.path).unwrap().as_slice(), it.downloaded), (&b"a picture"[..], 9));
     let run = &runs(&tools)[0];
     assert!(run.contains("--skip-download") && !run.contains("--write-subs") && !run.contains("--write-auto-subs") && !run.contains(" -f "), "{run}");
     std::fs::write(tools.join("bare"), "").unwrap();

@@ -66,7 +66,8 @@
 //      the one it gets, unless the user or the page gave it another; the links in a selection go to
 //      reIDM, one at once, several through the grabber; a cookie that the browser keeps apart per site
 //      reaches reIDM from the site it was set under, and from no other; the dialog's folders and queues,
-//      and the grabber's queues; with "Only what I Alt+click" nothing else is taken.
+//      and the grabber's queues; with "Only what I Alt+click" nothing else is taken; a link given by hand
+//      that the site refuses reIDM, and not the browser, is downloaded by the browser.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -1545,6 +1546,18 @@ async function pastedChecks() {
   got = await added(before);
   check('right-click on a stream’s link: the video, not its playlist', !!got && /^bestvideo/.test((got.request.media || {}).format || '') && got.request.referer === `${onRoot()}/`, JSON.stringify(got && got.request));
   await deleteItem(got);
+
+  // The page's title is only a proposal: a name for videos set in Options goes before it.
+  const nameVideos = (v) => fetch(`${API}/api/settings`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ video_name: v }) });
+  for (const [set, want] of [['{id} {title}', [undefined, '{id} {title}']], ['', ['A film.mp4', undefined]]]) {
+    await nameVideos(set);
+    before = await ids();
+    await inWorker(`chrome.tabs.query({}).then((t) => reidm.downloadFormat({ title: 'A film', url: '${onRoot()}/hls/split.m3u8?named', format: {} }, { tab: t.find((x) => x.url === '${onRoot()}/'), url: '${onRoot()}/', frameId: 0 })).then(() => true)`);
+    got = await added(before);
+    const has = got && [got.request.filename ?? undefined, (got.request.media || {}).name ?? undefined];
+    check(set ? 'a name for videos in Options goes before the page’s title' : 'without one, the video is named after the page', JSON.stringify(has) === JSON.stringify(want), JSON.stringify(has));
+    if (got) await deleteItem(got);
+  }
 
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
   before = await ids();

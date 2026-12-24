@@ -1683,10 +1683,8 @@ impl Manager {
         if (media.part.is_some() || media.chapters) && ffmpeg.is_none() {
             bail!("a video's parts and chapters are cut out by ffmpeg: install it (Linux: sudo apt install ffmpeg; macOS: brew install ffmpeg), or download the whole video");
         }
-        if media.part.is_some() {
-            if ffmpeg_would_go_around(self.settings().proxy.for_videos(&item.request.url).as_deref()) {
-                bail!("a part of a video is fetched by ffmpeg, which can't use a SOCKS proxy and would connect without it: download the whole video, or use an HTTP proxy");
-            }
+        if media.part.is_some() && ffmpeg_would_go_around(self.settings().proxy.for_videos(&item.request.url).as_deref()) {
+            bail!("a part of a video is fetched by ffmpeg, which can't use a SOCKS proxy and would connect without it: download the whole video, or use an HTTP proxy");
         }
         self.set_note(id, Some("looking up the video"));
 
@@ -1923,6 +1921,7 @@ impl Manager {
                     let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to, picture)).await.map_err(|e| anyhow!("{e}"))?;
                     Self::delete_part(&work);
                     placed?;
+                    live.progress.store(self.get(id).and_then(|it| it.size).unwrap_or(0), Ordering::Relaxed);
                     return Ok(true);
                 }
                 Ended::Done(path) => {
