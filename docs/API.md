@@ -952,14 +952,15 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.33.0", "extension": "1.15.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.33.0", "extension": "1.16.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
-  "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
+  "torrents": true, "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
 
 `extension` is the version of the extension that comes with this reIDM (from 0.31): the popup says which of
 the two is older.
 
+`torrents` is `false` when they are switched off: magnet links and `.torrent` files are then the browser's.
 `recent_folders` are the folders used lately that are no category's, each with the number that chooses it
 in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (both from 0.31).
 

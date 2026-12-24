@@ -154,6 +154,7 @@ const FILES = {
   '/files/app.zip': body(3 << 20, 1),
   '/files/alt.zip': body(64 << 10, 2),
   '/files/paused.zip': body(64 << 10, 3),
+  '/files/some.torrent': body(3000, 21),
   '/dl/report': body(2 << 20, 3),
   '/dl/tiny': body(2048, 4),
   '/private/secret.bin': body(1 << 20, 5),
@@ -216,6 +217,7 @@ const PAGE = `<!doctype html><html><head><title>capture test</title>
 <a id="other" href="/dl/other?id=30">other (not the download being refreshed)</a>
 <a id="other2" href="/files/other.zip">other.zip (not the download being refreshed either)</a>
 <a id="magnet" href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test%20Torrent.bin">a magnet link</a>
+<a id="torrentfile" href="/files/some.torrent">some.torrent (torrents are off)</a>
 <form method="post" action="/post/export"><input type="hidden" name="q" value="1">
 <button id="post" type="submit">POST export</button></form>
 </body></html>`;
@@ -2508,6 +2510,29 @@ async function main() {
   await sleep(1500);
   check('magnets off: reIDM did not take the magnet link', (await magnets()) === magnetsBefore);
   await inWorker('chrome.storage.sync.set({ captureMagnets: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+  await openPage(`http://127.0.0.1:${SITE_PORT}/`);
+
+  // Torrents switched off in reIDM: what it wouldn't take isn't taken from the browser.
+  const torrents = async (on) => {
+    await fetch(`${API}/api/settings`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ torrents: on }) });
+    await inWorker('reidm.ping().then(() => new Promise((r) => setTimeout(r, 300))).then(() => true)');
+  };
+  // Asked after the extension's own listener; the click then ends here, as no program takes it.
+  const magnetLeft = async () => {
+    await evalPage(`(window.addEventListener('click', (e) => { window.left = !e.defaultPrevented; e.preventDefault(); }, { once: true }), true)`);
+    await click('#magnet');
+    await sleep(500);
+    return evalPage('window.left');
+  };
+  await torrents(false);
+  check('torrents off in reIDM: a click on a magnet link is the browser’s', (await magnetLeft()) === true);
+  await click('#torrentfile');
+  const torrentFile = await waitFor('some.torrent in the browser folder', async () => browserFiles().find((f) => f.startsWith('some') && f.endsWith('.torrent')));
+  check('torrents off in reIDM: the browser downloads a .torrent file', !!torrentFile);
+  check('torrents off in reIDM: it has neither', (await magnets()) === magnetsBefore && !itemFor(await reidmItems(), '/files/some.torrent'));
+  await torrents(true);
+  check('torrents on again: the magnet link is taken', (await magnetLeft()) === false);
+  for (const i of (await reidmItems()).filter((i) => i.request.url.startsWith('magnet:'))) await fetch(`${API}/api/downloads/${i.id}`, { method: 'DELETE', headers: { 'X-Reidm-Token': token() } });
   await openPage(`http://127.0.0.1:${SITE_PORT}/`);
 
   // The popup's "Pause here until the browser closes": the site's downloads stay with the

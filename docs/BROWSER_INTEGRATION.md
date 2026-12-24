@@ -185,6 +185,7 @@ the computer's memory.
 | Sites on your never-capture list | your choice |
 | Sites paused from the popup, until the browser closes | your choice, for a while |
 | Incognito windows, unless enabled | reIDM keeps a history of what it downloaded |
+| Magnet links and `.torrent` files, while torrents are switched off in reIDM (Options › Torrents) | reIDM would refuse them |
 | Anything smaller than the minimum size, if you set one | your choice |
 
 ## The toolbar popup

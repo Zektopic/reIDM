@@ -140,12 +140,13 @@ function onlyKnown(options, known) {
 
 /**
  * Run the background script once. `item` is a download Firefox has; `partial` says whether part of
- * it is on disk when it is paused; `refuse` is reIDM's refusal; `restart: false` makes Firefox
+ * it is on disk when it is paused; `refuse` is reIDM's refusal ; `ping` is what else it says of itself; `restart: false` makes Firefox
  * unable to start a download; `held` is a record an earlier run left. Returns what was asked of
  * the browser and of reIDM.
  */
-async function runBackground(extension, { item, options = {}, partial = false, refuse = null, restart = true, held = null, until }) {
-  const did = { resumed: 0, downloads: [], erased: [], added: [], notified: [], local: {}, session: {} };
+async function runBackground(extension, { item, options = {}, partial = false, refuse = null, ping = {}, restart = true, held = null, stored = {}, until }) {
+  const did = { resumed: 0, paused: 0, downloads: [], erased: [], added: [], notified: [], local: {}, session: {} };
+  Object.assign(did.local, stored);
   if (held) did.local[`reidm-pending:${item.id}`] = { url: item.url, paused: true, instance: 'an earlier one', at: 0, ...held };
   const listed = new Map([[item.id, item]]);
   const get = (id) => {
@@ -156,6 +157,7 @@ async function runBackground(extension, { item, options = {}, partial = false, r
     onCreated: event(),
     async pause(id) {
       const d = get(id);
+      did.paused++;
       if (d.state !== 'in_progress') throw new Error(`Download ${id} cannot be paused since it is in state ${d.state}`);
       Object.assign(d, { state: 'interrupted', paused: partial });
     },
@@ -208,7 +210,7 @@ async function runBackground(extension, { item, options = {}, partial = false, r
   /** The reIDM service, as far as this goes. */
   const service = async (url, init) => {
     const reply = (status, body) => ({ ok: status === 200, status, json: async () => body });
-    if (!url.includes('/ext/add')) return reply(200, { version: '0' });
+    if (!url.includes('/ext/add')) return reply(200, { version: '0', ...ping });
     did.added.push(JSON.parse(init.body));
     return refuse ? reply(400, { ok: false, error: refuse }) : reply(200, { ok: true, id: 1, outcome: 'new' });
   };
@@ -258,6 +260,13 @@ async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath
 
   did = await runBackground(extension, { item: { ...file(), state: 'complete' }, until: () => false });
   check('a file that has already arrived is not fetched a second time', !did.added.length && !did.erased.length && !did.pending, did);
+
+  // Torrents switched off in reIDM. Said by the first answer, and known to the next background page.
+  const torrent = (more) => ({ ...file(), url: 'https://files.example/a.torrent', filename: '/home/u/Downloads/a.torrent', mime: 'application/x-bittorrent', ...more });
+  did = await runBackground(extension, { item: torrent(), ping: { torrents: false }, stored: { 'reidm-status': { up: true, torrents: false } }, until: settled });
+  check('torrents off in reIDM: a .torrent file stays with the browser', !did.paused && !did.added.length && /torrents/.test(did.recent.kept) && did.item.state === 'in_progress', did);
+  did = await runBackground(extension, { item: torrent(), ping: { torrents: true }, until: settled });
+  check('torrents on: it is taken', did.added.length === 1 && did.recent.outcome === 'new', did);
 
   // Firefox says -1 until the server has answered.
   const unknown = (d) => ({ ...file(), get totalBytes() { return this.looked++ < 2 ? -1 : d; }, looked: 0 });
