@@ -340,6 +340,9 @@ pub struct Settings {
     /// folder in the data folder.
     #[serde(default)]
     pub temp_dir: Option<PathBuf>,
+    /// When a file of a download's name is there already.
+    #[serde(default)]
+    pub if_exists: crate::IfExists,
     /// Seed a finished torrent until it has uploaded this many times its size: 0 not at all,
     /// below 0 for as long as reIDM runs.
     #[serde(default = "default_seed_ratio")]
@@ -647,6 +650,7 @@ impl Settings {
             sort_by_category: true,
             category_dirs: BTreeMap::new(),
             temp_dir: None,
+            if_exists: Default::default(),
             seed_ratio: default_seed_ratio(),
             upload_limit: 0,
             torrent_port: default_torrent_port(),
@@ -806,6 +810,9 @@ impl Settings {
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
+        if patch.if_exists == Some(crate::IfExists::Skip) {
+            bail!("skipping can only be asked for with a download: a setting would have the browser's downloads vanish. Use number, ask or replace");
+        }
         for t in patch.torrent_trackers.iter().flatten().map(|t| t.trim()).filter(|t| !t.is_empty()) {
             let ok = url::Url::parse(t).is_ok_and(|u| matches!(u.scheme(), "udp" | "http" | "https") && u.host_str().is_some());
             if !ok {
@@ -903,6 +910,9 @@ impl Settings {
         }
         if let Some(v) = patch.temp_dir {
             self.temp_dir = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.if_exists {
+            self.if_exists = v;
         }
         if let Some(v) = patch.seed_ratio.filter(|v| v.is_finite()) {
             self.seed_ratio = v;
@@ -1127,6 +1137,8 @@ pub struct SettingsPatch {
     /// The temporary folder; an empty path goes back to the default.
     #[serde(default)]
     pub temp_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub if_exists: Option<crate::IfExists>,
     #[serde(default)]
     pub seed_ratio: Option<f64>,
     #[serde(default)]

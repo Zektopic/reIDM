@@ -116,7 +116,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
-                 [--mirror URL]...
+                 [--mirror URL]... [--if-exists HOW]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -181,6 +181,10 @@ reidm batch 'https://example.com/v*.mp4' --to 5 --dry-run                       
 `--mirror` names another web address of the same file, as often as there are any. When the first
 gives up, the next takes over: with `--checksum` it goes on where the first stopped, without one it
 starts again, since nothing would show that the two servers have the same file.
+
+`--if-exists` says what to do when a file of that name is there already: `number` the new one, `ask` in
+the window, `replace` the old one once the new one is whole, or `skip` the download. Without it,
+`reidm options if_exists` holds.
 
 ### `import`
 

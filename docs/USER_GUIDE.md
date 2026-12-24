@@ -252,6 +252,17 @@ more without your sign-in.
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
 
+### A file of that name is there already
+
+The new download gets a number: `report (1).pdf`. To decide each time instead, choose *Ask* under Options ›
+Advanced › **When a file of that name is there already**. The download goes on meanwhile, and the window
+asks: **Keep both**, **Replace** or **Skip**. For one download, *Add URL* › *More options* has the same choice.
+
+*Replace* deletes the old file only once the new one is whole, and its checksum right if it has one; until
+then both are there. If the old file was changed or another download is using it, both are kept. As a
+standing choice, *Replace the old one* also holds for what a web page offers under a name you have: *Ask* is
+the safer one. Videos and torrents are always numbered.
+
 ## While a download runs
 
 Every download is split into parts fetched in parallel — 8 connections by default, up to 32. When
@@ -946,6 +957,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| When a file of that name is there already | number the new one | or ask, or replace the old one: see [below](#a-file-of-that-name-is-there-already) |
 | Take finished downloads off the list after | 0 (never) | days since they finished. Only the entries go, not the files; torrents still sharing and downloads that failed stay. An address added again afterwards is downloaded again |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |

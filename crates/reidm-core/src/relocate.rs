@@ -157,6 +157,7 @@ impl Manager {
             // The earlier copy this one was to replace stays where it is; nothing at the new path
             // is this download's to replace.
             slot.replace = false;
+            slot.there = None;
         }
         self.save_now();
         Ok(())
@@ -206,6 +207,7 @@ impl Manager {
                 bail!("it is being moved already");
             }
             slot.moving = Some(Relocation::Running { to: dir.to_path_buf(), percent: 0 });
+            slot.there = None;
         }
         let r = match self.put_into(it.id, &from, &from, dir) {
             Ok(()) => return Ok(()),

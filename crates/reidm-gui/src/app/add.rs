@@ -15,6 +15,9 @@ const QUALITIES: [(&str, Option<&str>); 8] = [
     ("Sound only, M4A", Some("m4a")),
 ];
 
+/// What to do about a file of the same name, and the service's word for it.
+const EXISTS: [(&str, Option<&str>); 4] = [("As set in Options", None), ("Keep both", Some("number")), ("Replace it when this one is whole", Some("replace")), ("Skip this one", Some("skip"))];
+
 /// What the dialog knows of the videos among its addresses.
 #[derive(Clone, Default)]
 struct Videos {
@@ -134,6 +137,16 @@ impl App {
                         Ok(Some(c)) => label(ui, p, &format!("The finished file is checked against this {} checksum; a mismatch marks the download failed and keeps the file.", c.algo.label())),
                         Ok(None) => label(ui, p, "From the download page, if it gives one (MD5, SHA-1, SHA-256 or SHA-512)."),
                     }
+                    if self.snap.service.settings.as_ref().is_some_and(|s| s.rest.contains_key("if_exists")) {
+                        ui.horizontal(|ui| {
+                            label(ui, p, "When a file of that name is there already");
+                            egui::ComboBox::from_id_salt("add-exists").selected_text(EXISTS[self.add.if_exists].0).show_ui(ui, |ui| {
+                                for (i, (name, _)) in EXISTS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.add.if_exists, i, *name);
+                                }
+                            });
+                        });
+                    }
                 });
             }
             ui.add_space(6.0);
@@ -199,7 +212,7 @@ impl App {
                     Ok(c) => c.map(|c| c.json()),
                     Err(e) => return self.toast(format!("The expected checksum: {e}")),
                 };
-                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into, "media": media, "mirrors": urls[1..] });
+                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into, "media": media, "mirrors": urls[1..], "if_exists": EXISTS[self.add.if_exists].1 });
                 if let Some(c) = checksum {
                     body["checksum"] = c;
                 }
@@ -219,7 +232,7 @@ impl App {
                 });
             } else {
                 let typed = std::mem::take(&mut self.add);
-                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into, "media": media }), later, Some(typed));
+                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into, "media": media, "if_exists": EXISTS[typed.if_exists].1 }), later, Some(typed));
             }
         }
         if !open {

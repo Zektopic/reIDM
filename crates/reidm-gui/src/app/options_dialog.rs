@@ -811,6 +811,18 @@ impl App {
                         let r = ui.add_enabled(on, egui::Checkbox::without_text(&mut b));
                         r.changed().then_some(AdvValue::Flag(b))
                     }
+                    (AdvValue::Text(mut t), Kind::Choice(of)) => {
+                        let was = t.clone();
+                        let shown = of.iter().find(|(k, _)| *k == t).map_or(t.as_str(), |(_, name)| name).to_string();
+                        ui.add_enabled_ui(on, |ui| {
+                            egui::ComboBox::from_id_salt(a.key).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                                for (k, name) in of {
+                                    ui.selectable_value(&mut t, k.to_string(), *name);
+                                }
+                            })
+                        });
+                        (t != was).then_some(AdvValue::Text(t))
+                    }
                     (AdvValue::Text(mut t), Kind::Text { hint, .. }) => {
                         let r = ui.add_enabled(on, egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(140.0));
                         r.changed().then_some(AdvValue::Text(t))
@@ -822,6 +834,10 @@ impl App {
                 }
                 ui.label(RichText::new(a.unit).color(p.text_dim));
                 let default = match a.default() {
+                    AdvValue::Text(t) if matches!(a.kind, Kind::Choice(_)) => match a.kind {
+                        Kind::Choice(of) => of[0].1.to_string(),
+                        _ => t,
+                    },
                     AdvValue::Num(n) => n.to_string(),
                     AdvValue::Flag(b) => if b { "on" } else { "off" }.to_string(),
                     AdvValue::Text(t) if t.is_empty() => "none".to_string(),

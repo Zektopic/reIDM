@@ -225,6 +225,14 @@ gives up, the next that has a file of that size takes over: where the last stopp
 `checksum` to prove that the parts belong together, from the first byte otherwise. The download's
 `request.url` is then the address in use, and `request.mirrors` the others.
 
+`"if_exists"` (from 0.33) says what to do when the folder has a file of that name already: `number` (keep
+both, the new one as `name (1).zip`), `ask`, `replace` or `skip`; without it, the setting `if_exists`. With
+`ask` and `replace` the download runs under the numbered name too, and only when it is whole, and its
+checksum right, does it take the other one's place; not if that file was changed since. While nobody has
+answered, the download's `there` is that file: `{ "path", "size", "modified" }`; answer with
+[`existing`](#controlling). `skip` answers `400`, or for a name only the server knew, fails the download
+saying so. Videos and torrents are always numbered. A batch takes `if_exists` for all of it.
+
 With `"media": { "format": "137+bestaudio/best[height<=1080]" }`, `url` is a page with a video
 and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
@@ -297,6 +305,7 @@ won't take are replaced.
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
 | `POST /api/certificate` | the certificate that a server is refused for: `{ "url": "https://nas.lan/x" }` or `{ "id": 12 }` → `{ "host", "sha256", "why", "changed" }`; `changed` when another is allowed for it. `400` when nothing is wrong with it. Allowing it is the setting `allowed_certificates` (from 0.32) |
 | `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). `done` has `"trashed": true` when the archive went to the Trash afterwards |
+| `POST /api/downloads/{id}/existing` | what to do about the file that had its name (`there`): `{ "answer": "keep" }` for both, `replace`, or `skip` to remove this download, a finished file into the Trash. `400` when there is nothing to decide, or when the old file can't be replaced: both are kept then (from 0.33) |
 | `POST /api/downloads/{id}/stop-moving` | give up a move to another folder (see `relocate` below); the file stays where it was (from 0.32) |
 | `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
@@ -574,6 +583,7 @@ a new speed limit included, to transfers already running.
 | `archive_passwords` | how many passwords for archives are saved, never which (from 0.32). To change them send `archive_passwords_add`, a list of passwords to add to them, or `archive_passwords_forget: true`, which drops those there are first |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `if_exists` | when a download's folder has a file of its name already: `number` the new one (the default), `ask` in the window, or `replace` the old one once the new one is whole (from 0.33) |
 | `forget_finished_after_days` | take finished downloads off the list this many days after they finished, `0` (the default) never; at most 3650. The files stay. A torrent still sharing stays, and a download that failed, or whose extraction did (from 0.32) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |

@@ -94,6 +94,11 @@ enum Cmd {
         /// `--checksum` it goes on where the first stopped, without it from the beginning.
         #[arg(long, value_name = "URL", conflicts_with = "video")]
         mirror: Vec<String>,
+        /// When a file of that name is there already: `number` the new one, `ask` in the window,
+        /// `replace` the old one once the new one is whole, or `skip` the download. Without it, as set
+        /// in Options.
+        #[arg(long, value_name = "HOW", conflicts_with = "video", value_parser = |s: &str| reidm_core::IfExists::from_name(s).ok_or("use number, ask, replace or skip"))]
+        if_exists: Option<reidm_core::IfExists>,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -1650,11 +1655,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, .. } if checksum.is_some() || !mirror.is_empty() => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, if_exists, .. } if checksum.is_some() || !mirror.is_empty() => {
             let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum and --mirror make sense for a single address only") };
             let sum = checksum.map(|s| reidm_core::Checksum::parse(&s)).transpose()?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror });
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror, "if_exists": if_exists });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -1695,7 +1700,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, if_exists, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1718,7 +1723,7 @@ async fn main() -> Result<()> {
             }
             // `referer` applies to the whole batch; `output` (a file name) is only meaningful
             // for one URL.
-            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue });
+            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue, "if_exists": if_exists });
             if let Some(r) = referer {
                 body["referer"] = serde_json::Value::String(r);
             }

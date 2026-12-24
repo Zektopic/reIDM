@@ -299,6 +299,21 @@ try {
   const out = await api('POST', '/api/downloads/batch', { items: [{ url: `http://127.0.0.1:${SITE}/f.bin?up`, folder: '../up' }] });
   check('a folder that leads out is refused', out.status === 400, `${out.status}`);
 
+  // A file of that name is there already.
+  const same = path.join(run, 'same');
+  fs.mkdirSync(same);
+  fs.writeFileSync(path.join(same, 'f.bin'), 'mine');
+  const numbered = await done(await add({ url: `http://127.0.0.1:${SITE}/f.bin?n`, dir: same, if_exists: 'ask' }));
+  const row = (await api('GET', '/api/downloads/rows')).body.rows.find((r) => r.id === numbered.id);
+  check('both are kept while it is asked', path.basename(numbered.path) === 'f (1).bin' && row.there?.size === 4 && fs.readFileSync(path.join(same, 'f.bin'), 'utf8') === 'mine', JSON.stringify(row));
+  const answered = await api('POST', `/api/downloads/${numbered.id}/existing`, { answer: 'replace' });
+  check('replaced when told to', answered.status === 204 && fs.readFileSync(path.join(same, 'f.bin')).equals(F) && !fs.existsSync(path.join(same, 'f (1).bin')), `${answered.status}`);
+  const skipped = await api('POST', '/api/downloads', { url: `http://127.0.0.1:${SITE}/f.bin?s`, dir: same, if_exists: 'skip' });
+  check('skipped when asked to', skipped.status === 400 && /skipped/.test(JSON.stringify(skipped.body ?? skipped.text)), JSON.stringify(skipped));
+  const opt = await cli(['options', 'if_exists', 'ask']);
+  check('cli options sets what to do', opt.code === 0 && (await api('GET', '/api/settings')).body.if_exists === 'ask', opt.out);
+  await cli(['options', 'if_exists', 'number']);
+
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
   const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
   await api('POST', `/api/downloads/${held}/pause`);

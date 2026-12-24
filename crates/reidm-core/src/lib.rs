@@ -14,6 +14,7 @@ pub mod checksum;
 pub mod debrid;
 mod disk;
 mod encoding;
+pub mod existing;
 pub mod extract;
 pub mod feeds;
 mod follow;
@@ -57,6 +58,7 @@ pub use category::Category;
 pub use certs::{AllowedCertificate, RefusedCertificate};
 pub use checksum::Checksum;
 pub use disk::raise_open_files;
+pub use existing::{Existing, IfExists};
 pub use follow::SiteCookie;
 pub use power::WhenDone;
 pub use queue::Move;
@@ -207,6 +209,9 @@ pub struct AddOptions {
     /// two copies being fetched.
     #[serde(default)]
     pub within_ms: Option<u64>,
+    /// When a file of its name is there already; `None` does as [`Settings::if_exists`] says.
+    #[serde(default)]
+    pub if_exists: Option<IfExists>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -469,6 +474,13 @@ pub struct Item {
     /// was. Kept while it runs, to count; see [`Item::retry_at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+    /// What to do when a file of its name is there already: asked again when the server gives it
+    /// another name.
+    #[serde(default, skip_serializing_if = "IfExists::is_number")]
+    if_exists: IfExists,
+    /// The file that had the name it was to have, until that is settled: see [`existing`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub there: Option<Existing>,
 }
 
 impl Item {
@@ -833,6 +845,8 @@ struct Inner {
     /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
     /// added in the same moment get one number, and the second takes the first one's place.
     adding_torrent: tokio::sync::Mutex<()>,
+    /// Held while a finished download takes another file's place.
+    replacing: Mutex<()>,
     /// The torrent limits last given to the engine. Setting the same value again rebuilds the
     /// engine's token buckets with a fresh burst, so the 500 ms share update must not repeat one
     /// (the sentinel is a value no limit can take).
@@ -1357,6 +1371,8 @@ struct Prepared {
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
+    /// The file that has the name it was to have.
+    there: Option<Existing>,
 }
 
 /// What a change to the list leaves to do once the list is unlocked: file system work, which
@@ -1461,6 +1477,7 @@ impl Manager {
             refresh: Mutex::new(None),
             torrents: Default::default(),
             adding_torrent: Default::default(),
+            replacing: Mutex::default(),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
@@ -2108,16 +2125,18 @@ impl Manager {
         };
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
+        // yt-dlp names a video only later, and a torrent gets a folder of its own.
+        let there = Some(dir.join(&hint)).filter(|_| req.media.is_none() && req.torrent.is_none()).and_then(|p| Existing::at(&p));
+        Ok(Prepared { there, key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
     /// holds the list and the live set; `claimed` is every path the list's downloads use.
-    fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> AddOutcome {
+    fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> Result<AddOutcome> {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates } = p;
+        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates, there } = p;
         let existing = match listed {
             Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
             // Unless it was removed since.
@@ -2157,7 +2176,7 @@ impl Manager {
             }
             if it.status == Status::Done && running.is_none() {
                 if it.path.exists() {
-                    return AddOutcome { id, outcome: Outcome::AlreadyComplete };
+                    return Ok(AddOutcome { id, outcome: Outcome::AlreadyComplete });
                 }
                 // Finished, but the file has gone (deleted, moved): the browser would otherwise
                 // be told "already downloaded" and give up its copy, and nobody would have it.
@@ -2168,7 +2187,7 @@ impl Manager {
                     it.scheduled = true;
                     it.queue = queue;
                 }
-                return AddOutcome { id, outcome: Outcome::Existing };
+                return Ok(AddOutcome { id, outcome: Outcome::Existing });
             }
             if !opts.later {
                 match running {
@@ -2183,7 +2202,12 @@ impl Manager {
                     _ => {}
                 }
             }
-            return AddOutcome { id, outcome: Outcome::Existing };
+            return Ok(AddOutcome { id, outcome: Outcome::Existing });
+        }
+
+        let if_exists = opts.if_exists.unwrap_or_else(|| self.0.settings.lock().unwrap().if_exists);
+        if let Some(t) = there.as_ref().filter(|_| if_exists == IfExists::Skip) {
+            bail!("skipped: {} is there already", t.path.display());
         }
 
         let (opts, queue) = match by_rule.filter(|_| opts.queue.is_none()) {
@@ -2231,6 +2255,8 @@ impl Manager {
             checksum_ok: None,
             waiting_for_space: false,
             retry: None,
+            if_exists,
+            there: there.and_then(|t| t.under(if_exists)),
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -2244,7 +2270,7 @@ impl Manager {
         }
         db.insert(item);
         fx.pump |= !opts.later;
-        AddOutcome { id, outcome: Outcome::New }
+        Ok(AddOutcome { id, outcome: Outcome::New })
     }
 
     fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
@@ -2256,7 +2282,7 @@ impl Manager {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
             let mut claimed = Self::claimed_paths(&db);
-            self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)
+            self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)?
         };
         self.apply(fx);
         Ok(out)
@@ -2309,7 +2335,7 @@ impl Manager {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
             let mut claimed = Self::claimed_paths(&db);
-            prepared.into_iter().map(|(url, p)| (url, p.map(|p| self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)))).collect()
+            prepared.into_iter().map(|(url, p)| (url, p.and_then(|p| self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)))).collect()
         };
         self.apply(fx);
         out
@@ -3252,6 +3278,11 @@ impl Manager {
                 let me = me.clone();
                 let _ = tokio::task::spawn_blocking(move || me.purge_files(&it, how)).await;
             }
+            if done {
+                // Its checksum was right, if it had one. An answer that comes later finds it done.
+                let me = me.clone();
+                let _ = tokio::task::spawn_blocking(move || me.take_the_place(id)).await;
+            }
             me.save_now();
             me.pump();
             // An archive is extracted when it is done, if the settings say so.
@@ -3646,6 +3677,7 @@ impl Manager {
                 (Some(d), Some(name)) => free_names(d, name, 8),
                 _ => Vec::new(),
             };
+            let there = dir.as_ref().zip(server_name.as_ref()).and_then(|(d, n)| Existing::at(&d.join(n)));
             let n = self.0.settings.lock().unwrap().connections as u64;
             // The name is chosen and recorded under one lock: two downloads whose servers give
             // the same name must not both take it.
@@ -3656,7 +3688,13 @@ impl Manager {
                 // the probe was in flight, and re-inserting would resurrect it.
                 let Some(slot) = db.items.get_mut(&id) else { return Ok(false) };
                 if let (Some(d), Some(name)) = (&dir, &server_name) {
+                    if let Some(t) = there.as_ref().filter(|_| slot.if_exists == IfExists::Skip) {
+                        // Said once. Resume means that it is wanted all the same.
+                        slot.if_exists = IfExists::Number;
+                        bail!("skipped: {} is there already. Resume downloads it under another name", t.path.display());
+                    }
                     slot.path = candidates.into_iter().find(|c| !claimed.contains(c)).unwrap_or_else(|| unique_path(d, name, |p| claimed.contains(p)));
+                    slot.there = there.and_then(|t| t.under(slot.if_exists));
                 }
                 slot.size = p.size;
                 slot.resumable = p.resumable;

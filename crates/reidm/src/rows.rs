@@ -79,6 +79,9 @@ pub struct Row<'a> {
     /// The finished file is on its way to another folder, or didn't get there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moving: Option<&'a reidm_core::Relocation>,
+    /// The file that had its name already, until somebody says what to do about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub there: Option<&'a reidm_core::Existing>,
 }
 
 /// A torrent's summary, without its file list (which can run to tens of thousands of entries).
@@ -127,6 +130,7 @@ impl<'a> Row<'a> {
             parts: it.segments().len(),
             extracted: it.extracted.as_ref(),
             moving: it.moving.as_ref(),
+            there: it.there.as_ref().filter(|t| !t.replace),
             torrent: it.torrent.as_ref().map(|t| TorrentRow {
                 info_hash: &t.info_hash,
                 name: &t.name,

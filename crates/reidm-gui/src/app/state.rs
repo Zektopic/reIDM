@@ -107,6 +107,8 @@ pub(super) struct AddState {
     pub(super) checksum: String,
     /// The addresses are one file on several servers, not several files.
     pub(super) same_file: bool,
+    /// When a file of that name is there already: which of the dialog's choices.
+    pub(super) if_exists: usize,
 }
 
 impl AddState {

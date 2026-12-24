@@ -135,6 +135,8 @@ pub struct Item {
     pub extracted: Option<reidm_core::extract::Extraction>,
     /// Its file is on its way to another folder, or didn't get there.
     pub moving: Option<reidm_core::Relocation>,
+    /// The file that had its name already, while nobody has said what to do about it.
+    pub there: Option<reidm_core::Existing>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -199,6 +201,8 @@ struct RowWire {
     extracted: Option<reidm_core::extract::Extraction>,
     #[serde(default)]
     moving: Option<reidm_core::Relocation>,
+    #[serde(default)]
+    there: Option<reidm_core::Existing>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -245,6 +249,7 @@ impl From<RowWire> for Item {
             retry_at: w.retry_at,
             extracted: w.extracted,
             moving: w.moving,
+            there: w.there,
         }
     }
 }

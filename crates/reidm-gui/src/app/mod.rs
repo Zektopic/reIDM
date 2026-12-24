@@ -14,6 +14,7 @@ mod commands;
 mod complete;
 mod confirm;
 mod debrid;
+mod existing;
 mod feeds;
 mod galleries;
 mod look;
@@ -189,6 +190,11 @@ pub struct App {
     clip_seen: crate::dropped::ClipboardSeen,
     /// Copied links waiting for *Download this link?*, oldest first.
     clip_offers: std::collections::VecDeque<String>,
+    /// Questions about files of the same name that were just answered, until the list shows it;
+    /// whether the answer is for all of them; and how many were open last.
+    there_answered: HashSet<u64>,
+    there_all: bool,
+    there_seen: usize,
 
     /// Links and files another program asked reIDM to open, waiting for their dialog.
     outside: std::collections::VecDeque<crate::opened::Opened>,
@@ -333,6 +339,9 @@ impl App {
             clip_priming: false,
             clip_seen: Default::default(),
             clip_offers: Default::default(),
+            there_answered: Default::default(),
+            there_all: false,
+            there_seen: 0,
             outside: Default::default(),
             outside_seen: None,
             update: None,
@@ -754,6 +763,7 @@ impl eframe::App for App {
         self.limiter_window(&ctx, &p);
         self.integration_window(&ctx, &p);
         self.complete_window(&ctx, &p);
+        self.existing_window(&ctx, &p);
         self.countdown_window(&ctx, &p);
         self.welcome_window(&ctx, &p);
         self.clipboard_prompt(&ctx, &p);

@@ -325,7 +325,7 @@ pub struct OptionsForm {
 
 /// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
 /// text, or a list of lines.
-pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
+pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "if_exists", "seed_hours", "seed_idle_minutes"];
 
 /// One of [`MORE`]'s values, as edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -615,6 +615,8 @@ pub enum AdvValue {
 pub enum Kind {
     Num { min: u64, max: u64, default: u64 },
     Flag { default: bool },
+    /// One of these: the service's word for it, and the user's. The first is the default.
+    Choice(&'static [(&'static str, &'static str)]),
     /// A short line of text; `hint` shows while it is empty.
     Text { default: &'static str, hint: &'static str },
 }
@@ -654,6 +656,7 @@ impl Advanced {
         match self.kind {
             Kind::Num { default, .. } => AdvValue::Num(default),
             Kind::Flag { default } => AdvValue::Flag(default),
+            Kind::Choice(of) => AdvValue::Text(of[0].0.to_string()),
             Kind::Text { default, .. } => AdvValue::Text(default.to_string()),
         }
     }
@@ -772,6 +775,16 @@ pub const ADVANCED: &[Advanced] = &[
         kind: Kind::Num { min: 0, max: 1_048_576, default: 200 },
         get: |f| f.min_free_mib.map(AdvValue::Num),
         set: |f, v| f.min_free_mib = Some(num(v)),
+        applies: always,
+    },
+    Advanced {
+        key: "if_exists",
+        label: "When a file of that name is there already",
+        unit: "",
+        hint: "Ask: the download goes on meanwhile, under a name with a number, and the window asks. Replace: the old file goes once the new one is whole and its checksum right, and not if it was changed since. Mind that any page can offer a file under a name you have. Not for videos and torrents, which are always numbered.",
+        kind: Kind::Choice(&[("number", "Number the new one"), ("ask", "Ask"), ("replace", "Replace the old one")]),
+        get: |f| f.more("if_exists"),
+        set: |f, v| f.set_more("if_exists", v),
         applies: always,
     },
     Advanced {
@@ -1178,7 +1191,7 @@ pub(crate) mod tests {
             "remote_access": false, "remote_port": 61080, "remote_password_set": false,
             "pause_when_metered": false, "data_quota_mib": 0, "data_quota_per": "day", "browser_cookies": { "mode": "all", "sites": [] },
             "keep_server_date": false, "mark_downloads": true, "keep_statistics": true, "forget_finished_after_days": 0,
-            "extract_then_trash": false, "archive_passwords": 2,
+            "extract_then_trash": false, "if_exists": "number", "archive_passwords": 2,
             "allowed_certificates": [{ "host": "nas.lan", "sha256": "ab", "added": 1 }],
             "torrents": true, "seed_hours": 0, "seed_idle_minutes": 0, "torrent_dir": "", "torrent_trackers": [],
             "profiles": { "light": { "connections": 4, "max_concurrent": 2, "write_buffer_kib": 64, "torrent_peers": 40 },

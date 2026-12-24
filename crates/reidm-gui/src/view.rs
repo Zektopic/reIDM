@@ -87,6 +87,8 @@ pub struct ViewModel {
     /// The unfinished downloads in queue order, and each one's place (from 1).
     pub queue: Vec<u64>,
     pub places: std::collections::HashMap<u64, usize>,
+    /// Those whose name another file had, waiting for an answer.
+    pub there: Vec<u64>,
     /// How many times the rows were rebuilt (for tests and the debug overlay).
     pub builds: u64,
 }
@@ -101,7 +103,11 @@ impl ViewModel {
         let items = &snap.items;
         let mut counts = Counts { total: items.len(), ..Default::default() };
         let mut rows = Vec::new();
+        self.there.clear();
         for (i, it) in items.iter().enumerate() {
+            if it.there.is_some() {
+                self.there.push(it.id);
+            }
             match it.status {
                 Status::Running => counts.running += 1,
                 Status::Done => counts.done += 1,

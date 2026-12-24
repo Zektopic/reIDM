@@ -142,7 +142,8 @@ Right-click it › **Open containing folder**. Options › Folders changes the f
 
 ### Why is the file called `name (1).zip`?
 
-There was already a `name.zip` that reIDM didn't make. It never replaces such a file.
+There was already a `name.zip` that reIDM didn't make. It doesn't replace such a file unless you say so:
+see [a file of that name is there already](USER_GUIDE.md#a-file-of-that-name-is-there-already).
 
 ### The site needs a name and password
 

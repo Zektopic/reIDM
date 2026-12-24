@@ -491,6 +491,32 @@ fn a_whole_folder_shows_where_each_file_goes_and_what_was_left_out() {
 }
 
 #[test]
+fn a_file_of_the_same_name_is_asked_about_once_and_answered_for_all() {
+    let there = |id: u64, name: &str| {
+        let mut it = row(id, &name.replace('.', " (1)."), "Running", 10);
+        it.there = Some(reidm_core::Existing { path: format!("/dl/{name}").into(), size: 3 << 20, modified: 1, replace: false });
+        it
+    };
+    let items = || vec![there(1, "a.zip"), there(2, "b.zip"), row(3, "c.zip", "Paused", 0)];
+    let mut w = Window::new(items());
+    assert!(w.shows("A file of that name is there already") && w.shows("a.zip") && w.shows("Keep both"));
+    // Answered, and not in the list any more: the next one.
+    w.show(items().split_off(1));
+    assert!(w.shows("The new one is saved as b (1).zip until you decide."));
+    // No service here takes the answer, so it is asked again, for both.
+    w.show(items());
+    w.app.there_all = true;
+    w.click(w.at("Replace"));
+    w.wait_for("Both files are kept");
+    assert!(w.shows("Keep both") && w.app.there_answered.is_empty() && !w.app.there_all);
+    w.app.there_answered = HashSet::from([1, 2]);
+    w.settle();
+    assert!(!w.shows("Keep both"), "not while the service works on it");
+    w.show(vec![row(3, "c.zip", "Paused", 0)]);
+    assert!(w.app.there_answered.is_empty());
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();
