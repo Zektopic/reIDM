@@ -107,6 +107,10 @@ globalThis.REIDM_VIDEO_PAGES = Object.freeze([
   '!soundcloud.com/*/likes',
 ]);
 
+/** Addresses that only the page itself can fetch: its own service worker answers them, and the server knows
+ *  nothing of them. Telegram's files, WeTransfer's packed ones. */
+globalThis.reidmPageOnly = (link) => /^https:\/\/(web\.telegram\.org\/(.*\/)?(d|stream|progressive|download)\/|([\w-]+\.)*wetransfer\.com\/[^?#]*local-bartender)/.test(link || '');
+
 /** Whether `link` is the page of one video on one of those sites. */
 globalThis.reidmVideoPage = (link) => {
   let u;

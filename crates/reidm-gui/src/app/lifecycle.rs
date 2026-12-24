@@ -50,7 +50,9 @@ impl App {
         self.when_done_logic(ctx);
         self.browser_links_logic(ctx);
         self.outside_logic();
-        self.clipboard_logic(ctx);
+        self.clipboard_logic();
+        #[cfg(windows)]
+        self.come_forward(ctx);
         self.ask_for_attention(ctx);
         crate::model::RATE_IN_BITS.store(self.prefs.speed_in_bits, std::sync::atomic::Ordering::Relaxed);
         self.handle_close(ctx);
@@ -112,14 +114,15 @@ impl App {
         }
         let c = &self.vm.counts;
         let state = tray::State {
-            tooltip: tray::tooltip(c.running, &rate_human(self.snap.total_rate)),
+            // The speed is in the window as well: only without one is it worth a new text every few seconds.
+            tooltip: tray::tooltip(c.running, &if self.hidden { rate_human(self.snap.total_rate) } else { String::new() }),
             limiter: self.snap.service.settings.as_ref().map(|s| (s.limit_enabled, if s.speed_limit > 0 { rate_human(s.speed_limit as f64) } else { String::new() })),
             when_done: self.snap.service.when_done.map(|w| w.action),
             can_pause: c.running + c.waiting > 0,
             can_resume: c.paused + c.failed > 0,
         };
-        if let Some(t) = &mut self.tray {
-            t.show_state(&state);
+        if let Some(later) = self.tray.as_mut().and_then(|t| t.show_state(&state)) {
+            ctx.request_repaint_after(later);
         }
     }
 
@@ -143,7 +146,27 @@ impl App {
         self.hidden = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // On Windows that command is a press of Alt made up for every program to see, which others take
+        // for a push-to-talk or mute key. It is asked for by its own call there, once the window is shown.
+        if cfg!(windows) {
+            self.forward = 2;
+            ctx.request_repaint();
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Windows: the window has been shown again, and is to be in front.
+    #[cfg(windows)]
+    fn come_forward(&mut self, ctx: &egui::Context) {
+        if self.forward == 0 {
+            return;
+        }
+        self.forward -= 1;
+        ctx.request_repaint();
+        if self.forward == 0 && !Self::focused(ctx) && !self.taskbar.as_ref().is_some_and(|t| t.come_forward()) {
+            self.attention = true;
+        }
     }
 
     /// What closing (or minimising) the window means: into the tray when there is one, else

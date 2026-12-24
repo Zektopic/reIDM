@@ -327,6 +327,9 @@ pub struct PlaylistEntry {
 pub struct Playlist {
     pub title: String,
     pub entries: Vec<PlaylistEntry>,
+    /// Why these aren't all of them: how many there are, and what the site or yt-dlp said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_short: Option<String>,
 }
 
 /// What one video offers: each height, with the codecs it comes in.
@@ -341,8 +344,11 @@ pub struct VideoInfo {
 pub struct HeightInfo {
     pub height: u32,
     pub codecs: Vec<VideoCodec>,
-    /// The largest of its formats, in bytes, sound not included.
+    /// Of what is downloaded when no codec is asked for, in bytes, with the sound.
     pub size: Option<u64>,
+    /// The same for each codec, where it is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<(VideoCodec, u64)>,
 }
 
 /// The most yt-dlp may say about one page or playlist. A channel of ten thousand videos is about
@@ -362,6 +368,11 @@ pub(crate) fn tool_command(exe: &Path, data_dir: &Path) -> tokio::process::Comma
     let tools = tools_dir(data_dir);
     if exe.is_absolute() && tools.is_absolute() && tools.is_dir() {
         cmd.current_dir(tools);
+    }
+    if crate::sysproxy::settings_come_first() {
+        for v in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            cmd.env_remove(v);
+        }
     }
     #[cfg(unix)]
     if let Some(v) = std::env::var("LD_PRELOAD").ok().filter(|v| v.contains("libffmpeg")) {
@@ -418,6 +429,43 @@ fn trust_the_computer(cmd: &mut tokio::process::Command, data_dir: &Path) {
 
 /// Run yt-dlp for information only (`-J`), and parse what it prints.
 pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
+    // A network may drop one of a site's servers silently, and yt-dlp waits 20 seconds for each before it
+    // asks the next. Somebody is looking at a dialog: less patience first, and what it is used to only when
+    // that gives nothing.
+    let quick = [args, &["--socket-timeout", "5", "--extractor-retries", "0"]].concat();
+    match ytdlp_trusting(m, &quick, url).await {
+        Err(e) if gave_up_waiting(&e.to_string()) => {}
+        r => return Ok(r?.0),
+    }
+    Ok(ytdlp_trusting(m, args, url).await?.0)
+}
+
+/// Have the C library return what a large answer took, a moment after the last one: taken apart, a few
+/// megabytes of it are ten times as many, in small pieces on several threads, and glibc keeps the room.
+/// The service runs for weeks.
+fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        if WAITING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            WAITING.store(false, Ordering::SeqCst);
+            // SAFETY: it may be called from any thread at any time.
+            let _ = tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0) }).await;
+        });
+    }
+}
+
+/// Whether yt-dlp ended because of a server that didn't answer it in time.
+fn gave_up_waiting(said: &str) -> bool {
+    ["timed out", "timeout", "Unable to connect", "Connection"].iter().any(|w| said.contains(w))
+}
+
+/// What yt-dlp says to `args` about `url`, and the warnings it gave on the way.
+async fn ytdlp_trusting(m: &Manager, args: &[&str], url: &str) -> Result<(serde_json::Value, Vec<String>)> {
     if !m.0.tools_trust_computer.load(Ordering::Relaxed) {
         match ytdlp_answer(m, args, url).await {
             Err(e) if untrusted(&e.to_string()) => m.0.tools_trust_computer.store(true, Ordering::Relaxed),
@@ -427,7 +475,7 @@ pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<
     ytdlp_answer(m, args, url).await
 }
 
-async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
+async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<(serde_json::Value, Vec<String>)> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
     let exe = ytdlp(&m.http(), &data_dir, m.settings().ytdlp_nightly).await?;
@@ -437,7 +485,7 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_jso
         trust_the_computer(&mut cmd, &data_dir);
     }
     cmd.arg(ONLY_OURS);
-    cmd.args(["-J", "--no-warnings", "--no-colors", "--encoding", "utf-8"]).args(args);
+    cmd.args(["-J", "--no-colors", "--encoding", "utf-8"]).args(args);
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
     }
@@ -486,11 +534,15 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_jso
     if stdout.len() > MAX_ANSWER {
         bail!("yt-dlp's answer about that page is larger than {} MiB", MAX_ANSWER >> 20);
     }
+    if stdout.len() > 1 << 20 {
+        give_memory_back();
+    }
+    let err: Vec<String> = String::from_utf8_lossy(&stderr).lines().map(String::from).collect();
     if !status.success() {
-        let err: Vec<String> = String::from_utf8_lossy(&stderr).lines().map(String::from).collect();
         bail!("{}", explain(&err, status.code()));
     }
-    serde_json::from_slice(&stdout).context("yt-dlp's answer was not JSON")
+    let warnings = err.iter().filter_map(|l| l.strip_prefix("WARNING: ")).map(str::to_string).collect();
+    Ok((serde_json::from_slice(&stdout).context("yt-dlp's answer was not JSON")?, warnings))
 }
 
 impl Manager {
@@ -501,7 +553,7 @@ impl Manager {
         if !matches!(page.scheme(), "http" | "https") {
             bail!("unsupported scheme {:?}", page.scheme());
         }
-        let v = ytdlp_json(self, &["--flat-playlist"], page.as_str()).await?;
+        let (v, warnings) = ytdlp_trusting(self, &["--flat-playlist"], page.as_str()).await?;
         let s = |v: &serde_json::Value, k: &str| v[k].as_str().map(str::to_string);
         let entry = |e: &serde_json::Value| -> Option<PlaylistEntry> {
             let id = s(e, "id")?;
@@ -517,10 +569,14 @@ impl Manager {
             Some(list) => list.iter().filter_map(entry).collect(),
             None => entry(&v).into_iter().collect(),
         };
+        // yt-dlp ends well when the site refuses the next page of a list, and only warns.
+        let (got, all) = (v["entries"].as_array().map_or(0, Vec::len) as u64, v["playlist_count"].as_u64().unwrap_or(0));
+        let why = warnings.iter().rev().find(|w| !w.to_ascii_lowercase().contains("unavailable video"));
+        let cut_short = why.filter(|_| got < all).map(|w| format!("Only {got} of the list's {all} videos came: {w}"));
         if entries.is_empty() {
-            bail!("no videos found at that address");
+            bail!("{}", cut_short.unwrap_or_else(|| "no videos found at that address".into()));
         }
-        Ok(Playlist { title: s(&v, "title").unwrap_or_else(|| "Playlist".into()), entries })
+        Ok(Playlist { title: s(&v, "title").unwrap_or_else(|| "Playlist".into()), entries, cut_short })
     }
 
     /// The heights and codecs one video comes in.
@@ -530,31 +586,44 @@ impl Manager {
             bail!("unsupported scheme {:?}", page.scheme());
         }
         let v = ytdlp_json(self, &["--no-playlist"], page.as_str()).await?;
-        let mut by: BTreeMap<u32, (Vec<VideoCodec>, Option<u64>)> = BTreeMap::new();
-        for f in v["formats"].as_array().into_iter().flatten() {
-            let (Some(h), Some(vc)) = (f["height"].as_u64(), f["vcodec"].as_str()) else { continue };
-            if vc == "none" || h == 0 {
-                continue;
-            }
-            let e = by.entry(h as u32).or_default();
-            if let Some(c) = VideoCodec::of(vc) {
-                if !e.0.contains(&c) {
-                    e.0.push(c);
-                }
-            }
-            let size = f["filesize"].as_u64().or(f["filesize_approx"].as_u64());
-            e.1 = e.1.max(size);
-        }
-        let heights = by
-            .into_iter()
-            .rev()
-            .map(|(height, (mut codecs, size))| {
-                codecs.sort_by_key(|c| VideoCodec::ALL.iter().position(|x| x == c));
-                HeightInfo { height, codecs, size }
-            })
-            .collect();
-        Ok(VideoInfo { title: v["title"].as_str().unwrap_or("").to_string(), heights })
+        Ok(VideoInfo { title: v["title"].as_str().unwrap_or("").to_string(), heights: heights_of(&v) })
     }
+}
+
+/// The heights in yt-dlp's answer about a video, tallest first, each with the size of what [`selector`]
+/// would have it choose there: the last of those that fit, as yt-dlp lists its formats from the worst to
+/// the best, a picture without sound before one with it, and the last sound.
+fn heights_of(v: &serde_json::Value) -> Vec<HeightInfo> {
+    let formats = v["formats"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let size = |f: &serde_json::Value| f["filesize"].as_u64().or(f["filesize_approx"].as_u64());
+    let without = |f: &serde_json::Value, what: &str| f[what].as_str() == Some("none");
+    let sound = |m4a: bool| formats.iter().rev().find(|f| without(f, "vcodec") && !without(f, "acodec") && (!m4a || f["ext"] == "m4a"));
+    let mut by: BTreeMap<u32, Vec<&serde_json::Value>> = BTreeMap::new();
+    for f in formats {
+        let (Some(h), Some(vc)) = (f["height"].as_u64(), f["vcodec"].as_str()) else { continue };
+        if vc != "none" && h != 0 {
+            by.entry(h as u32).or_default().push(f);
+        }
+    }
+    let codec = |f: &serde_json::Value| f["vcodec"].as_str().and_then(VideoCodec::of);
+    let chosen = |fs: &[&serde_json::Value], c: Option<VideoCodec>| {
+        let fit = || fs.iter().rev().filter(|f| c.is_none() || codec(f) == c);
+        match fit().find(|f| without(f, "acodec")) {
+            Some(f) => {
+                let with = c.and_then(|_| sound(true)).or_else(|| sound(false));
+                size(f).zip(with.map_or(Some(0), size)).map(|(a, b)| a + b)
+            }
+            None => fit().next().and_then(|f| size(f)),
+        }
+    };
+    by.into_iter()
+        .rev()
+        .map(|(height, fs)| {
+            let codecs: Vec<VideoCodec> = VideoCodec::ALL.into_iter().filter(|c| fs.iter().any(|f| codec(f) == Some(*c))).collect();
+            let sizes = codecs.iter().filter_map(|c| Some((*c, chosen(&fs, Some(*c))?))).collect();
+            HeightInfo { height, size: chosen(&fs, None), sizes, codecs }
+        })
+        .collect()
 }
 
 /// What every video download gets besides its format, from the settings.
@@ -796,20 +865,18 @@ async fn with_retries<T, F: std::future::Future<Output = Result<T>>>(mut op: imp
 
 /// The newest release's tag, from where `releases/latest` redirects to, without the API (and
 /// its rate limit).
-async fn latest_tag(repo: &str) -> Result<String> {
-    let c = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent(concat!("reIDM/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+pub(crate) async fn latest_tag(http: &reqwest::Client, repo: &str) -> Result<String> {
     with_retries(|| async {
-        let r = c.get(format!("{repo}/latest")).send().await?;
-        let status = r.status();
-        let loc = r.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).with_context(|| format!("GitHub answered {status} instead of naming the latest release"))?;
-        let tag = loc.rsplit("/tag/").next().filter(|t| !t.is_empty() && !t.contains('/')).context("unexpected release address")?;
-        Ok(tag.to_string())
+        // The page it leads to isn't read: only its address is of interest.
+        let r = tokio::time::timeout(ANSWER_WITHIN, http.get(format!("{repo}/latest")).send()).await.context("the server did not answer")??;
+        Ok(tag_in(r.url().as_str()).with_context(|| format!("GitHub answered {} instead of naming the latest release", r.status()))?.to_string())
     })
     .await
+}
+
+/// The release's tag in the address of its page.
+pub(crate) fn tag_in(page: &str) -> Option<&str> {
+    page.rsplit_once("/tag/").map(|(_, t)| t).filter(|t| !t.is_empty() && !t.contains('/'))
 }
 
 /// A GET that must be answered within [`ANSWER_WITHIN`]. The engine's client has no overall
@@ -1032,7 +1099,7 @@ pub(crate) async fn ytdlp_from(http: &reqwest::Client, data_dir: &Path, repo: &s
         }
     }
     let fetched = async {
-        let tag = latest_tag(repo).await?;
+        let tag = latest_tag(http, repo).await?;
         let known_as = format!("{tag}{}", if nightly { NIGHTLY } else { "" });
         if path.is_file() && there() == known_as {
             return Ok(known_as); // still the newest
@@ -1255,7 +1322,7 @@ pub(crate) async fn update_deno(http: &reqwest::Client, data_dir: &Path, repo: &
         bail!("{why}");
     }
     let fetched = async {
-        let tag = latest_tag(repo).await?;
+        let tag = latest_tag(http, repo).await?;
         if own.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|t| t.trim() == tag) {
             return Ok(tag); // still the newest
         }
@@ -1475,11 +1542,51 @@ fn count_in_thousandths(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// A file of this name in a download's folder says that what it records is live.
+const LIVE: &str = "live";
+
+/// What was recorded of something live, put into `dir` under a name of its own, and the note of it taken
+/// away. yt-dlp has ffmpeg record what is live, and ffmpeg begins its file anew each time: the minutes
+/// that have gone can't be had again. A recording is a stream of parts (MPEG-TS), which plays wherever it
+/// was cut off.
+fn keep_recorded(work: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+    if !work.join(LIVE).is_file() {
+        return Ok(vec![]);
+    }
+    let mut kept = Vec::new();
+    for e in std::fs::read_dir(work)?.flatten() {
+        let (from, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        let Some((stem, ext)) = name.strip_suffix(".part").unwrap_or(&name).rsplit_once('.') else { continue };
+        let recorded = name.ends_with(".part") || ["mp4", "mkv", "webm", "ts", "m4a", "mp3", "flv", "mov"].contains(&ext);
+        if !recorded || !e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            continue;
+        }
+        let mut head = [0u8; 189];
+        let ts = std::fs::File::open(&from).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head[0] == 0x47 && head[188] == 0x47;
+        let ext = if ts { "ts" } else { ext };
+        std::fs::create_dir_all(dir)?;
+        let to = (1..).map(|n| dir.join(format!("{stem} (part {n}).{ext}"))).find(|p| !p.exists()).context("no free name")?;
+        if std::fs::rename(&from, &to).is_err() {
+            // On another drive: copied, and only then is the first one gone.
+            if let Err(e) = std::fs::copy(&from, &to) {
+                let _ = std::fs::remove_file(&to);
+                return Err(e).with_context(|| format!("cannot save {}", to.display()));
+            }
+            std::fs::remove_file(&from)?;
+        }
+        kept.push(to);
+    }
+    std::fs::remove_file(work.join(LIVE))?;
+    Ok(kept)
+}
+
 /// How one run of yt-dlp ended.
 enum Ended {
     Stopped,
     /// Finished, with the file it saved.
     Done(PathBuf),
+    /// Finished, it said, and there is no file.
+    NoFile { stderr: Vec<String> },
     /// Failed. `progressed`: it moved the download on before failing.
     Failed { stderr: Vec<String>, code: Option<i32>, progressed: bool },
     /// Stopped by reIDM to start it again with new settings (a new speed limit).
@@ -1673,11 +1780,11 @@ impl Manager {
         extras.embed_subtitles &= !extras.subtitles.is_empty() && !media.subtitles_only && !sound_only(&media);
         // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
         let merging = embed || media.part.is_some() || media.chapters || media.picture_only || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
-        let ffmpeg = if merging {
+        let mut ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
             }
-            let Some(f) = unless_stopped(&live.cancel, ffmpeg(&self.http(), &data_dir)).await else { return Ok(false) };
+            let Some(f) = unless_stopped(&live.cancel, self::ffmpeg(&self.http(), &data_dir)).await else { return Ok(false) };
             f.unwrap_or_else(|e| {
                 tracing::warn!("ffmpeg unavailable: {e:#}");
                 None
@@ -1744,7 +1851,10 @@ impl Manager {
         let mut taken = 0;
         // Whether the name has to begin otherwise; see `Ended::NameReserved`.
         let mut reserved = false;
+        // Whether reIDM's own ffmpeg has been fetched again for this video.
+        let mut renewed = false;
         loop {
+            self.keep_recorded(id, &work, &dir).await?;
             // The video's id and format tell two videos of one title apart, and two formats of one.
             let name = match (taken, name.strip_suffix(".%(ext)s")) {
                 (0, _) | (_, None) => name.clone(),
@@ -1783,6 +1893,7 @@ impl Manager {
                 // the next run fetch that piece from fresh addresses.
                 .arg("--abort-on-unavailable-fragments")
                 .args(["--progress-template", "download:REIDM-PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes)s %(info.filesize,info.filesize_approx)s %(progress.total_bytes_estimate)s %(info.format_id)s"])
+                .args(["--print", "before_dl:REIDM-LIVE %(is_live)s"])
                 .args(["--print", "before_dl:REIDM-NAME %(filename)s"])
                 .args(["--print", &size])
                 .args(["--print", "after_move:REIDM-FILE %(filepath)s"]);
@@ -1889,7 +2000,7 @@ impl Manager {
             let before = tokio::task::spawn_blocking(move || std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()).await.unwrap_or_default();
             let child = cmd.spawn().with_context(|| format!("cannot run {}", ytdlp.display()));
             let ended = match child {
-                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.aside(), becomes, &before, media.part.as_ref().map(|p| (p, work.as_path()))).await,
+                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.aside(), becomes, &before, media.part.as_ref(), &work).await,
                 Err(e) => Err(e),
             };
             if let Some(p) = &cookies {
@@ -1897,8 +2008,35 @@ impl Manager {
             }
             drop(proxy);
             let signed_in = cookies.is_some() || jar.is_some();
-            match ended? {
-                Ended::Stopped => return Ok(false),
+            let ended = ended?;
+            // An ffmpeg that is half there, or that an antivirus blocks, is none to yt-dlp.
+            if let (Ended::NoFile { stderr } | Ended::Failed { stderr, .. }, Some(at)) = (&ended, &ffmpeg) {
+                let exe = if at.is_dir() { at.join(format!("ffmpeg{EXE}")) } else { at.clone() };
+                if stderr.iter().any(|l| l.contains("ffmpeg is not installed") || l.contains("ffmpeg not found")) {
+                    if let Err(e) = first_words(&exe, "-version").await {
+                        if renewed || !at.starts_with(&tools) {
+                            bail!("{} is there but doesn't run ({e:#}), and without ffmpeg the picture and the sound can't be joined: install it again, or see whether an antivirus stops it", exe.display());
+                        }
+                        tracing::warn!("reIDM's ffmpeg doesn't run ({e:#}); getting another");
+                        renewed = true;
+                        let _ = std::fs::remove_dir_all(at);
+                        let _ = std::fs::remove_file(tools.join("ffmpeg.version"));
+                        self.set_note(id, Some("getting ffmpeg again"));
+                        let Some(f) = unless_stopped(&live.cancel, self::ffmpeg(&self.http(), &data_dir)).await else { return Ok(false) };
+                        ffmpeg = f.context("reIDM's ffmpeg doesn't run, and another could not be had")?;
+                        continue;
+                    }
+                }
+            }
+            match ended {
+                Ended::Stopped => {
+                    // Not when it is being deleted.
+                    if live.removed.lock().unwrap().is_none() {
+                        self.keep_recorded(id, &work, &dir).await?;
+                    }
+                    return Ok(false);
+                }
+                Ended::NoFile { .. } => bail!("yt-dlp finished but did not say where it saved the file"),
                 Ended::TooShort(length) => {
                     // ffmpeg makes a file without a picture of what isn't there, and may have by now. It had no
                     // other's name.
@@ -2060,25 +2198,40 @@ impl Manager {
         Ok(())
     }
 
+    /// [`keep_recorded`], said in the log and marked as from the internet.
+    async fn keep_recorded(&self, id: u64, work: &Path, dir: &Path) -> Result<()> {
+        let (w, d) = (work.to_path_buf(), dir.to_path_buf());
+        let kept = tokio::task::spawn_blocking(move || keep_recorded(&w, &d)).await.map_err(|e| anyhow!("{e}"))?;
+        for f in kept.context("what was recorded so far could not be put into the download folder, and it is not recorded over")? {
+            tracing::info!("download {id}: what was recorded so far is kept as {}", f.display());
+            if let Some(it) = self.get(id).filter(|_| self.settings().mark_downloads) {
+                disk::mark_from_internet(&f, &it.request.url, it.request.referer.as_deref());
+            }
+        }
+        Ok(())
+    }
+
     /// Follow one run of yt-dlp to its end: its progress into the download's row, Pause, and
-    /// changes to the speed limit. `cut`: the part of the video that ffmpeg fetches, and the folder it does it in.
+    /// changes to the speed limit. `cut`: the part of the video that ffmpeg fetches. It works in `work`.
     #[allow(clippy::too_many_arguments)]
-    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool, becomes: Option<&str>, before: &HashSet<OsString>, cut: Option<(&Part, &Path)>) -> Result<Ended> {
+    async fn watch_ytdlp(&self, id: u64, live: &Live, mut child: tokio::process::Child, limits: (u64, u64), saves_a_file: bool, becomes: Option<&str>, before: &HashSet<OsString>, cut: Option<&Part>, work: &Path) -> Result<Ended> {
         let mut out = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?);
+        let said = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let err_lines = {
             let mut err = tokio::io::BufReader::new(child.stderr.take().context("no stderr")?);
+            let said = said.clone();
             tokio::spawn(async move {
-                let (mut keep, mut buf): (Vec<String>, Vec<u8>) = (Vec::new(), Vec::new());
+                let mut buf: Vec<u8> = Vec::new();
                 // Read to the end, whatever it says: a pipe nobody reads fills up, and yt-dlp
                 // then blocks writing to it.
                 while let Ok(Some(l)) = next_line(&mut err, &mut buf).await {
                     tracing::debug!("yt-dlp: {l}");
+                    let mut keep = said.lock().unwrap();
                     keep.push(l);
                     if keep.len() > 40 {
                         keep.remove(0);
                     }
                 }
-                keep
             })
         };
 
@@ -2093,7 +2246,14 @@ impl Manager {
         let mut buf = Vec::new();
         let mut why_stopped = None;
         let (mut cutting, mut last_look) = (false, Instant::now());
+        // It is live: a second run records something else.
+        let mut recording = false;
+        let mut gone: Option<Instant> = None;
         loop {
+            // Something it started may hold its output open after it has ended, for as long as it likes.
+            if gone.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+                break;
+            }
             // reIDM doesn't see yt-dlp's writes, so it looks at the space now and then.
             if last_space.elapsed() >= crate::SPACE_CHECK_EVERY {
                 last_space = Instant::now();
@@ -2111,12 +2271,12 @@ impl Manager {
             }
             let now_limits = (self.0.settings.lock().unwrap().effective_limit(), live.limiter.rate());
             // Not a part, which would begin again, and which ffmpeg fetches as fast as it can all the same.
-            if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY && cut.is_none() {
+            if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY && cut.is_none() && !recording {
                 why_stopped = Some(Ended::Restart);
                 break;
             }
             // ffmpeg says nothing of how far it is, so its file is looked at.
-            if let Some((_, work)) = cut.filter(|_| cutting && last_look.elapsed() >= Duration::from_millis(500)) {
+            if cutting && last_look.elapsed() >= Duration::from_millis(500) {
                 last_look = Instant::now();
                 let done = std::fs::read_dir(work).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>()).unwrap_or(0);
                 live.progress.store(done, Ordering::Relaxed);
@@ -2139,14 +2299,19 @@ impl Manager {
                             break;
                         }
                         Some(_) => {
-                            if cut.is_some() {
+                            if cut.is_some() || recording {
                                 cutting = true;
-                                self.set_note(id, Some("getting that part of the video"));
+                                self.set_note(id, Some(if recording { "recording: it is live" } else { "getting that part of the video" }));
                             }
+                        }
+                        None if l.trim() == "REIDM-LIVE True" && saves_a_file => {
+                            // Written down first: this run may not live to say so.
+                            std::fs::create_dir_all(work).and_then(|()| std::fs::write(work.join(LIVE), "")).context("cannot write to the folder of unfinished downloads")?;
+                            recording = true;
                         }
                         None if l.starts_with("REIDM-LENGTH ") => {
                             let length = l[13..].trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| crate::cut::Moment((v * 1000.0) as u64));
-                            if let Some(length) = length.filter(|l| cut.is_some_and(|(p, _)| p.from.unwrap_or_default() >= *l)) {
+                            if let Some(length) = length.filter(|l| cut.is_some_and(|p| p.from.unwrap_or_default() >= *l)) {
                                 why_stopped = Some(Ended::TooShort(length));
                                 break;
                             }
@@ -2158,6 +2323,7 @@ impl Manager {
                     },
                     _ => break,
                 },
+                _ = child.wait(), if gone.is_none() => gone = Some(Instant::now()),
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             }
         }
@@ -2179,7 +2345,8 @@ impl Manager {
             }
         };
         // A process yt-dlp started could still hold its stderr open; don't wait on it forever.
-        let stderr = tokio::time::timeout(Duration::from_secs(3), err_lines).await.ok().and_then(Result::ok).unwrap_or_default();
+        let _ = tokio::time::timeout(Duration::from_secs(3), err_lines).await;
+        let stderr = std::mem::take(&mut *said.lock().unwrap());
         if !status.success() {
             let progressed = parts.values().any(|(first, last, _)| last > first);
             return Ok(Ended::Failed { stderr, code: status.code(), progressed });
@@ -2188,8 +2355,7 @@ impl Manager {
         if !saves_a_file {
             return Ok(Ended::Done(PathBuf::new()));
         }
-        let path = final_path.filter(|p| p.is_file()).context("yt-dlp finished but did not say where it saved the file")?;
-        Ok(Ended::Done(path))
+        Ok(final_path.filter(|p| p.is_file()).map_or(Ended::NoFile { stderr }, Ended::Done))
     }
 
     /// One line of yt-dlp's output.

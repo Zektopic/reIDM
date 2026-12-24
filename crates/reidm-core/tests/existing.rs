@@ -73,10 +73,10 @@ async fn a_replaced_file_goes_when_the_new_one_is_whole_and_not_before() {
     // The address's own name, and the one the server gives.
     for path in ["/a.txt", "/named"] {
         old("a.txt");
-        let it = ended(&m, add(&m, srv.url(path), None).unwrap()).await;
-        assert_eq!((it.path.clone(), is("a.txt").as_str()), (dl.join("a.txt"), "new"), "{path}");
+        let id = in_place(&m, add(&m, srv.url(path), None).unwrap(), &dl.join("a.txt")).await;
+        assert_eq!(is("a.txt"), "new", "{path}");
         assert!(!dl.join("a (1).txt").exists());
-        m.remove(it.id, false);
+        m.remove(id, false);
     }
     // One that never gets here, removed with its files.
     old("broken.txt");

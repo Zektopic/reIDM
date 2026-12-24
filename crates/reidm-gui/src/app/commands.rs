@@ -31,7 +31,7 @@ impl App {
         self.update_rx = Some(rx);
         std::thread::spawn(move || {
             let token = reidm_core::update::token_from_env();
-            let r = reidm_core::update::check(reidm_core::update::REPO, env!("CARGO_PKG_VERSION"), token.as_deref())
+            let r = reidm_core::update::check(reidm_core::update::REPO, env!("CARGO_PKG_VERSION"), token.as_deref(), &reidm_core::saved_settings(&crate::prefs::data_dir()))
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
         });
@@ -91,7 +91,7 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         u.installer = Installer::Coming { done, stop: stop.clone(), part };
         std::thread::spawn(move || {
-            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(reidm_core::update::fetch(&rel, os, &data, &stop, &reidm_core::saved_settings(&data)).map_err(|e| format!("{e:#}")));
         });
     }
 
@@ -438,12 +438,12 @@ impl App {
     /// Open the Add URL dialog, with whatever links are on the clipboard.
     pub(super) fn open_add(&mut self) {
         if self.add.urls.trim().is_empty() && self.prefs.clipboard {
-            if let Some(text) = clipboard_text() {
-                let urls = reidm_core::grabber::parse_url_list(&text);
-                if !urls.is_empty() {
-                    self.add.urls = urls.join("\n");
+            // The dialog doesn't wait for them, and they give way to what was typed meanwhile.
+            self.clip().text(|app, text| {
+                if app.add.open && app.add.urls.trim().is_empty() {
+                    app.add.urls = reidm_core::grabber::parse_url_list(&text).join("\n");
                 }
-            }
+            });
         }
         let mut folder = std::mem::take(&mut self.add.folder);
         folder.follow(self.default_dir());
@@ -457,34 +457,34 @@ impl App {
 
     /// Queue the downloads in a URL list.
     pub(super) fn import_path(&mut self, path: &std::path::Path) {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let text = reidm_core::text::decode(&bytes);
-                // A whole list (File › Export the whole list): back as it was.
-                if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
-                    let body = serde_json::to_value(&list).unwrap_or_default();
-                    self.cmd.run(move |c| {
-                        let r: Result<reidm_core::listfile::ImportReport, String> = c.with_timeout(Duration::from_secs(300)).post_json("/api/import", body);
-                        reply(move |app: &mut App| match r {
-                            Ok(r) => {
-                                let mut msg = format!("Imported: {} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
-                                if !r.failed.is_empty() {
-                                    msg.push_str(&format!("; {} couldn't be added ({})", r.failed.len(), r.failed[0]));
-                                }
-                                app.toast(msg);
-                            }
-                            Err(e) => app.toast(format!("Could not import the list: {e}")),
-                        })
-                    });
-                    return;
-                }
-                if reidm_core::metalink::is_metalink(&text) {
-                    return self.queue_batch(serde_json::json!({ "data": text }), false, None);
-                }
-                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None, None);
+        let path = path.to_path_buf();
+        // Read and taken apart on the command thread: it may be large, or on a slow drive.
+        self.cmd.run(move |c| {
+            let text = match list_text(&path) {
+                Ok(t) => t,
+                Err(e) => return reply(move |app: &mut App| app.toast(format!("could not read {}: {e}", path.display()))),
+            };
+            // A whole list (File › Export the whole list): back as it was.
+            if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
+                let body = serde_json::to_value(&list).unwrap_or_default();
+                let r: Result<reidm_core::listfile::ImportReport, String> = c.with_timeout(Duration::from_secs(300)).post_json("/api/import", body);
+                return reply(move |app: &mut App| match r {
+                    Ok(r) => {
+                        let mut msg = format!("Imported: {} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
+                        if !r.failed.is_empty() {
+                            msg.push_str(&format!("; {} couldn't be added ({})", r.failed.len(), r.failed[0]));
+                        }
+                        app.toast(msg);
+                    }
+                    Err(e) => app.toast(format!("Could not import the list: {e}")),
+                });
             }
-            Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
-        }
+            if reidm_core::metalink::is_metalink(&text) {
+                return reply(move |app: &mut App| app.queue_batch(serde_json::json!({ "data": text }), false, None));
+            }
+            let urls = reidm_core::grabber::parse_url_list(&text);
+            reply(move |app: &mut App| app.queue_urls(urls, false, None, None))
+        });
     }
 
     /// Write the download list as plain URLs: first, where.
@@ -779,15 +779,13 @@ impl App {
             n if n == wanted => return self.toast("Those files are no longer where they were saved"),
             n => format!("; {n} are no longer where they were saved"),
         };
-        // Kept while the window is open: on X11 the program that copied serves every paste.
-        if self.copied_files.is_none() {
-            self.copied_files = arboard::Clipboard::new().ok();
-        }
-        let r = self.copied_files.as_mut().ok_or("no clipboard".to_string()).and_then(|c| c.set().file_list(&files).map_err(|e| e.to_string()));
-        self.toast(match (r, files.len()) {
-            (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
-            (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
-            (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+        let n = files.len();
+        self.clip().put_files(files, move |app, r| {
+            app.toast(match (r, n) {
+                (Ok(()), 1) => format!("File copied: paste it into a folder, a chat or a mail{gone}"),
+                (Ok(()), n) => format!("{n} files copied: paste them into a folder, a chat or a mail{gone}"),
+                (Err(e), _) => format!("This desktop doesn't let reIDM copy files ({e}). Open containing folder shows them"),
+            })
         });
     }
 
@@ -936,7 +934,38 @@ impl App {
         let s = self.known_settings().unwrap_or_default();
         let dir = |n: &str| s.folders.dirs.get(n).cloned().unwrap_or_else(|| s.default_dir.clone());
         let (video, music) = if s.folders.sort { (dir("Video"), dir("Music")) } else { (s.default_dir.clone(), s.default_dir.clone()) };
-        let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).map(|t| t.trim().to_string()).filter(|t| t.starts_with("http") && (t.contains("list=") || t.contains("/@") || t.contains("/channel/")));
-        self.playlist.open_with(clip, video, music, s.video_name());
+        self.playlist.open_with(None, video, music, s.video_name());
+        let was = self.playlist.address().to_string();
+        self.clip().text(move |app, t| {
+            let t = t.trim();
+            if t.starts_with("http") && (t.contains("list=") || t.contains("/@") || t.contains("/channel/")) {
+                app.playlist.offer(t.to_string(), &was);
+            }
+        });
+    }
+}
+
+/// The largest list that is read: one of a million links.
+const MAX_LIST: u64 = 64 << 20;
+
+/// What a file with a list says.
+fn list_text(path: &std::path::Path) -> Result<String, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_LIST {
+        return Err(format!("it is {}, and no list of links is larger than {}", size_human(len), size_human(MAX_LIST)));
+    }
+    Ok(reidm_core::text::decode(&std::fs::read(path).map_err(|e| e.to_string())?))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_file_far_too_large_for_a_list_is_refused_unread() {
+        let p = std::env::temp_dir().join(format!("reidm-huge-list-{}", std::process::id()));
+        std::fs::File::create(&p).unwrap().set_len(5 << 30).unwrap();
+        assert!(super::list_text(&p).unwrap_err().contains("no list of links"), "{:?}", super::list_text(&p));
+        std::fs::write(&p, b"\xff\xfeh\0i\0").unwrap();
+        assert_eq!(super::list_text(&p).unwrap(), "hi", "UTF-16, as Windows writes it");
+        let _ = std::fs::remove_file(&p);
     }
 }

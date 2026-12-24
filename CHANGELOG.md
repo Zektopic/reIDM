@@ -29,6 +29,43 @@
   magnet links too.
 
 ### Fixed
+* **A live stream's recording is never written over.** Pause, a restart, an error or a new speed limit used to begin the same file
+  again. What was recorded so far is now put into the download folder as *title (part 1).ts*, and a new speed limit waits.
+* **Behind a proxy set in Options**, the video tools are fetched, new versions of reIDM are found and fetched, and `reidm grab` works.
+* **A connection that has come nearly to a standstill is replaced**, at most three times in a run: the last piece of a download no
+  longer takes minutes. The old one stays when the server refuses a new one.
+* **reIDM no longer ends at its start** where the environment variable `OPENSSL_ia32cap` asks for something the processor lacks, nor at
+  its first torrent connection on processors whose clock fails a self-test: the C library that did so (AWS-LC) is gone.
+* **A finished torrent that isn't shared is let go of**: programs in it start, and 7-Zip can open its archives, while reIDM runs.
+* **Several downloads from a server that allows few connections** take turns instead of failing one after another.
+* **A right file isn't replaced by a wrong one**: downloaded again and not matching its checksum, the new one is kept beside it as
+  *name.wrong-checksum*.
+* **The clipboard** is read on one thread of its own: a program that is slow to give out what it copied no longer holds the window up,
+  and on Windows two threads can't have it open at once.
+* **A list that a site cut short** says how many of its videos came and why, with *Try again*.
+* **A damaged ffmpeg** of reIDM's own is fetched again; somebody else's is named in the message.
+* Looking a video up no longer waits 20 seconds for each server that a network drops; sizes beside the heights are those of what is
+  downloaded, with its sound; a video ends when yt-dlp does, whoever still holds its output.
+* The update check works for people who share an address with many (GitHub's 60 questions an hour) and with an old token in the
+  environment. Only `REIDM_GH_TOKEN` counts now.
+* A page the grabber can't read is an error with its reason, not a page without files.
+* The proxy of an environment variable is named when it doesn't answer; on Windows the computer's own proxy setting comes before it.
+* A server that gives a file to anything but a browser is asked under reIDM's own name for links from the browser too.
+* A 403 of Akamai's is explained as what it is: the file is for browsers only. An unheard-of 4xx in the middle is tried again later.
+* *Start at sign-in* and the entry for magnet links survive an update of the package and a move of the program.
+* Windows: bringing the window forward no longer presses Alt for every program; the tray's tooltip is set every five seconds at most;
+  the policy not to mark downloads is followed; run from inside a ZIP, reIDM doesn't register itself with the browsers.
+* The window's preferences are written on a thread, whole or not at all; a list is imported without stopping the window, and one
+  larger than 64 MB is refused. A dropped `.url` in UTF-16 is read.
+* Trackers in the local network are left out of magnet links. A torrent one piece short after a pause is looked at again.
+* aria2's `addTorrent`, `addMetalink` and GET form take base64 without `=` and with `-` and `_`.
+* **Alt+click** gives the browser what a plain click would have: in Firefox it did nothing, in Chrome it saved the page before the file.
+* What stays with the browser keeps the name and the folder that another extension, or the page, gives it.
+* *Download all links* takes thousands of links: they go to reIDM in parts.
+* *Never on this site* and *Pause here* hold for links that hide where they come from.
+* *Smaller than … KB* also holds where the browser doesn't know the size when a download begins, as in Firefox, and for clicked links.
+* Files only the page itself can fetch (Telegram Web, some of WeTransfer's) are left alone. A server's name for a file is read as reIDM
+  reads it. Short sounds are among a page's media; an answer in JSON at an address ending in `.mpd` isn't.
 * *Restart* of a finished download whose name came from the server left the old file where it was and saved the new one as `name (1)`. It takes the old one's place, as other restarts do.
 * A file that a server sends packed with Brotli, though it wasn't asked to, is unpacked, as with gzip.
 * Long MP4s joined by ffmpeg 9.1 or later should no longer go silent after some minutes on Apple's players (not tried on one).

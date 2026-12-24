@@ -539,6 +539,19 @@ async fn grabber_follows_links_one_level() {
 
     // At depth 0 the page's own files are found, but nothing behind its links.
     let shallow = Options::default();
+    // A page that can't be read isn't one without files.
+    let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refuses = format!("http://{}/", shut.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut s, _) = shut.accept().unwrap();
+        let _ = s.read(&mut [0u8; 4096]);
+        let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    for (page, why) in [(refuses, "HTTP 403"), ("http://127.0.0.1:9/".to_string(), "does not take the connection")] {
+        let e = grabber::grab_page(&page, &shallow).await.unwrap_err();
+        assert!(format!("{e:#}").contains(why), "{e:#}");
+    }
     let only_this_page = grabber::grab_page(&format!("{base}/index.html"), &shallow).await.unwrap();
     let shallow_urls: Vec<&str> = only_this_page.iter().map(|f| f.url.as_str()).collect();
     assert!(shallow_urls.contains(&format!("{base}/files/one.zip").as_str()));

@@ -133,6 +133,39 @@ impl crate::Manager {
         Ok(())
     }
 
+    /// Before the whole part file `part`, fetched again, takes the place of the download's earlier copy at
+    /// `old`: an error, with the new one beside it, when the old one is what its checksum says and the new
+    /// one isn't.
+    pub(crate) async fn keep_the_right_one(&self, id: u64, part: &Path, old: &Path) -> Result<()> {
+        let Some(want) = self.get(id).and_then(|it| it.request.checksum) else { return Ok(()) };
+        self.set_note(id, Some("checking it against its checksum"));
+        let (new, old) = (part.to_path_buf(), old.to_path_buf());
+        let aside = tokio::task::spawn_blocking(move || {
+            let right = |p: &Path| of_file(p, want.algo).is_ok_and(|got| got == want.value);
+            if !old.is_file() || right(&new) || !right(&old) {
+                return Ok(None);
+            }
+            let name = old.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let aside = crate::unique_path(old.parent().unwrap_or(Path::new(".")), &format!("{name}.wrong-checksum"), |_| false);
+            if std::fs::rename(&new, &aside).is_err() {
+                std::fs::copy(&new, &aside)?;
+                let _ = std::fs::remove_file(&new);
+            }
+            std::io::Result::Ok(Some((old, aside)))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let Some((old, aside)) = aside else { return Ok(()) };
+        if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+            it.checksum_ok = Some(false);
+        }
+        bail!(
+            "the server has another file now: it doesn't match the checksum, and the one at {} does. That one stays; the new one is {}",
+            old.display(),
+            aside.display()
+        );
+    }
+
     /// The checksum of a finished download's file, worked out now (for its properties).
     pub async fn checksum_of(&self, id: u64, algo: Algo) -> Result<String> {
         let it = self.get(id).ok_or_else(|| anyhow::anyhow!("there is no download #{id}"))?;

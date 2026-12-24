@@ -20,9 +20,12 @@ impl App {
         if !self.gallery.open {
             self.gallery = GalleryWindow { open: true, ..Default::default() };
             // A gallery's address on the clipboard is most likely why this was opened.
-            if let Some(t) = clipboard_text().filter(|t| t.trim().starts_with("http") && !t.trim().contains(char::is_whitespace)) {
-                self.gallery.url = t.trim().to_string();
-            }
+            self.clip().text(|app, t| {
+                let t = t.trim();
+                if app.gallery.open && app.gallery.url.is_empty() && t.starts_with("http") && !t.contains(char::is_whitespace) {
+                    app.gallery.url = t.to_string();
+                }
+            });
         }
     }
 

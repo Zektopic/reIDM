@@ -635,8 +635,8 @@ a new speed limit included, to transfers already running.
   "remote_dns": true, "torrents": false, "videos": true }
 ```
 
-`mode` is `system` (the default: the environment's `HTTPS_PROXY` and friends, else the setting of
-Windows, its proxy script included, or of macOS), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
+`mode` is `system` (the default: the setting of Windows, its proxy script included, else the environment's `HTTPS_PROXY`
+and friends; on other systems the environment first, then macOS' setting), `none` (directly, whatever the system says) or `manual`. For `manual`: `kind` is
 `http`, `https` or `socks5`; `host` a name or address, without `http://` or a port; `bypass` the
 names (`*.lan` or `.lan`: the domain and everything under it), addresses and networks reached
 directly; `only` (from 0.32) the only sites to use it for, each with its subdomains, or `[]` for all;
@@ -783,13 +783,17 @@ video. The videos, without looking into each:
 { "title": "Blender Studio - Videos", "entries": [ { "url": "https://www.youtube.com/watch?v=Q1fMMYyt0I4", "id": "Q1fMMYyt0I4", "title": "Raising the Steaks", "duration": 855.0 } ] }
 ```
 
+`cut_short` is there when the site stopped answering before the end of the list: a sentence with how many came and why
+(from 0.33).
+
 #### `POST /api/media/info`
 
 `{ "url": "https://www.youtube.com/watch?v=…" }` — the heights one video comes in, tallest first,
-each with its codecs (`H264`, `Vp9`, `Av1`) and its largest format's size without sound:
+each with its codecs (`H264`, `Vp9`, `Av1`), the size of what is downloaded when none of them is asked for, with its sound
+(before 0.33 the largest format's, without), and the same for each codec:
 
 ```json
-{ "title": "Big Buck Bunny", "heights": [ { "height": 2160, "codecs": ["Vp9", "Av1"], "size": 1362269481 }, { "height": 1080, "codecs": ["H264", "Vp9", "Av1"], "size": 257619653 } ] }
+{ "title": "Big Buck Bunny", "heights": [ { "height": 1080, "codecs": ["H264", "Av1"], "size": 157619653, "sizes": [["H264", 257619653], ["Av1", 157619653]] } ] }
 ```
 
 To download one, `POST /api/downloads` with `media` (see above): a format selector, and, for sound

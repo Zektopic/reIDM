@@ -16,8 +16,12 @@ impl App {
                         }
                         let torrents = self.known_settings().is_none_or(|s| s.rest.get("torrents") != Some(&false.into()));
                         if ui.add_enabled(torrents, egui::Button::new(tr("Add torrent…"))).on_disabled_hover_text("Torrents are switched off in Options › Torrents").clicked() {
-                            let clip = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).map(|t| t.trim().to_string()).filter(|t| t.starts_with("magnet:"));
-                            self.torrent.open_with(clip);
+                            self.torrent.open_with(None);
+                            self.clip().text(|app, t| {
+                                if t.trim().starts_with("magnet:") {
+                                    app.torrent.offer(t.trim());
+                                }
+                            });
                             ui.close();
                         }
                         if ui.button(tr("Add YouTube playlist…")).clicked() {

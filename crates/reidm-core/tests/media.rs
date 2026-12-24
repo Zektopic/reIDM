@@ -121,6 +121,26 @@ case "$(cat "$here/mode" 2>/dev/null)" in
               echo "ERROR: Postprocessing: Error splitting the argument list: Option not found" >&2; exit 1 ;; esac ;;
   badsubs) case " $* " in *" --embed-subs "*) echo "REIDM-NAME $file"; echo "REIDM-PROGRESS 10 10 NA NA 18"
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
+  # What is live: ffmpeg writes it, from the beginning at each start, and says nothing.
+  live) echo "REIDM-LIVE True"; echo "REIDM-NAME $file"
+        n=$(($(wc -l < "$here/runs.txt"))); { printf 'minutes of run %s ' "$n"; head -c 5000 /dev/zero; } > "$temp/$(basename "$file").part"
+        i=0; while [ ! -e "$here/go" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done ;;
+  # It has ended, and something it started still holds its output.
+  held) echo "REIDM-NAME $file"; printf 'video' > "$file"; echo "REIDM-FILE $file"; sleep 30 & exit 0 ;;
+  # An ffmpeg that doesn't run is none: the two parts stay apart, and that is only a warning.
+  apart) case " $* " in *" --ffmpeg-location "*) ;; *) echo "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to --abort-on-error" >&2; exit 1 ;; esac
+         ff=$(printf '%s\n' "$@" | grep -A1 -x -e --ffmpeg-location | tail -1); [ -d "$ff" ] && ff="$ff/ffmpeg"
+         if ! "$ff" -version > /dev/null 2>&1; then
+           echo "WARNING: You have requested merging of multiple formats but ffmpeg is not installed. The formats won't be merged" >&2; exit 0
+         fi ;;
+  # A server that a network drops: whoever waits long enough for it is answered.
+  dropped) case " $* " in *" --socket-timeout 5 "*) echo "ERROR: [youtube] abc: Unable to download webpage: The read operation timed out" >&2; exit 1 ;; esac
+           echo '{"title": "A clip", "formats": []}'; exit 0 ;;
+  sizes) cat "$here/answer.json"; exit 0 ;;
+  list) echo "WARNING: [youtube:tab] Unable to download API page: HTTP Error 429" >&2
+        echo '{"title": "A list", "playlist_count": 250, "entries": [{"id": "a", "title": "One"}, {"id": "b", "title": "[Private video]"}, {"id": "c", "title": "Three"}]}'; exit 0 ;;
+  hidden) echo "WARNING: [youtube:tab] YouTube said: INFO - 1 unavailable video is hidden" >&2
+          echo '{"title": "A list", "playlist_count": 3, "entries": [{"id": "a", "title": "One"}, {"id": "c", "title": "Three"}]}'; exit 0 ;;
   # A title in another encoding, on both outputs.
   latin1) printf 'REIDM-NAME %s\n' "$file"; printf 'caf\351 \377\376\n'; printf 'caf\351 on stderr\n' >&2 ;;
 esac
@@ -637,6 +657,96 @@ async fn ytdlp_gets_its_share_of_the_global_limit_and_a_new_limit_reaches_it() {
     }
     m.remove(a, true);
     m.remove(b, true);
+}
+
+/// What was recorded of something live is never recorded over: not by a new limit, nor by Pause and
+/// Resume, nor when reIDM starts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_recorded_of_something_live_is_kept() {
+    let (m, dl, tools, dir) = setup("live", "live");
+    let id = m.add(video(&dl, "best")).unwrap();
+    wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded > 5000)).await;
+    let kept = |n: u32| std::fs::read(dl.join(format!("Clip [abc] 360p (part {n}).mp4"))).ok().map(|b| String::from_utf8_lossy(&b[..16]).into_owned());
+    m.update_settings(SettingsPatch { speed_limit: Some(200_000), limit_enabled: Some(true), ..Default::default() }).unwrap();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!((runs(&tools).len(), kept(1)), (1, None), "a new limit doesn't start it anew");
+    m.pause(id);
+    wait_for(&m, id, |s| *s == Status::Paused).await;
+    assert_eq!(kept(1).as_deref(), Some("minutes of run 1"));
+    m.resume(id).unwrap();
+    wait_for(&m, id, |_| runs(&tools).len() == 2 && m.get(id).is_some_and(|i| i.downloaded > 5000)).await;
+    // The program is killed.
+    let part = std::fs::read_to_string(tools.join("temp.txt")).unwrap();
+    let copy = dir.join("copy");
+    std::process::Command::new("cp").arg("-r").arg(dir.join("state")).arg(&copy).status().unwrap();
+    let left = dir.join("left");
+    std::process::Command::new("cp").arg("-r").arg(&part).arg(&left).status().unwrap();
+    m.pause(id);
+    wait_for(&m, id, |s| *s == Status::Paused).await;
+    assert_eq!(kept(2).as_deref(), Some("minutes of run 2"));
+    std::fs::remove_file(dl.join("Clip [abc] 360p (part 2).mp4")).unwrap();
+    std::fs::remove_dir_all(&part).ok();
+    std::fs::create_dir_all(Path::new(&part).parent().unwrap()).unwrap();
+    std::fs::rename(&left, &part).unwrap();
+    std::fs::write(tools.join("go"), "").unwrap();
+    m.resume(id).unwrap();
+    let it = wait_for(&m, id, |s| *s == Status::Done).await;
+    assert_eq!(kept(2).as_deref(), Some("minutes of run 2"), "found when it was started again");
+    assert_eq!((kept(1).as_deref(), std::fs::read(&it.path).unwrap()), (Some("minutes of run 1"), b"video".to_vec()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_ends_with_ytdlp_whoever_still_holds_its_output() {
+    let (m, dl, _, _dir) = setup("held", "held");
+    let at = Instant::now();
+    let id = m.add(video(&dl, "18")).unwrap();
+    wait_for(&m, id, |s| *s == Status::Done).await;
+    assert!(at.elapsed() < Duration::from_secs(12), "{:?}", at.elapsed());
+}
+
+/// reIDM's own ffmpeg, damaged: it is put away and another one used. One that isn't reIDM's is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ffmpeg_that_does_not_run_is_replaced_or_named() {
+    let (m, dl, tools, _dir) = setup("ffmpeg-broken", "apart");
+    let own = tools.join("ffmpeg");
+    std::fs::create_dir_all(&own).unwrap();
+    exe(&own.join("ffmpeg"), "#!/bin/sh\nexit 1\n");
+    let id = m.add(video(&dl, "137+bestaudio")).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert!(!own.exists(), "the damaged one is gone");
+    // Another is fetched on Windows only: here it is the computer's, if there is one.
+    let Status::Failed(why) = it.status else { return };
+    assert!(why.contains("ffmpeg doesn't run") || why.contains("install ffmpeg"), "{why}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_up_has_little_patience_first_and_then_what_it_takes() {
+    let (m, _, tools, _dir) = setup("dropped", "dropped");
+    assert_eq!(m.video_info("https://www.youtube.com/watch?v=abc").await.unwrap().title, "A clip");
+    assert_eq!(runs(&tools).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_is_that_of_what_is_downloaded_with_its_sound() {
+    use reidm_core::media::VideoCodec::*;
+    let (m, _, tools, _dir) = setup("sizes", "sizes");
+    let f = |id: &str, h: u32, v: &str, a: &str, size: u64| serde_json::json!({ "format_id": id, "height": h, "vcodec": v, "acodec": a, "filesize": size, "ext": if v == "none" && a.starts_with("mp4a") { "m4a" } else { "webm" } });
+    let formats = [f("140", 0, "none", "mp4a.40.2", 10), f("251", 0, "none", "opus", 20), f("18", 360, "avc1.42001E", "mp4a.40.2", 300), f("136", 720, "avc1.4d401f", "none", 9000), f("22", 720, "avc1.64001F", "mp4a.40.2", 5000), f("398", 720, "av01.0.05M.08", "none", 4000)];
+    std::fs::write(tools.join("answer.json"), serde_json::json!({ "title": "x", "formats": formats }).to_string()).unwrap();
+    let h = m.video_info("https://www.youtube.com/watch?v=abc").await.unwrap().heights;
+    assert_eq!((h[0].height, h[0].size, h[0].sizes.clone()), (720, Some(4020), vec![(H264, 9010), (Av1, 4010)]));
+    assert_eq!((h[1].height, h[1].size), (360, Some(300)));
+}
+
+/// yt-dlp ends well when the site refuses the rest of a list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_was_cut_short_says_so() {
+    let (m, _, tools, _dir) = setup("cut-short", "list");
+    let l = m.playlist("https://www.youtube.com/playlist?list=PL1").await.unwrap();
+    assert_eq!(l.entries.len(), 2);
+    assert_eq!(l.cut_short.as_deref(), Some("Only 3 of the list's 250 videos came: [youtube:tab] Unable to download API page: HTTP Error 429"));
+    std::fs::write(tools.join("mode"), "hidden").unwrap();
+    assert_eq!(m.playlist("https://www.youtube.com/playlist?list=PL1").await.unwrap().cut_short, None, "nobody could have that one");
 }
 
 #[tokio::test(flavor = "multi_thread")]

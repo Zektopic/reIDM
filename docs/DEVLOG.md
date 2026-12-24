@@ -9,6 +9,23 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — What a full reading of the other trackers found (0.33)
+
+- **Alt+click**: `preventDefault` and the existing `handBack`, for what is known to be a file; in Firefox for any link. A link of an unknown type
+  stays Chrome's own *save link*, or Alt+click on a picture would open it. The tab is remembered 15 s, by the tab of the main/sub frame request.
+- **Names**: Chrome counts an answer without a name as a name. `suggest({filename: '..'})` is refused and dropped, which leaves the others'
+  word. Seen with a second extension in the capture test, both for *another's* name and for an extension's own `download({filename})`;
+  returning nothing from the listener is not enough, since Chrome's bindings then answer for it.
+- **Crawling**: paces are measured over the time spent in `stream.next()` alone, so neither the limiter nor the disk counts (Mister's trap).
+  Never: at 100 KB/s or more, under any speed limit, when it would exceed a learnt connection limit, more than three times. The new answer is
+  had before the old one is dropped; any doubt about it (status, range, size, version) keeps the old one and ends the trying.
+- **Taking turns**: only after evidence: a refusal while another download of the host is being served. In memory, 30 minutes.
+- **AWS-LC**: confirmed with `OPENSSL_ia32cap=0x20000000 reidm --version`, which ended with SIGABRT. librqbit's `rust-tls` means reqwest's
+  AWS-LC and a hash crate on it; both are chosen by features, so `crates/torrent-hash` stands in for the hash crate through `[patch.crates-io]`
+  (sha1/sha2 of RustCrypto, which were in the tree) and reqwest 0.13 gets `rustls-no-provider` with ring as the program's provider. No fork of
+  librqbit. When librqbit is updated: the crate's version must follow, and `cargo tree -i aws-lc-rs` must stay empty.
+- **Live**: marked by an empty file `live` in the work folder, so that a kill between two runs is covered. Not done: *Stop and keep* as one press.
+
 ## 2026-12-24 — Whole folders, files of one name, headers, a program after each download (0.33)
 
 ### A whole folder

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// The program the login entry starts. Windows' `\\?\` prefix is dropped: the `Run` key is
 /// read by Explorer, which doesn't take it.
 pub(crate) fn program() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("can't tell where reIDM is installed: {e}"))?;
+    let exe = reidm_core::this_program().map_err(|e| format!("can't tell where reIDM is installed: {e}"))?;
     let s = exe.to_string_lossy();
     Ok(match s.strip_prefix(r"\\?\") {
         Some(rest) => PathBuf::from(rest),
@@ -35,6 +35,43 @@ pub fn set(on: bool) -> Result<(), String> {
         return Err("a portable copy of reIDM doesn't start with the computer".into());
     }
     imp::set(&program()?, on)
+}
+
+/// Write the login entry anew when the program it starts isn't there any more: this copy was moved, or the
+/// entry was made by a reIDM that knew itself as `… (deleted)`. It said on, and nothing started.
+pub fn mend() {
+    if enabled() != Some(true) {
+        return;
+    }
+    if imp::command().and_then(|c| program_in(&c)).is_some_and(|p| p.is_absolute() && !p.exists()) {
+        if let Err(e) = set(true) {
+            eprintln!("reIDM: the entry that starts it at sign-in is out of date, and could not be renewed: {e}");
+        }
+    }
+}
+
+/// The program of a command line: the first word, or what is in the first quotes. In a desktop entry `\`
+/// comes before a character that would mean something else, and `%` twice.
+pub(crate) fn program_in(command: &str) -> Option<PathBuf> {
+    let c = command.trim();
+    let desktop = cfg!(all(unix, not(target_os = "macos")));
+    let Some(q) = c.strip_prefix('"') else { return c.split_whitespace().next().map(|p| PathBuf::from(p.replace("%%", "%"))) };
+    let (mut out, mut chars) = (String::new(), q.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(PathBuf::from(out)),
+            '\\' if desktop => out.extend(chars.next()),
+            '%' if desktop && chars.peek() == Some(&'%') => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// The `Exec` line of a desktop entry.
+#[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
+pub(crate) fn exec_of(entry: &str) -> Option<String> {
+    entry.lines().find_map(|l| l.trim().strip_prefix("Exec=")).map(str::to_string)
 }
 
 /// An XDG desktop entry's `Exec` value: arguments with spaces or specials quoted, and inside
@@ -120,6 +157,10 @@ mod imp {
         Some(std::fs::read_to_string(f).is_ok_and(|t| desktop_entry_runs(&t)))
     }
 
+    pub fn command() -> Option<String> {
+        exec_of(&std::fs::read_to_string(file()?).ok()?)
+    }
+
     pub fn set(exe: &Path, on: bool) -> Result<(), String> {
         let f = file().ok_or("can't find the autostart folder: HOME is not set")?;
         write_or_remove(&f, on.then(|| desktop_entry(exe)))
@@ -136,6 +177,12 @@ mod imp {
 
     pub fn enabled() -> Option<bool> {
         Some(file()?.exists())
+    }
+
+    pub fn command() -> Option<String> {
+        let text = std::fs::read_to_string(file()?).ok()?;
+        let program = text.split_once("<array>")?.1.split_once("<string>")?.1.split_once("</string>")?.0;
+        Some(format!("\"{}\"", program.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
     }
 
     pub fn set(exe: &Path, on: bool) -> Result<(), String> {
@@ -164,6 +211,14 @@ mod imp {
             ERROR_FILE_NOT_FOUND => Some(false),
             _ => None,
         }
+    }
+
+    pub fn command() -> Option<String> {
+        let mut text = [0u16; 1024];
+        let mut len = std::mem::size_of_val(&text) as u32;
+        // SAFETY: `text` has room for `len` bytes, and both outlive the call.
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, NAME, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut len)) };
+        (r == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]))
     }
 
     pub fn set(exe: &Path, on: bool) -> Result<(), String> {
@@ -201,6 +256,16 @@ mod tests {
         assert!(desktop_entry_runs(&e));
         assert!(!desktop_entry_runs(&e.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false")));
         assert!(!desktop_entry_runs(&format!("{e}Hidden=true\n")));
+    }
+
+    #[test]
+    fn the_program_of_an_entry_is_found_again() {
+        for p in ["/usr/bin/reidm-gui", "/usr/bin/reidm-gui (deleted)", "/home/me/My Apps/reidm-gui"] {
+            assert_eq!(exec_of(&desktop_entry(Path::new(p))).and_then(|c| program_in(&c)), Some(PathBuf::from(p)));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(program_in(&desktop_exec(&["/opt/100% $x/a\"b\\c", "%U"])), Some(PathBuf::from("/opt/100% $x/a\"b\\c")));
+        assert_eq!(program_in(r#""C:/Program Files/reIDM/reidm-gui.exe" --background"#), Some(PathBuf::from("C:/Program Files/reIDM/reidm-gui.exe")));
     }
 
     #[test]

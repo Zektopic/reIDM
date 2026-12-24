@@ -274,6 +274,16 @@ async fn a_server_that_refuses_browsers_is_asked_under_reidms_own_name() {
     }
 }
 
+/// Akamai's refusal of whatever isn't a browser: no expired link, so nobody is sent to look for a fresh one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_of_everything_but_browsers_is_not_an_expired_link() {
+    let srv = http(|_, _, s| reply(s, "403 Forbidden", "Server: AkamaiGHost\r\nContent-Type: text/html\r\n", b"<html>Access Denied</html>"));
+    let (m, _dir) = manager("akamai");
+    let id = m.add(Request { url: srv.url("/f.exe"), ..Default::default() }).unwrap();
+    let Status::Failed(why) = ended(&m, id).await.status else { panic!() };
+    assert!(why.contains("to a browser only"), "{why}");
+}
+
 /// An answer that doesn't say how long it is, cut off half way by the server or a proxy, ends as
 /// a whole one does: the half was called finished.
 #[tokio::test(flavor = "multi_thread")]

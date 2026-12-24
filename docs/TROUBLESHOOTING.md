@@ -217,8 +217,10 @@ downloads it again.
 (an HTTP proxy is not a SOCKS5 one), and the user name and password. Hosts in the bypass list are
 reached directly. Videos use the same proxy unless *Videos use the proxy* (Options › Advanced) is off;
 torrents only through a SOCKS5 proxy, and only when asked (from the next start of the torrent engine).
-*Use the computer's proxy settings* follows the `HTTPS_PROXY`/`HTTP_PROXY` environment variables, and
-without them the setting of Windows or macOS as it was when reIDM's service started. With *Only for*
+*Use the computer's proxy settings* follows the setting of Windows, and without one the `HTTPS_PROXY`, `HTTP_PROXY`
+and `ALL_PROXY` environment variables; on macOS and Linux those variables come first. Either as it was when reIDM's
+service started. *The proxy … of the HTTPS_PROXY environment variable does not answer* means that some program set that
+variable and its proxy isn't running: start it, remove the variable and restart reIDM, or choose *No proxy*. With *Only for*
 filled in, just those sites go through the proxy: a site's files may come from a server of another
 name, which then has to be in the list too.
 

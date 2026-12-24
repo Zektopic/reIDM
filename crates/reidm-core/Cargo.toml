@@ -33,7 +33,11 @@ webpki-roots = "1"
 rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
-librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+# Without its `rust-tls`, which brings AWS-LC, a C library, for its connections and its hashes. The next two
+# lines are that feature with ring and Rust in its place.
+librqbit = { version = "9.1.0", default-features = false }
+librqbit-core = { version = "9.1.0", default-features = false, features = ["sha1-ring"] }
+librqbit-reqwest = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Reading RSS and Atom feeds.
 quick-xml = "0.41"
@@ -43,7 +47,7 @@ libc = "0.2"
 
 # Moving removed downloads to the Recycle Bin, and to the Trash, through each system's own call.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The system's proxy; on Windows `sysproxy.rs` asks for it.

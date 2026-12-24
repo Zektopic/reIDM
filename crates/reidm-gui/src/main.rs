@@ -11,6 +11,7 @@ mod api;
 mod app;
 mod autostart;
 mod checksum;
+mod clip;
 mod dropped;
 mod i18n;
 mod icons;
@@ -103,12 +104,20 @@ fn main() -> eframe::Result<()> {
             if let Err(e) = opened::hand_over(&reidm_core::default_data_dir(), &opened) {
                 eprintln!("reIDM: its window is open already, and could not be given what to add: {e}");
             }
+            taskbar::let_others_come_forward();
             if let Err(e) = api::show_open_window() {
                 eprintln!("reIDM: its window is open already, and could not be brought forward: {e}");
             }
             return Ok(());
         }
     };
+
+    if reidm_core::portable_dir().is_none() {
+        std::thread::spawn(|| {
+            autostart::mend();
+            links::mend();
+        });
+    }
 
     let dark = args.iter().any(|a| a == "--dark");
     // Drawn without the graphics card: chosen in Options, or once with `--software` for a window
@@ -131,6 +140,7 @@ fn main() -> eframe::Result<()> {
     // Mesa's software renderer needn't offer, and the window would then not open at all.
     let options = eframe::NativeOptions { viewport, persistence_path: Some(prefs::window_state_path()), ..Default::default() };
     let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark, opened)))));
+    prefs::flush();
     // A Windows program has nowhere to print to: without this, reIDM on a computer with no
     // OpenGL 2 (a virtual machine, a remote desktop, a missing graphics driver) did nothing at all.
     #[cfg(windows)]

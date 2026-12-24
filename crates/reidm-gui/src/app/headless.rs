@@ -681,6 +681,66 @@ fn a_long_file_name_ends_where_its_column_does() {
     assert!(drawn.right() <= size.left(), "the name reaches {} and the next column begins at {}", drawn.right(), size.left());
 }
 
+/// On Windows the toolkit's way to the front is a press of Alt that every program sees.
+#[test]
+fn coming_back_from_the_tray_presses_no_key() {
+    let mut w = Window::new(four());
+    w.app.hidden = true;
+    let ctx = w.ctx.clone();
+    w.app.show_window(&ctx);
+    w.frame(Vec::new());
+    assert!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Visible(true))));
+    assert_eq!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), !cfg!(windows));
+}
+
+/// A clipboard whose program takes its time.
+struct Slow(&'static str, Duration);
+
+impl crate::clip::Board for Slow {
+    fn text(&mut self) -> Option<String> {
+        std::thread::sleep(self.1);
+        Some(self.0.into())
+    }
+    fn put_files(&mut self, _: &[std::path::PathBuf]) -> Result<(), String> {
+        Err("no".into())
+    }
+}
+
+#[test]
+fn a_slow_clipboard_holds_no_dialog_up_and_takes_nothing_typed_away() {
+    let mut w = Window::new(four());
+    w.app.prefs.clipboard = true;
+    let clip = |w: &mut Window| w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/from-the-clipboard.zip", Duration::from_millis(700)), || ()));
+    clip(&mut w);
+    let at = Instant::now();
+    w.app.open_add();
+    w.settle();
+    assert!(w.app.add.open && w.app.add.urls.is_empty() && at.elapsed() < Duration::from_millis(600), "open before the clipboard has answered");
+    let later = |w: &mut Window| {
+        std::thread::sleep(Duration::from_millis(1000));
+        w.settle();
+    };
+    later(&mut w);
+    assert_eq!(w.app.add.urls, "https://a.example/from-the-clipboard.zip");
+    w.app.add.urls.clear();
+    w.app.open_add();
+    w.app.add.urls = "https://b.example/typed".into();
+    later(&mut w);
+    assert_eq!(w.app.add.urls, "https://b.example/typed");
+    // Watched: what is there when that is switched on is no news, and is read once.
+    w.app.add.open = false;
+    w.app.prefs.watch_clipboard = true;
+    w.settle();
+    later(&mut w);
+    assert!(w.app.clip_offers.is_empty() && !w.app.clip_priming);
+    w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/another.zip", Duration::ZERO), || ()));
+    w.app.clip_on = false;
+    w.app.clipboard_logic();
+    w.app.clip_priming = false;
+    later(&mut w);
+    assert_eq!(w.app.clip_offers.len(), 1);
+}
+
 #[test]
 fn a_pasted_video_page_is_offered_as_the_video_and_its_playlist() {
     let mut w = Window::new(four());

@@ -70,7 +70,9 @@ on the same site, only the page's site for any other, never what follows `#`, an
 link says `rel="noreferrer"`.
 
 Only plain left clicks are taken. Ctrl/Shift/Cmd-clicks (new tab or window), clicks the page
-handles itself (single-page apps, script-built links), and **Alt+click** go to the browser.
+handles itself (single-page apps, script-built links), and **Alt+click** go to the browser. An
+Alt+click on a file's link does there what a plain click would, in Firefox too, and a file that the page it
+leads to starts within a quarter of a minute is the browser's as well.
 
 **The other way round:** with the extension's Options › *Which ones* › *Only what I Alt+click*, reIDM leaves
 the browser's downloads alone, and Alt+click gives it any link, whatever its type, or what a button starts.
@@ -176,6 +178,7 @@ the computer's memory.
 |---|---|
 | Form submissions (`POST`) that return a file | reIDM would have to repeat the form, which the server would answer differently or not at all |
 | Files a page builds itself (`blob:`, `data:`) | they exist only inside the page |
+| Files the page's own service worker gives out (Telegram Web, some of WeTransfer's) | the server knows nothing of their addresses |
 | Downloads started by other extensions | they asked for the browser's downloader specifically |
 | Downloads the browser flags as dangerous | the browser's own warning applies |
 | Alt+click | "let the browser have this one" (with *Only what I Alt+click*: everything else) |
@@ -339,8 +342,8 @@ most people need are at the top; the rest are under **Advanced**.
 | Take file links before the browser opens them | on | Click interception, for links whose address names a type on the list. |
 | Every download, whatever its type | on | Off: only downloads whose name has one of the listed types. |
 | File types | The built-in list | Space-separated extensions; `R0*` style wildcards work. |
-| Leave downloads smaller than (KB) | 0 | 0 takes everything. |
-| Never take downloads from these sites | — | One host per line; subdomains are included. It counts both where a file is and the page it was started from. |
+| Leave downloads smaller than (KB) | 0 | 0 takes everything. Where the browser doesn't know a size yet, the extension waits up to three seconds for it. |
+| Never take downloads from these sites | — | One host per line; subdomains are included. It counts both where a file is and the page it was started from, also for a link that tells its site nothing of that page. |
 | Also in incognito windows | off | Also needs *Allow in incognito* on the extension's details page. While off, reIDM does nothing in incognito windows — the right-click menu, the popup and the grabber included. When on, the incognito window's own cookies are used, never the normal profile's: a stream's qualities are not looked up there, and the grabber shows no thumbnails and asks for sizes without cookies. |
 | Ask before each download | on | The *Download file info* dialog — name, folder, size; Start download, Download later, Cancel — for downloads the extension takes, clicked file links, the right-click menu, the popup and a video's qualities. While you are writing something in the page, it comes up without taking the keyboard. Off: they start at once, except programs a page starts by itself, and links offered to [refresh a waiting download](#refreshing-an-expired-address). |
 | Take magnet links | on | A click on a magnet link becomes a torrent in reIDM. Off: it opens in whatever program your system has for them. |

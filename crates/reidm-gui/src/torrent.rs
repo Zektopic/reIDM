@@ -58,6 +58,13 @@ impl TorrentWindow {
         *self = TorrentWindow { open: true, url: url.unwrap_or_default(), ..Default::default() };
     }
 
+    /// The clipboard's magnet link, which arrives after the window has opened: into the empty box.
+    pub fn offer(&mut self, link: &str) {
+        if self.open && self.url.is_empty() && self.batch == 0 {
+            self.url = link.to_string();
+        }
+    }
+
     /// Draw the window. Returns a message for the status bar once the torrent is added.
     /// `room`: bytes free in the download folder, and how many of them reIDM leaves.
     pub fn show(&mut self, ctx: &egui::Context, api: &Client, p: &Palette, room: Option<(u64, u64)>) -> Option<String> {

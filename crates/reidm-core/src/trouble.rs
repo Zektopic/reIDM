@@ -26,7 +26,8 @@ pub(crate) enum Trouble {
     /// Sent on from address to address without end, or to one that isn't safe.
     Astray(&'static str),
     /// No answer, or one that broke off.
-    Broken { host: String, error: reqwest::Error },
+    /// `via`: the environment variable that names a proxy for it, and that proxy.
+    Broken { host: String, error: reqwest::Error, via: Option<(String, String)> },
     /// Not a word from the server in all the time it had.
     Silent { host: String, within: Duration },
     /// The connection failed part way, as noticed here: the server went quiet, or sent less than
@@ -99,7 +100,8 @@ impl Cause {
             if said.contains("proxy authorization required") {
                 return Cause::ProxySignIn;
             }
-            if said.contains("tunnel error") || said.contains("SOCKS") {
+            // The proxy's own no; where it could not be reached itself, the next cause says why.
+            if (said.contains("tunnel error") || said.contains("SOCKS")) && !said.contains("underlying connection") {
                 return Cause::ProxyFailed;
             }
             if let Some(io) = c.downcast_ref::<std::io::Error>().filter(|_| e.is_connect()) {
@@ -139,7 +141,10 @@ pub(crate) fn accepted(r: reqwest::Response) -> Result<reqwest::Response, Troubl
     if !(status.is_client_error() || status.is_server_error()) {
         return Ok(r);
     }
-    let challenge = r.headers().get("cf-mitigated").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"challenge"));
+    let says = |h: header::HeaderName, what: &str| r.headers().get(h).is_some_and(|v| v.as_bytes().to_ascii_lowercase().starts_with(what.as_bytes()));
+    // Cloudflare says so; Akamai refuses with a page of its own whatever isn't a browser to it.
+    let challenge = r.headers().get("cf-mitigated").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"challenge"))
+        || status == StatusCode::FORBIDDEN && says(header::SERVER, "akamaighost") && says(header::CONTENT_TYPE, "text/html");
     let password = r.headers().get_all(header::WWW_AUTHENTICATE).iter().any(|v| v.as_bytes().get(..5).is_some_and(|k| k.eq_ignore_ascii_case(b"basic")));
     Err(Trouble::Refused { status, after: retry_after(r.headers()), challenge, password })
 }
@@ -147,7 +152,7 @@ pub(crate) fn accepted(r: reqwest::Response) -> Result<reqwest::Response, Troubl
 impl Trouble {
     /// A request to `url` that got no answer.
     pub(crate) fn broken(url: &str, error: reqwest::Error) -> Self {
-        Trouble::Broken { host: host(url), error: error.without_url() }
+        Trouble::Broken { host: host(url), via: crate::sysproxy::of_environment(url), error: error.without_url() }
     }
 
     pub(crate) fn silent(url: &str, within: Duration) -> Self {
@@ -211,7 +216,7 @@ impl Trouble {
             }
             Trouble::NoParts => ("the server now sends this file only whole".into(), "this download can't go on from where it is; try again later, or restart it to begin again"),
             Trouble::Astray(_) => ("the link leads in circles".into(), "look for a new link on the page it came from"),
-            Trouble::Broken { host, error } => {
+            Trouble::Broken { host, error, via } => {
                 let own = (proxy.mode == ProxyMode::Manual && !proxy.passes_by(host)).then(|| format!("{}:{}", proxy.host, proxy.port));
                 match (Cause::of(error), own) {
                     (Cause::Certificate(why), _) => (
@@ -226,6 +231,11 @@ impl Trouble {
                     (Cause::ProxySignIn, _) => ("the proxy wants a user name and password".into(), "see Options › Network"),
                     (Cause::ProxyFailed, _) => (format!("the proxy could not reach {host}"), "check the address, or see Options › Network"),
                     (Cause::NotFound | Cause::Offline | Cause::Refused | Cause::Silent, Some(p)) if error.is_connect() => (format!("the proxy {p} does not answer"), "start it, or see Options › Network"),
+                    // Set there by another program, perhaps one that is long gone; the browser may not follow it.
+                    (Cause::NotFound | Cause::Offline | Cause::Refused | Cause::Silent, _) if error.is_connect() && proxy.mode == ProxyMode::System && via.is_some() => {
+                        let (var, at) = via.clone().unwrap_or_default();
+                        (format!("the proxy {at} of the {var} environment variable does not answer"), "start it, remove the variable, or choose No proxy in Options › Network")
+                    }
                     (Cause::NotFound, _) => (format!("{host} could not be found"), "check the address, and that the computer is online"),
                     (Cause::Offline, _) => (format!("there is no way to {host}"), "check that the computer is online"),
                     (Cause::Refused, _) => (format!("{host} does not take the connection"), "the site may be down, or a VPN, proxy or security program is in the way"),
@@ -283,6 +293,12 @@ pub(crate) fn what(e: &anyhow::Error, proxy: &Proxy) -> String {
 
 pub(crate) fn may_pass(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Trouble>().is_some_and(Trouble::may_pass)
+}
+
+/// A refusal with a code of the server's own (HTTP 468): what it means nobody knows, and to a download
+/// that it was serving a moment before it says less than a proper no.
+pub(crate) fn unheard_of(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge: false, .. }) if status.is_client_error() && status.canonical_reason().is_none())
 }
 
 /// `403 Forbidden` or `401`: a no, unless others are being served at that moment.
@@ -367,6 +383,18 @@ mod tests {
         let nets = Proxy { bypass: vec!["10.0.0.0/8".into(), "fd00::/7".into(), "192.168.1.7".into(), "x/99".into()], ..proxy.clone() };
         assert!(["10.255.0.1", "[fd12::1]", "192.168.1.7"].iter().all(|h| nets.passes_by(h)) && !["11.0.0.1", "192.168.1.70", "2606::1"].iter().any(|h| nets.passes_by(h)));
         assert!(proxy.passes_by("nas.lan") && proxy.passes_by("lan") && !proxy.passes_by("wlan"));
+    }
+
+    #[tokio::test]
+    async fn a_dead_proxy_of_the_environment_is_named() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let through = Proxy { mode: ProxyMode::Manual, host: "127.0.0.1".into(), port: closed.port(), ..Default::default() };
+        let Trouble::Broken { host, error, .. } = ask("https://example.com/f.zip", &through).await else { panic!() };
+        let t = Trouble::Broken { host, error, via: Some(("ALL_PROXY".into(), closed.to_string())) };
+        let (what, todo) = t.explain(false, &Proxy::default());
+        assert!(what.contains(&format!("the proxy {closed} of the ALL_PROXY environment variable")) && todo.contains("No proxy"), "{what}: {todo}");
+        assert!(!t.explain(false, &Proxy { mode: ProxyMode::None, ..Default::default() }).0.contains("ALL_PROXY"));
+        assert!(unheard_of(&refused(468, false).into()) && !unheard_of(&refused(404, false).into()) && !unheard_of(&refused(520, false).into()));
     }
 
     #[test]

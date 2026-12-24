@@ -160,6 +160,8 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   file is checked against it; a mismatch shows *Checksum mismatch* and keeps the file. **Resume**
   checks the file again without downloading it (for when the expected value was wrong);
   **Restart** downloads it again.
+  A finished file that is the right one isn't replaced by a wrong one when it is downloaded again: the new one is kept
+  beside it as *name.wrong-checksum*.
 
 **Drag and drop** onto the window: a `.torrent` file opens *Add torrent*; a `.txt` list of
 addresses is imported; a link saved as a shortcut (`.url` on Windows,
@@ -226,6 +228,9 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
 
+When a site stops answering partway through a long list, the window says how many of its videos came and why; *Try again*
+asks once more.
+
 **Videos from YouTube** come from the **Download with reIDM** button over the video: pick a
 quality and it appears in the list, named after the video. reIDM fetches them with yt-dlp, which
 it gets by itself the first time (see [YouTube](BROWSER_INTEGRATION.md#youtube)). They stop and
@@ -272,6 +277,11 @@ more without your sign-in.
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
 
+**Something live** is recorded from the moment you add it until it ends. Pausing it ends that recording, which goes into
+the download folder as *title (part 1).ts* and plays as it is; *Resume* begins the next one with what is on then. Nothing
+recorded is written over, also when reIDM or the computer stops in between. A change of the speed limit waits for the
+next recording.
+
 ### A file of that name is there already
 
 The new download gets a number: `report (1).pdf`. To decide each time instead, choose *Ask* under Options ›
@@ -286,7 +296,9 @@ the safer one. Videos and torrents are always numbered.
 ## While a download runs
 
 Every download is split into parts fetched in parallel — 8 connections by default, up to 32. When
-a connection finishes its part early, it takes over half of whatever part has the most left. A
+a connection finishes its part early, it takes over half of whatever part has the most left. One that has come nearly to
+a standstill while the others were fast is replaced by a new one, which goes on where it was: at most three times, not
+while a speed limit applies, and the old one stays if the server refuses the new. A
 server that refuses extra connections just ends up with fewer; the download carries on — and
 reIDM remembers it: the next download from that server opens only as many connections as worked,
 for two weeks, rather than being refused again. A server that is too busy for anyone for a moment
@@ -367,7 +379,8 @@ it wait for you).
 **Proxy.** reIDM follows the system's proxy by default, can connect directly, or through a proxy
 you set (HTTP, HTTPS or SOCKS5, with a user name and password, a list of hosts to reach
 directly, and if you like the only sites to use it for). The system's proxy script (PAC) is followed on
-Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too; torrents only through SOCKS5, if asked. The password is kept in the
+Windows; elsewhere [enter the proxy it names](TROUBLESHOOTING.md#downloads). Videos use it too, and so do fetching the video tools and
+looking for a new reIDM; torrents only through SOCKS5, if asked. The password is kept in the
 settings file, readable by your user only, and never shown again.
 
 **A server with a certificate of its own making.** An old router, a NAS or a lab server often has an HTTPS
@@ -508,6 +521,8 @@ file's path in the torrent (`Extras/*`). Names that would leave out every file l
 as much as its own size (a *ratio* of 1.0), then stops: *Seeding · ratio 0.45 · 12 peers*.
 Right-click › **Stop seeding** or **Seed again** for one torrent; Options › Torrents for all (the
 port and the DHT are under *Advanced settings*):
+A torrent that isn't shared any more is let go of, so programs from it start and others can open its files; *Seed again*
+checks them once more first.
 
 | Option | |
 |---|---|
@@ -943,7 +958,7 @@ in [Links from the browser](#links-from-the-browser) until you pick. DLC contain
 ## Import and export
 
 **Tasks › Import a list…** reads a plain list of addresses (one per line, `#` comments allowed), or a
-whole list saved by reIDM.
+whole list saved by reIDM. A file larger than 64 MB isn't read.
 
 **Tasks › Export as a URL list (.txt)…** writes the addresses alone.
 
