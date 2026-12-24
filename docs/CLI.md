@@ -299,15 +299,17 @@ reidm export | wc -l
 
 ## Controlling downloads
 
-### `pause`, `resume`, `rm`
+### `pause`, `resume`, `keep`, `rm`
 
 ```text
 reidm pause ID
 reidm resume ID
+reidm keep ID
 reidm rm ID [--purge [--for-good]]
 ```
 
-`resume` continues a paused or failed download from where it stopped. `rm` takes it off the
+`resume` continues a paused or failed download from where it stopped. `keep` ends the recording of something live, and
+makes what there is of it the finished download. `rm` takes it off the
 list and deletes what an unfinished download has so far (its `.reidm` file). A finished file stays,
 unless you add `--purge`, which moves it to the Trash (the Recycle Bin), or `--purge --for-good`, which
 deletes it outright. Each says what it

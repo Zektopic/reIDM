@@ -1147,6 +1147,11 @@ fn renew_meanwhile(own: &Path, stamp: &Path, look: impl std::future::Future<Outp
     });
 }
 
+/// The program itself, of what [`ffmpeg`] found: reIDM's own is a folder.
+pub(crate) fn ffmpeg_program(found: &Path) -> PathBuf {
+    if found.is_dir() { found.join(format!("ffmpeg{EXE}")) } else { found.to_path_buf() }
+}
+
 /// ffmpeg for joining video and audio: the system's, or on Windows one reIDM fetches.
 pub(crate) async fn ffmpeg(http: &reqwest::Client, data_dir: &Path) -> Result<Option<PathBuf>> {
     let own = tools_dir(data_dir).join("ffmpeg");
@@ -1545,6 +1550,45 @@ fn count_in_thousandths(cmd: &mut tokio::process::Command) {
 /// A file of this name in a download's folder says that what it records is live.
 const LIVE: &str = "live";
 
+/// A file with something recorded.
+pub(crate) struct Recorded {
+    pub path: PathBuf,
+    stem: String,
+    /// What its content is, whatever its name says: a stream of parts is `ts`.
+    pub ext: String,
+    pub len: u64,
+}
+
+/// What a recording has left in `work`.
+pub(crate) fn recorded_in(work: &Path) -> Result<Vec<Recorded>> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(work)?.flatten() {
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        let Some((stem, ext)) = name.strip_suffix(".part").unwrap_or(&name).rsplit_once('.') else { continue };
+        if stem == crate::recording::MAKING {
+            continue; // half a copy of what is there as well
+        }
+        let recorded = name.ends_with(".part") || ["mp4", "mkv", "webm", "ts", "m4a", "mp3", "flv", "mov"].contains(&ext);
+        let Some(len) = e.metadata().ok().filter(|m| recorded && m.is_file() && m.len() > 0).map(|m| m.len()) else { continue };
+        let mut head = [0u8; 189];
+        let ts = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head[0] == 0x47 && head[188] == 0x47;
+        found.push(Recorded { stem: stem.to_string(), ext: if ts { "ts" } else { ext }.to_string(), path, len });
+    }
+    Ok(found)
+}
+
+/// Move a file, also to another drive: there it is copied, and only then is the first one gone.
+pub(crate) fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_err() {
+        if let Err(e) = std::fs::copy(from, to) {
+            let _ = std::fs::remove_file(to);
+            return Err(e).with_context(|| format!("cannot save {}", to.display()));
+        }
+        std::fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
 /// What was recorded of something live, put into `dir` under a name of its own, and the note of it taken
 /// away. yt-dlp has ffmpeg record what is live, and ffmpeg begins its file anew each time: the minutes
 /// that have gone can't be had again. A recording is a stream of parts (MPEG-TS), which plays wherever it
@@ -1554,26 +1598,10 @@ fn keep_recorded(work: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let mut kept = Vec::new();
-    for e in std::fs::read_dir(work)?.flatten() {
-        let (from, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
-        let Some((stem, ext)) = name.strip_suffix(".part").unwrap_or(&name).rsplit_once('.') else { continue };
-        let recorded = name.ends_with(".part") || ["mp4", "mkv", "webm", "ts", "m4a", "mp3", "flv", "mov"].contains(&ext);
-        if !recorded || !e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
-            continue;
-        }
-        let mut head = [0u8; 189];
-        let ts = std::fs::File::open(&from).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head[0] == 0x47 && head[188] == 0x47;
-        let ext = if ts { "ts" } else { ext };
+    for r in recorded_in(work)? {
         std::fs::create_dir_all(dir)?;
-        let to = (1..).map(|n| dir.join(format!("{stem} (part {n}).{ext}"))).find(|p| !p.exists()).context("no free name")?;
-        if std::fs::rename(&from, &to).is_err() {
-            // On another drive: copied, and only then is the first one gone.
-            if let Err(e) = std::fs::copy(&from, &to) {
-                let _ = std::fs::remove_file(&to);
-                return Err(e).with_context(|| format!("cannot save {}", to.display()));
-            }
-            std::fs::remove_file(&from)?;
-        }
+        let to = (1..).map(|n| dir.join(format!("{} (part {n}).{}", r.stem, r.ext))).find(|p| !p.exists()).context("no free name")?;
+        move_file(&r.path, &to)?;
         kept.push(to);
     }
     std::fs::remove_file(work.join(LIVE))?;
@@ -2009,9 +2037,19 @@ impl Manager {
             drop(proxy);
             let signed_in = cookies.is_some() || jar.is_some();
             let ended = ended?;
+            // *Stop and keep*: what there is becomes the file. Not of one that is being deleted.
+            let ended = match ended {
+                Ended::Stopped if live.keep.load(Ordering::SeqCst) && live.removed.lock().unwrap().is_none() => {
+                    let named = self.get(id).map_or_else(|| item.path.clone(), |it| it.path);
+                    let done = self.finish_recording(id, &media, &work, &named, &live).await?;
+                    self.keep_recorded(id, &work, &dir).await?;
+                    Ended::Done(done)
+                }
+                e => e,
+            };
             // An ffmpeg that is half there, or that an antivirus blocks, is none to yt-dlp.
             if let (Ended::NoFile { stderr } | Ended::Failed { stderr, .. }, Some(at)) = (&ended, &ffmpeg) {
-                let exe = if at.is_dir() { at.join(format!("ffmpeg{EXE}")) } else { at.clone() };
+                let exe = ffmpeg_program(at);
                 if stderr.iter().any(|l| l.contains("ffmpeg is not installed") || l.contains("ffmpeg not found")) {
                     if let Err(e) = first_words(&exe, "-version").await {
                         if renewed || !at.starts_with(&tools) {
@@ -2278,7 +2316,7 @@ impl Manager {
             // ffmpeg says nothing of how far it is, so its file is looked at.
             if cutting && last_look.elapsed() >= Duration::from_millis(500) {
                 last_look = Instant::now();
-                let done = std::fs::read_dir(work).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>()).unwrap_or(0);
+                let done = recorded_in(work).map(|f| f.iter().map(|f| f.len).sum::<u64>()).unwrap_or(0);
                 live.progress.store(done, Ordering::Relaxed);
                 if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
                     it.downloaded = done;
@@ -2308,6 +2346,9 @@ impl Manager {
                             // Written down first: this run may not live to say so.
                             std::fs::create_dir_all(work).and_then(|()| std::fs::write(work.join(LIVE), "")).context("cannot write to the folder of unfinished downloads")?;
                             recording = true;
+                            if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                                it.recording = true;
+                            }
                         }
                         None if l.starts_with("REIDM-LENGTH ") => {
                             let length = l[13..].trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| crate::cut::Moment((v * 1000.0) as u64));
@@ -2328,7 +2369,11 @@ impl Manager {
             }
         }
         if let Some(why) = why_stopped {
-            kill_tree(&mut child).await;
+            if live.keep.load(Ordering::SeqCst) {
+                crate::recording::end_gently(&mut child).await;
+            } else {
+                kill_tree(&mut child).await;
+            }
             return Ok(why);
         }
         // Its output has ended, but the process may linger (ffmpeg still writing, say): wait
@@ -2338,7 +2383,11 @@ impl Manager {
                 s = child.wait() => break s?,
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {
                     if live.cancel.load(Ordering::SeqCst) {
-                        kill_tree(&mut child).await;
+                        if live.keep.load(Ordering::SeqCst) {
+                            crate::recording::end_gently(&mut child).await;
+                        } else {
+                            kill_tree(&mut child).await;
+                        }
                         return Ok(Ended::Stopped);
                     }
                 }

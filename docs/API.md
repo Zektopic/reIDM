@@ -137,6 +137,7 @@ Every download, in the order they were added. Cookies are never included.
 | `waiting_for_space` | stopped because a drive is too full; it carries on by itself when there is room (see [Not enough space](#not-enough-space)). Left out when not |
 | `retry` | it failed for a reason that may pass (from 0.31): `{"at": 1766480000, "tries": 1, "had": 0}`. While it is `Paused` it is started again by itself at `at`; `tries` counts the failures in a row, `had` is what it had at the last. Left out when not |
 | `note` | what a running download is busy with ("looking up the video"), or why one is waiting for space or to be tried again |
+| `recording` | `true` while something live is being recorded, which `keep` can end (from 0.34); left out otherwise |
 | `queue` | with `scheduled`: the number of its [named queue](#get-apiqueues); left out for *Download Later* |
 | `max_connections` | its own number of [connections](#per-download-connections), when one was chosen |
 | `active_secs` | the seconds it has spent downloading, over every run |
@@ -301,6 +302,7 @@ won't take are replaced.
 |---|---|
 | `POST /api/downloads/{id}/pause` | stop it, keeping what has arrived |
 | `POST /api/downloads/{id}/resume` | carry on from where it stopped |
+| `POST /api/downloads/{id}/keep` | end the recording of something live and make it the finished download (from 0.34); `400` when it isn't `recording` |
 | `POST /api/downloads/{id}/same-file` | the user's word that a file which *changed on the server* is the same one, on another of the site's servers: three pieces of what is here are fetched again and compared, and if they are alike the download carries on; `400` says what differs (from 0.32) |
 | `POST /api/downloads/{id}/restart` | discard what has arrived and start from the first byte |
 | `POST /api/downloads/{id}/schedule` | put it in the scheduled queue (not a finished one) |

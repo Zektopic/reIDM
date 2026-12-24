@@ -562,6 +562,11 @@ enum Cmd {
         /// The download's number, as `reidm list` shows it.
         id: u64,
     },
+    /// End the recording of something live, and keep what there is as the finished download.
+    Keep {
+        /// The download's number, as `reidm list` shows it.
+        id: u64,
+    },
     /// Resume a paused or failed download.
     Resume {
         /// The download's number, as `reidm list` shows it.
@@ -2335,6 +2340,10 @@ async fn main() -> Result<()> {
         Cmd::Pause { id } => {
             api_post_empty(&format!("/api/downloads/{id}/pause"), serde_json::json!({})).await?;
             println!("download #{id} paused");
+        }
+        Cmd::Keep { id } => {
+            api_post_empty(&format!("/api/downloads/{id}/keep"), serde_json::json!({})).await?;
+            println!("download #{id}: the recording ends here and is being finished");
         }
         Cmd::Resume { id } => {
             api_post_empty(&format!("/api/downloads/{id}/resume"), serde_json::json!({})).await?;

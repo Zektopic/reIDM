@@ -528,8 +528,11 @@ impl App {
                                     }
                                     pick(ui, tr("Open containing folder"), CtxCmd::Folder);
                                     ui.separator();
+                                    if it.recording {
+                                        pick(ui, tr("Stop and keep the recording"), CtxCmd::Keep);
+                                    }
                                     if it.can_pause() {
-                                        pick(ui, tr("Pause"), CtxCmd::Stop);
+                                        pick(ui, if it.pause_begins_again() { tr("Pause (it begins again)") } else { tr("Pause") }, CtxCmd::Stop);
                                     }
                                     // What this one needs comes first: Resume would only be refused again.
                                     if it.address_expired() {
@@ -613,6 +616,7 @@ impl App {
                     Some(CtxCmd::Open) => self.open_selected(false),
                     Some(CtxCmd::Folder) => self.open_selected(true),
                     Some(CtxCmd::Stop) => self.stop_selected(),
+                    Some(CtxCmd::Keep) => self.keep_selected(),
                     Some(CtxCmd::Start) => self.start_selected(),
                     Some(CtxCmd::Restart) => self.restart_selected(),
                     Some(CtxCmd::SameFile) => {
@@ -696,6 +700,8 @@ pub(super) enum CtxCmd {
     Open,
     Folder,
     Stop,
+    /// End a live recording, and keep it as the finished file.
+    Keep,
     Start,
     Restart,
     /// The user's word that the file on the server is still the one it began with.

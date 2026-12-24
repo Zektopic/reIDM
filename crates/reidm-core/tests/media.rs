@@ -123,6 +123,8 @@ case "$(cat "$here/mode" 2>/dev/null)" in
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # What is live: ffmpeg writes it, from the beginning at each start, and says nothing.
   live) echo "REIDM-LIVE True"; echo "REIDM-NAME $file"
+        # Asked to end, it writes what it still has.
+        trap 'printf "the last of it" >> "$temp/$(basename "$file").part"; exit 130' INT
         n=$(($(wc -l < "$here/runs.txt"))); { printf 'minutes of run %s ' "$n"; head -c 5000 /dev/zero; } > "$temp/$(basename "$file").part"
         i=0; while [ ! -e "$here/go" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done ;;
   # It has ended, and something it started still holds its output.
@@ -693,6 +695,53 @@ async fn what_is_recorded_of_something_live_is_kept() {
     let it = wait_for(&m, id, |s| *s == Status::Done).await;
     assert_eq!(kept(2).as_deref(), Some("minutes of run 2"), "found when it was started again");
     assert_eq!((kept(1).as_deref(), std::fs::read(&it.path).unwrap()), (Some("minutes of run 1"), b"video".to_vec()));
+}
+
+/// *Stop and keep*: yt-dlp is asked to end, what ffmpeg writes on its way out is waited for, and the
+/// recording is the finished download.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_is_ended_and_kept_in_one_go() {
+    let (m, dl, tools, _dir) = setup("keep", "live");
+    std::fs::create_dir_all(tools.join("ffmpeg")).unwrap();
+    // It notes that it was run, and copies `-i FILE` to its last argument.
+    exe(&tools.join("ffmpeg/ffmpeg"), "#!/bin/sh\n[ \"$1\" = -version ] && { echo ffmpeg version 8; exit 0; }\nfor a in \"$@\"; do [ \"$p\" = -i ] && from=\"$a\"; p=\"$a\"; done\n[ -e \"$(dirname \"$0\")/broken\" ] && { echo half > \"$p\"; exit 1; }\nprintf remuxed- | cat - \"$from\" > \"$p\"\n");
+    assert!(m.stop_and_keep(1).is_err(), "nothing there");
+    let id = m.add(video(&dl, "best")).unwrap();
+    let recording = |id: u64| m.get(id).is_some_and(|i| i.is_recording() && i.downloaded > 5000);
+    wait_for(&m, id, |_| recording(id)).await;
+    m.stop_and_keep(id).unwrap();
+    m.stop_and_keep(id).unwrap(); // a second press changes nothing
+    let it = wait_for(&m, id, |s| !matches!(s, Status::Running)).await;
+    assert_eq!((&it.status, &it.path), (&Status::Done, &dl.join("Clip [abc] 360p.mp4")));
+    let got = std::fs::read(&it.path).unwrap();
+    assert!(got.starts_with(b"remuxed-minutes of run 1"), "{:?}", String::from_utf8_lossy(&got[..30]));
+    assert!(got.ends_with(b"the last of it"), "what is written after the request to end is in it");
+    assert_eq!((it.size, it.is_recording(), it.finished_at.is_some()), (Some(got.len() as u64), false, true));
+    let left: Vec<_> = std::fs::read_dir(&dl).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != ".reidm-parts").collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(m.stop_and_keep(id).is_err(), "it is done");
+
+    // An ffmpeg that can't do it: the recording as it was written, whole.
+    std::fs::write(tools.join("ffmpeg/broken"), "").unwrap();
+    let mut other = video(&dl, "best");
+    other.url = "https://www.youtube.com/watch?v=abd".into();
+    let id = m.add(other).unwrap();
+    wait_for(&m, id, |_| recording(id)).await;
+    m.stop_and_keep(id).unwrap();
+    let it = wait_for(&m, id, |s| !matches!(s, Status::Running)).await;
+    assert_eq!(it.status, Status::Done);
+    let got = std::fs::read(&it.path).unwrap();
+    assert!(got.starts_with(b"minutes of run") && got.ends_with(b"the last of it"), "{}", it.path.display());
+
+    // One that isn't live has nothing to be ended.
+    std::fs::write(tools.join("mode"), "slow").unwrap();
+    let mut other = video(&dl, "18");
+    other.url = "https://www.youtube.com/watch?v=abe".into();
+    let id = m.add(other).unwrap();
+    wait_for(&m, id, |s| *s == Status::Running).await;
+    assert!(m.stop_and_keep(id).unwrap_err().to_string().contains("isn't recording"));
+    m.pause(id);
+    wait_for(&m, id, |s| *s == Status::Paused).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

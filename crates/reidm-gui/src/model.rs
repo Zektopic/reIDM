@@ -139,6 +139,8 @@ pub struct Item {
     pub there: Option<reidm_core::Existing>,
     /// What the program run after each download had against this one.
     pub program_said: Option<String>,
+    /// It records something live.
+    pub recording: bool,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -207,6 +209,8 @@ struct RowWire {
     there: Option<reidm_core::Existing>,
     #[serde(default)]
     program_said: Option<String>,
+    #[serde(default)]
+    recording: bool,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -255,6 +259,7 @@ impl From<RowWire> for Item {
             moving: w.moving,
             there: w.there,
             program_said: w.program_said,
+            recording: w.recording,
         }
     }
 }
@@ -367,6 +372,11 @@ impl Item {
     /// Pause has something to stop: it runs, waits its turn, or would start by itself later.
     pub fn can_pause(&self) -> bool {
         self.status.is_active() || self.waiting_for_space || self.retry_at.is_some()
+    }
+
+    /// *Pause* throws away what there is: a part of a video, which ffmpeg can only begin again.
+    pub fn pause_begins_again(&self) -> bool {
+        self.status == Status::Running && self.request.media.as_ref().is_some_and(|m| m.part.is_some()) && !self.recording
     }
 
     /// It failed because its address no longer works, and a fresh one is all it needs: the
@@ -983,6 +993,9 @@ mod tests {
         assert_eq!(expired.state_text(), ("Error".to_string(), why.to_string()), "the reason on hovering");
         assert!(expired.address_expired() && !bad.address_expired() && !waiting.address_expired());
         assert_eq!(row(serde_json::json!({ "status": { "state": "Running" }, "note": "looking up the video" })).state_text().0, "Looking up the video…");
+        let part = |state: &str| row(serde_json::json!({ "status": { "state": state }, "media": { "format": "18", "part": { "from": "0:05" } } }));
+        assert!(part("Running").pause_begins_again() && !part("Queued").pause_begins_again() && !waiting.pause_begins_again());
+        assert!(row(serde_json::json!({ "status": { "state": "Running" }, "recording": true })).recording && !part("Running").recording);
         let old = row(serde_json::json!({}));
         assert_eq!((old.order, old.checksum_ok, old.waiting_for_space), (None, None, false), "an older service's row");
         let new = row(serde_json::json!({ "order": 4294967296u64, "checksum_ok": null }));

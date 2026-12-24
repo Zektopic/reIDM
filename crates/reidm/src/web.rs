@@ -587,7 +587,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 13] = ["pause", "resume", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
+const ACTIONS: [&str; 14] = ["pause", "resume", "keep", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -598,6 +598,8 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             Ok(())
         }).await,
         "resume" => blocking(move || m.resume(id)).await,
+        // End a live recording and keep it as the finished download.
+        "keep" => blocking(move || m.stop_and_keep(id)).await,
         "open" | "folder" => {
             let reveal = what == "folder";
             blocking(move || {

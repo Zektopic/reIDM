@@ -39,6 +39,7 @@ pub mod pages;
 pub mod play;
 pub mod power;
 pub mod queue;
+mod recording;
 mod relocate;
 pub mod rules;
 pub mod schedule;
@@ -520,6 +521,9 @@ pub struct Item {
     /// What the user's program had against the finished file; see [`after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_said: Option<String>,
+    /// It records something live; see [`Item::is_recording`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recording: bool,
 }
 
 impl Item {
@@ -839,6 +843,8 @@ struct Live {
     aside: Arc<AtomicBool>,
     /// The server refused it beside its other downloads: it goes back into the queue, to wait for those.
     makes_way: Arc<AtomicBool>,
+    /// Stopped by *Stop and keep*: what was recorded so far is the finished download.
+    keep: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -855,6 +861,7 @@ impl Live {
             retarget: Arc::default(),
             aside: Arc::default(),
             makes_way: Arc::default(),
+            keep: Arc::default(),
         }
     }
 
@@ -2495,6 +2502,7 @@ impl Manager {
             if_exists,
             there: there.and_then(|t| t.under(if_exists)),
             program_said: None,
+            recording: false,
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -3496,6 +3504,7 @@ impl Manager {
                         it.downloaded = live.progress.load(Ordering::Relaxed);
                     }
                     it.note = None;
+                    it.recording = false;
                     it.retry = None;
                     if st == Status::Done {
                         it.finished_at = Some(now_secs());
@@ -3563,6 +3572,7 @@ impl Manager {
                 it.last_try = Some(now_secs());
                 it.waiting_for_space = false;
             }
+            it.recording = false;
             it.note = None;
             it.status = st;
         }

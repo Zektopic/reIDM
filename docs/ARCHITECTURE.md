@@ -466,6 +466,7 @@ What this does and doesn't protect against:
 | `crates/reidm-gui/src/taskbar.rs` | the progress on the taskbar button (Windows) or in the dock (Linux, over D-Bus) |
 | `crates/reidm-gui/src/sound.rs` | the chime (a WAV made in code), and playing a sound through the system's player |
 | `crates/reidm-core/src/stats.rs` | statistics: bytes per day and per site, files finished and failed (`stats.json`) |
+| `crates/reidm-core/src/recording.rs` | *Stop and keep*: ends the recording of something live and makes it the finished file |
 | `crates/reidm-core/src/network.rs` | whether the connection is metered, as Windows or NetworkManager says |
 | `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |

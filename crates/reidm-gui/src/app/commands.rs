@@ -159,6 +159,12 @@ impl App {
         self.bulk(ids, "pause", |n| format!("Paused {n} download(s)"));
     }
 
+    /// End the selected live recordings, each of them kept as a finished file.
+    pub(super) fn keep_selected(&mut self) {
+        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.recording).map(|i| i.id).collect();
+        self.bulk(ids, "keep", |n| format!("Finishing {n} recording(s)"));
+    }
+
     pub(super) fn stop_all(&mut self) {
         let ids: Vec<u64> = self.snap.items.iter().filter(|i| i.can_pause()).map(|i| i.id).collect();
         if ids.is_empty() {
