@@ -238,7 +238,7 @@ the video's title. The same page in two formats, or two parts of its video, is t
 | left out | the page of one video on a site reIDM knows by its addresses (`VIDEO_PAGES` in `reidm-core/src/pages.rs`), or a manifest (`.m3u8`, `.mpd`), is fetched as the video, in the quality set in Options. Not with a `checksum`, nor when `filename` ends in `.html`, `.htm`, `.m3u8` or `.mpd` |
 | `false` | save what `url` itself answers with |
 | `true` | `url` is a page with a video, whatever its address looks like: in the quality set in Options |
-| `"720"` | that, at most 720p. Also `"best"`, and for the sound alone `"mp3"` (or `"audio"`), `"m4a"`, `"opus"`, `"flac"` |
+| `"720"` | that, at most 720p. Also `"best"`, and for the sound alone `"mp3"` (or `"audio"`), `"m4a"`, `"opus"`, `"flac"`. `"picture"` is the picture that stands for the video, without the video (from 0.33) |
 | `{ "quality": "720", … }` | one of those names with [more fields](#post-apimediainfo) beside it. An object with neither `quality` nor `format` is in the quality set in Options (from 0.33) |
 
 ```json
@@ -756,7 +756,11 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 | `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
 | `audio_lang` | the language of the sound, for a video dubbed in several: `de`, `pt-BR`. `de` also takes `de-DE`. Tried before every choice in `format`, all of which stay as they are for a video without it (from 0.32) |
 | `part` | only this part of the video: `{ "from": "1:20", "to": "3:05", "exact": false }` (from 0.33). Times are text (`1:20`, `1:02:03.5`) or seconds; without `from` it starts at the beginning, without `to` it goes to the end. `exact` cuts right there by making the part anew, which is slow; otherwise it may begin some seconds early. ffmpeg fetches it, so it needs ffmpeg, doesn't go through a SOCKS proxy (it is refused then), keeps to no speed limit and begins again when stopped. Its name ends with the times, and it comes without subtitles, chapters and SponsorBlock |
+| `chapters` | `true`: the video, and beside it a folder named after it with each of its chapters as a file, `01 Intro.mp4` (from 0.33). Needs ffmpeg. The download's file is the video; removing it with its file leaves the folder. A video without chapters comes alone |
+| `picture_only` | `true`: what `"picture"` asks for, a JPG with ffmpeg, else as the site has it, in `Images` |
 | `name` | the file's name: text with `{title}`, `{artist}`, `{channel}`, `{track}`, `{album}`, `{date}`, `{quality}`, `{site}` and `{id}` in it (all but title, channel, date and id from 0.33), whatever `filename` says. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
+
+Of `part`, `chapters`, `subtitles_only` and `picture_only`, one at a time.
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
 

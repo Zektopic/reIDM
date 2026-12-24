@@ -137,7 +137,12 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
-- **Only a part of a video**: under the address of one video, *Only a part of it* takes the times it begins and
+- **A video's picture, and its chapters.** *Its picture only*, the last of the qualities, saves the picture that stands
+  for the video, in `Images`. *Each chapter as a file too*, under *Only a part of it, or its chapters*, puts the
+  chapters into a folder beside the video, each a file of its own (`01 Intro.mp4`): with *Sound only*, the tracks
+  of an album in one long video. It needs ffmpeg, and a site that gives chapters; a video without comes alone. Removing the video from the
+  list with its file leaves the folder.
+- **Only a part of a video**: under the address of one video, *Only a part of it, or its chapters* takes the times it begins and
   ends at (`1:20`, `1:02:03`); an empty one is the video's own beginning or end. The part is taken as it is and may
   begin some seconds early; *Exactly* cuts it right there by making it anew, which keeps the processor busy for a
   while. ffmpeg fetches the part, which has consequences: stopped, it begins again; the speed limit doesn't hold it
@@ -208,8 +213,8 @@ a resolution and a codec per video, or for all of them at once — **1080p H.264
 anywhere), **720p H.264**, **4K**, **Best quality**, **Audio M4A**, **Audio MP3**, or any
 resolution and codec by hand. *You get* says what each video will really be: where a video lacks
 the codec at that height, it gets the nearest it has (*804p H.264*, *1080p VP9 (no H.264)*).
-Besides the resolutions there are **Video only** (the picture without sound), **Audio only** and
-**Subtitles only** (the subtitle files alone). Under the presets, for every video:
+Besides the resolutions there are **Video only** (the picture without sound), **Audio only**,
+**Subtitles only** (the subtitle files alone) and **Picture only**. Under the presets, for every video:
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.

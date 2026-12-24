@@ -469,6 +469,7 @@ impl AskSo {
         m.format = by_name.format;
         m.audio = m.audio.or(by_name.audio);
         m.container = m.container.or(by_name.container);
+        m.picture_only |= by_name.picture_only;
         Ok(m)
     }
 }

@@ -2111,6 +2111,7 @@ impl Manager {
             let s = self.0.settings.lock().unwrap();
             let rule = s.rule_for(&req, &hint);
             let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
+                (Some(m), _) if m.picture_only && s.sort_by_category => s.folder(Category::Images),
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
                 _ if req.torrent.is_some() => s.torrent_folder_for(&hint),

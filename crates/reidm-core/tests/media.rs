@@ -69,11 +69,11 @@ pwd > "$here/ran-in.txt"
 printf '%s\n' "$@" > "$here/args.txt"
 # Every run's arguments, one run per line.
 echo "$*" >> "$here/runs.txt"
-out=""; home=""; temp=""; prev=""; cookies=""
+out=""; home=""; temp=""; prev=""; cookies=""; chapters=""
 for a in "$@"; do
-  [ "$prev" = "-o" ] && out="$a"
+  [ "$prev" = "-o" ] && case "$a" in chapter:*) ;; *) out="$a" ;; esac
   [ "$prev" = "--cookies" ] && cookies="$a"
-  [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; esac
+  [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; chapter:*) chapters="${a#chapter:}" ;; esac
   prev="$a"
 done
 [ -n "$home" ] && out="$home/$out"
@@ -105,6 +105,9 @@ case "$(cat "$here/mode" 2>/dev/null)" in
         case " $* " in *"*50.000-"*) sleep 5; printf 'empty' > "$file"; echo "REIDM-FILE $file"; exit 0 ;; esac
         head -c 30000 /dev/zero > "$temp/cut.mp4.part"
         i=0; while [ ! -e "$here/go" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done ;;
+  picture) [ -e "$here/bare" ] && exit 0
+           case " $* " in *" --write-thumbnail "*) ;; *) exit 1 ;; esac
+           printf 'a picture' > "$(printf '%s' "$file" | sed 's/mp4$/jpg/')"; exit 0 ;;
   # Subtitles alone: two languages beside where the video would have gone, and no file line.
   subs) case " $* " in *" --skip-download "*) ;; *) echo "ERROR: wanted subtitles only" >&2; exit 1 ;; esac
         sub=$(printf '%s' "$out" | sed 's/%(ext)s/en.srt/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(height&{}p|audio)s/360p/')
@@ -119,6 +122,7 @@ case "$(cat "$here/mode" 2>/dev/null)" in
 esac
 # Asked to skip the download (subtitles alone) and with none to give: nothing at all, as yt-dlp.
 case " $* " in *" --skip-download "*) exit 0 ;; esac
+[ -n "$chapters" ] && [ ! -e "$here/bare" ] && { mkdir -p "$chapters"; printf 'one' > "$chapters/01 Intro.mp4"; printf 'two' > "$chapters/02 End.mp4"; }
 echo "REIDM-NAME $file"
 echo "REIDM-PROGRESS 500 1000 NA NA 137"
 echo "REIDM-PROGRESS 1000 1000 NA NA 137"
@@ -447,6 +451,50 @@ async fn a_part_that_cannot_be_had_leaves_nothing_and_says_why() {
     let mut both = part(&dl, "5", "15", false);
     both.media.as_mut().unwrap().subtitles_only = true;
     assert!(m.add(both).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_chapters_come_as_files_beside_it() {
+    let (m, dl, tools, _dir) = setup("chapters", "");
+    with_ffmpeg(&tools);
+    let mut with = video(&dl, "18");
+    with.media.as_mut().unwrap().chapters = true;
+    let id = m.add(with.clone()).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p.mp4").as_path()), "the whole video too");
+    let folder = dl.join("Clip [abc] 360p - chapters");
+    assert_eq!((std::fs::read(folder.join("01 Intro.mp4")).unwrap(), std::fs::read(folder.join("02 End.mp4")).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+    let chapters = folder.metadata().unwrap().modified().unwrap();
+    // Once more: another folder, and none for a video without chapters.
+    for (bare, folders) in [(false, 2), (true, 2)] {
+        if bare {
+            std::fs::write(tools.join("bare"), "").unwrap();
+        }
+        m.redownload(id).unwrap();
+        let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+        assert_eq!(it.status, Status::Done);
+        assert_eq!(std::fs::read_dir(&dl).unwrap().flatten().filter(|e| e.path().is_dir()).count(), folders);
+    }
+    assert_eq!(folder.metadata().unwrap().modified().unwrap(), chapters, "what was there is left alone");
+    with.media.as_mut().unwrap().part = reidm_core::cut::Part::typed("5", "", false).unwrap();
+    assert!(m.add(with).is_err(), "one or the other");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_picture_alone_is_a_picture() {
+    let (m, dl, tools, _dir) = setup("picture", "picture");
+    m.update_settings(SettingsPatch { default_dir: Some(dl.clone()), video_subtitles: Some("en".into()), ..Default::default() }).unwrap();
+    let picture = Request { dir: None, media: Some(reidm_core::pages::media_for("picture", &m.settings()).unwrap()), ..video(&dl, "18") };
+    let id = m.add(picture.clone()).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Images/Clip [abc].jpg").as_path()));
+    assert_eq!(std::fs::read(&it.path).unwrap(), b"a picture");
+    let run = &runs(&tools)[0];
+    assert!(run.contains("--skip-download") && !run.contains("--write-subs") && !run.contains("--write-auto-subs") && !run.contains(" -f "), "{run}");
+    std::fs::write(tools.join("bare"), "").unwrap();
+    m.redownload(id).unwrap();
+    let it = wait_for(&m, id, |s| matches!(s, Status::Failed(_))).await;
+    assert!(matches!(&it.status, Status::Failed(e) if e.contains("no picture")), "{:?}", it.status);
 }
 
 fn runs(tools: &Path) -> Vec<String> {

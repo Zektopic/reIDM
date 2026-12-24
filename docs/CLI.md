@@ -116,7 +116,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
                  [--mirror URL]... [--from TIME] [--to TIME] [--exact]
-                 [--name TEMPLATE]
+                 [--chapters] [--picture] [--name TEMPLATE]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -148,6 +148,9 @@ making it anew, which is slow. This needs ffmpeg. Such an address is taken for a
 ```sh
 reidm add 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' --from 1:20 --to 3:05
 ```
+
+`--chapters` also saves each chapter of a video as a file, in a folder beside it (with ffmpeg; a video without
+chapters comes alone). `--picture` gets the picture that stands for a video, not the video.
 
 `--name` names the file of each video by a template: text with `{title}`, `{artist}`, `{channel}`, `{track}`,
 `{album}`, `{date}`, `{quality}`, `{site}` and `{id}` in it, in quotes. To name every video like that, set the option once; an

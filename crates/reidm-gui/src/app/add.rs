@@ -4,7 +4,7 @@ use super::*;
 use reidm_core::pages;
 
 /// The qualities offered for a video, and what the service calls each ([`pages::media_for`]).
-const QUALITIES: [(&str, Option<&str>); 8] = [
+const QUALITIES: [(&str, Option<&str>); 9] = [
     ("Quality set in Options", None),
     ("Best", Some("best")),
     ("1080p", Some("1080")),
@@ -13,6 +13,7 @@ const QUALITIES: [(&str, Option<&str>); 8] = [
     ("360p", Some("360")),
     ("Sound only, MP3", Some("mp3")),
     ("Sound only, M4A", Some("m4a")),
+    ("Its picture only", Some("picture")),
 ];
 
 /// What the dialog knows of the videos among its addresses.
@@ -31,6 +32,8 @@ struct Videos {
     from: String,
     to: String,
     exact: bool,
+    /// Its chapters too, as files of their own.
+    chapters: bool,
 }
 
 impl Videos {
@@ -47,20 +50,30 @@ impl Videos {
             _ if self.found == 0 => serde_json::Value::Null,
             _ if self.as_pages => false.into(),
             q if part.is_some() => serde_json::json!({ "quality": q, "part": part }),
+            q if self.chapters && self.in_pieces() => serde_json::json!({ "quality": q, "chapters": true }),
             q => q.into(),
         })
     }
 
+    /// Whether a part of it, or its chapters, can be asked for: of one video, not of its picture.
+    fn in_pieces(&self) -> bool {
+        self.found == 1 && !self.as_pages && QUALITIES[self.quality].1 != Some("picture")
+    }
+
     fn part(&self) -> Result<Option<reidm_core::cut::Part>, String> {
-        if self.found != 1 || self.as_pages {
+        if !self.in_pieces() || self.chapters {
             return Ok(None);
         }
         reidm_core::cut::Part::typed(&self.from, &self.to, self.exact).map_err(|e| e.to_string())
     }
 
-    /// Only a part of the one video there is.
+    /// Only a part of the one video there is, or its chapters with it.
     fn part_row(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        egui::CollapsingHeader::new("Only a part of it").id_salt("add-part").show(ui, |ui| {
+        egui::CollapsingHeader::new("Only a part of it, or its chapters").id_salt("add-part").show(ui, |ui| {
+            ui.checkbox(&mut self.chapters, "Each chapter as a file too, in a folder beside the video").on_hover_text("Where the site gives chapters. Needs ffmpeg.");
+            if self.chapters {
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label("From");
                 ui.add(egui::TextEdit::singleline(&mut self.from).hint_text("the beginning").desired_width(90.0));
@@ -97,7 +110,7 @@ impl App {
                     });
                 });
             });
-            if count == 1 && !v.as_pages {
+            if count == 1 && v.in_pieces() {
                 v.part_row(ui, p);
             }
         }
@@ -358,6 +371,8 @@ mod tests {
         let part = Videos { from: "1:20".into(), ..one.clone() };
         assert_eq!(part.media().unwrap(), serde_json::json!({ "quality": null, "part": { "from": "1:20" } }));
         assert!(Videos { to: "1:10".into(), ..part.clone() }.media().is_err());
+        assert_eq!(Videos { quality: 1, chapters: true, ..part.clone() }.media().unwrap(), serde_json::json!({ "quality": "best", "chapters": true }), "one or the other");
+        assert_eq!(Videos { quality: QUALITIES.len() - 1, ..part.clone() }.media().unwrap(), "picture");
         assert_eq!(Videos { as_pages: true, quality: 3, ..part }.media().unwrap(), false);
         for (name, quality) in QUALITIES {
             let s: reidm_core::Settings = serde_json::from_value(serde_json::json!({ "default_dir": "/d", "connections": 8 })).unwrap();

@@ -51,6 +51,12 @@ pub struct Media {
     /// Only this part of the video. ffmpeg fetches it, in one go: stopped, it begins again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<Part>,
+    /// Only the picture that stands for the video, not the video.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture_only: bool,
+    /// Beside the video, each of its chapters as a file, in a folder of their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chapters: bool,
 }
 
 impl Media {
@@ -58,16 +64,21 @@ impl Media {
     pub(crate) fn check(&self) -> Result<()> {
         if let Some(p) = &self.part {
             p.check()?;
-            if self.subtitles_only {
-                bail!("subtitles come whole: ask for a part of the video, or for its subtitles only, not both");
-            }
+        }
+        if [self.part.is_some(), self.subtitles_only, self.picture_only, self.chapters].iter().filter(|b| **b).count() > 1 {
+            bail!("ask for one of these at a time: a part of the video, its chapters as files, its subtitles only, its picture only");
         }
         Ok(())
     }
 
     /// Whether both ask for the same thing of a page, which is then one download.
     pub(crate) fn same_as(&self, other: &Media) -> bool {
-        self.format == other.format && self.part == other.part
+        self.format == other.format && self.part == other.part && self.picture_only == other.picture_only && self.chapters == other.chapters
+    }
+
+    /// Not the video itself, but something that comes with it.
+    fn aside(&self) -> bool {
+        self.subtitles_only || self.picture_only
     }
 }
 
@@ -1410,6 +1421,23 @@ pub(crate) async fn kill_tree(child: &mut tokio::process::Child) {
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
 }
 
+/// Put the chapters in `from` into a folder beside the finished `video` and named after it. `None` when
+/// there are none.
+fn place_chapters(from: &Path, video: &Path) -> Result<Option<PathBuf>> {
+    let files: Vec<PathBuf> = std::fs::read_dir(from).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+    let (Some(dir), Some(stem), false) = (video.parent(), video.file_stem(), files.is_empty()) else { return Ok(None) };
+    let to = crate::unique_path(dir, &format!("{} - chapters", stem.to_string_lossy()), |_| false);
+    std::fs::create_dir(&to).with_context(|| format!("cannot make {}", to.display()))?;
+    for f in files {
+        let dest = to.join(f.file_name().context("a chapter without a name")?);
+        // On another drive, a rename can't move it.
+        if std::fs::rename(&f, &dest).is_err() {
+            std::fs::copy(&f, &dest).with_context(|| format!("cannot save {}", dest.display()))?;
+        }
+    }
+    Ok(Some(to))
+}
+
 /// The next line from yt-dlp, decoded leniently: a title in another encoding must not end the
 /// reading (yt-dlp would then block on a full pipe, and the download hang). `buf` keeps a line
 /// read halfway when the caller's `select!` moves on, so this is safe to cancel.
@@ -1617,18 +1645,18 @@ impl Manager {
             Some(l) => in_language(&media.format, &l),
             None => media.format.clone(),
         };
-        let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.subtitles_only);
+        let container = media.container.as_deref().filter(|c| CONTAINERS.contains(c) && media.audio.is_none() && !media.aside());
         let youtube = url::Url::parse(&item.request.url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"));
         // What is known of the video goes into the file, until that has failed for it once.
-        let mut embed = extras.metadata && !media.subtitles_only;
-        if media.part.is_some() {
+        let mut embed = extras.metadata && !media.aside();
+        if media.part.is_some() || media.picture_only {
             // Both go by the times of the whole video.
             extras.subtitles.clear();
             extras.sponsorblock = false;
         }
         extras.embed_subtitles &= !extras.subtitles.is_empty() && !media.subtitles_only && !sound_only(&media);
         // ffmpeg joins, converts and remuxes; subtitles are turned into SRT with it too.
-        let merging = embed || media.part.is_some() || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
+        let merging = embed || media.part.is_some() || media.chapters || media.picture_only || extras.embed_subtitles || media.format.contains('+') || media.audio.is_some() || container.is_some() || media.subtitles_only || (extras.sponsorblock && youtube);
         let ffmpeg = if merging {
             if cfg!(windows) && !tools.join("ffmpeg").join("ffmpeg.exe").is_file() && find_on_path("ffmpeg").is_none() {
                 self.set_note(id, Some("getting ffmpeg (first time only)"));
@@ -1641,10 +1669,10 @@ impl Manager {
         } else {
             None
         };
+        if (media.part.is_some() || media.chapters) && ffmpeg.is_none() {
+            bail!("a video's parts and chapters are cut out by ffmpeg: install it (Linux: sudo apt install ffmpeg; macOS: brew install ffmpeg), or download the whole video");
+        }
         if media.part.is_some() {
-            if ffmpeg.is_none() {
-                bail!("a part of a video is cut out by ffmpeg: install it (Linux: sudo apt install ffmpeg; macOS: brew install ffmpeg), or download the whole video");
-            }
             if ffmpeg_would_go_around(self.settings().proxy.for_videos(&item.request.url).as_deref()) {
                 bail!("a part of a video is fetched by ffmpeg, which can't use a SOCKS proxy and would connect without it: download the whole video, or use an HTTP proxy");
             }
@@ -1664,6 +1692,7 @@ impl Manager {
             (None, Some(stem)) => format!("{}.%(ext)s", stem.replace('%', "%%")),
             // The height keeps two qualities of one video apart: with the same name, yt-dlp
             // would take the first file for the second and download nothing.
+            (None, None) if media.picture_only => "%(title).150B [%(id)s].%(ext)s".to_string(),
             (None, None) => "%(title).150B [%(id)s] %(height&{}p|audio)s.%(ext)s".to_string(),
         };
         let name = match (&media.part, name.strip_suffix(".%(ext)s")) {
@@ -1673,13 +1702,15 @@ impl Manager {
         };
         // Pieces in a folder of their own among the unfinished downloads, the finished file in
         // `dir`. A download begun before there was a temporary folder carries on beside its file.
-        let beside = !leftovers(&item.path).is_empty() && !media.subtitles_only;
+        let beside = !leftovers(&item.path).is_empty() && !media.aside();
         let work = self.begin_part(&mut item).await?;
         // Cookies and the proxy's password stay among the user's own files: another drive may be
         // one everybody reads.
         let private = if beside || disk::is_beside(&work) { data_dir.clone() } else { work.clone() };
-        // Subtitles alone go into a folder of their own first: whatever appears there is them.
+        // Subtitles alone, or the picture, go into a folder of their own first: whatever appears there is them.
+        // So do the chapters.
         let subs_dir = work.join("subtitles");
+        let chapters_dir = work.join("chapters");
         if !beside {
             std::fs::create_dir_all(&work)?;
         }
@@ -1740,12 +1771,14 @@ impl Manager {
                 .args(["--print", "before_dl:REIDM-NAME %(filename)s"])
                 .args(["--print", &size])
                 .args(["--print", "after_move:REIDM-FILE %(filepath)s"]);
-            if media.subtitles_only {
+            if media.aside() {
                 let _ = std::fs::remove_dir_all(&subs_dir);
                 std::fs::create_dir_all(&subs_dir)?;
-                cmd.args(["--skip-download", "--write-auto-subs"]).arg("-o").arg(subs_dir.join(&name));
+                cmd.arg("--skip-download").arg("-o").arg(subs_dir.join(&name));
+                // A premiere has its picture before it has any format.
+                cmd.args(if media.picture_only { &["--write-thumbnail", "--ignore-no-formats-error"][..] } else { &["--write-auto-subs"] });
                 if ffmpeg.is_some() {
-                    cmd.args(["--convert-subs", "srt"]);
+                    cmd.args(if media.picture_only { ["--convert-thumbnails", "jpg"] } else { ["--convert-subs", "srt"] });
                 }
             } else {
                 cmd.args(["-f", &format]).args(["--merge-output-format", container.unwrap_or("mp4/webm/mkv")]);
@@ -1760,9 +1793,13 @@ impl Manager {
                     cmd.arg("--force-keyframes-at-cuts");
                 }
             }
+            if media.chapters {
+                let _ = std::fs::remove_dir_all(&chapters_dir);
+                cmd.arg("--split-chapters").arg("-P").arg(format!("chapter:{}", chapters_dir.display())).args(["-o", "chapter:%(section_number)02d %(section_title).100B.%(ext)s"]);
+            }
             if beside {
                 cmd.arg("-o").arg(dir.join(&name));
-            } else if !media.subtitles_only {
+            } else if !media.aside() {
                 cmd.arg("-P").arg(format!("home:{}", dir.display())).arg("-P").arg(format!("temp:{}", work.display())).arg("-o").arg(&name);
             }
             if let Some(f) = &ffmpeg {
@@ -1794,7 +1831,7 @@ impl Manager {
                 }
             }
             // Nothing to cut when there is no video.
-            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.subtitles_only, (extras.embed_subtitles && ffmpeg.is_some()).then_some(container)));
+            cmd.args(extras.args(youtube && ffmpeg.is_some() && !media.aside(), (extras.embed_subtitles && ffmpeg.is_some()).then_some(container)));
             // The page a stream was found on: many sites refuse a stream's pieces without it.
             if let Some(r) = item.request.referer.as_deref().filter(|r| r.starts_with("http://") || r.starts_with("https://")) {
                 cmd.args(["--referer", r]);
@@ -1833,7 +1870,7 @@ impl Manager {
             let before = tokio::task::spawn_blocking(move || std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()).await.unwrap_or_default();
             let child = cmd.spawn().with_context(|| format!("cannot run {}", ytdlp.display()));
             let ended = match child {
-                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.subtitles_only, becomes, &before, media.part.as_ref().map(|p| (p, work.as_path()))).await,
+                Ok(child) => self.watch_ytdlp(id, &live, child, limits, !media.aside(), becomes, &before, media.part.as_ref().map(|p| (p, work.as_path()))).await,
                 Err(e) => Err(e),
             };
             if let Some(p) = &cookies {
@@ -1865,19 +1902,39 @@ impl Manager {
                     tracing::info!("download {id}: another file has that name; the video's id and format go into this one's");
                     continue;
                 }
-                Ended::Done(_) if media.subtitles_only => {
+                Ended::Done(_) if media.aside() => {
                     let me = self.clone();
-                    let (from, to) = (subs_dir.clone(), dir.clone());
-                    let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to)).await.map_err(|e| anyhow!("{e}"))?;
+                    let (from, to, picture) = (subs_dir.clone(), dir.clone(), media.picture_only);
+                    let placed = tokio::task::spawn_blocking(move || me.place_subtitles(id, &from, &to, picture)).await.map_err(|e| anyhow!("{e}"))?;
                     Self::delete_part(&work);
                     placed?;
                     return Ok(true);
                 }
                 Ended::Done(path) => {
+                    let chapters = if media.chapters {
+                        let (from, beside) = (chapters_dir.clone(), path.clone());
+                        match tokio::task::spawn_blocking(move || place_chapters(&from, &beside)).await.map_err(|e| anyhow!("{e}"))? {
+                            Ok(d) => {
+                                if d.is_none() {
+                                    tracing::info!("download {id}: the video has no chapters");
+                                }
+                                d
+                            }
+                            Err(e) => {
+                                tracing::warn!("download {id}: its chapters could not be saved: {e:#}");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     Self::delete_part(&work);
                     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     live.progress.store(len, Ordering::Relaxed);
                     if !self.placed(id, &path, &live) {
+                        if let Some(d) = chapters {
+                            let _ = std::fs::remove_dir_all(d);
+                        }
                         return Ok(true);
                     }
                     if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
@@ -1887,7 +1944,13 @@ impl Manager {
                     // Marked as from the internet, as the browser would have marked it.
                     let (url, referer) = (item.request.url.clone(), item.request.referer.clone());
                     if self.settings().mark_downloads {
-                        let _ = tokio::task::spawn_blocking(move || disk::mark_from_internet(&path, &url, referer.as_deref())).await;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            for f in chapters.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+                                disk::mark_from_internet(&f.path(), &url, referer.as_deref());
+                            }
+                            disk::mark_from_internet(&path, &url, referer.as_deref())
+                        })
+                        .await;
                     }
                     return Ok(true);
                 }
@@ -1940,11 +2003,14 @@ impl Manager {
         }
     }
 
-    /// Move subtitles fetched alone into the download's folder, each under a name of its own,
-    /// and make the first the download's file.
-    fn place_subtitles(&self, id: u64, from: &Path, to: &Path) -> Result<()> {
+    /// Move subtitles fetched alone, or the picture, into the download's folder, each under a name of its
+    /// own, and make the first the download's file.
+    fn place_subtitles(&self, id: u64, from: &Path, to: &Path, picture: bool) -> Result<()> {
         let mut found: Vec<PathBuf> = std::fs::read_dir(from)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
         found.sort();
+        if found.is_empty() && picture {
+            bail!("the site gives no picture for this video");
+        }
         if found.is_empty() {
             bail!("the video has no subtitles in the languages asked for (Options › Advanced, or the playlist's Subtitles)");
         }

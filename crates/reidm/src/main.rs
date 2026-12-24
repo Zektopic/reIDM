@@ -41,6 +41,12 @@ struct VideoArgs {
     /// seconds early.
     #[arg(long)]
     exact: bool,
+    /// The video, and each of its chapters as a file, in a folder beside it. Needs ffmpeg.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact"])]
+    chapters: bool,
+    /// Not the video: only the picture that stands for it.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact", "chapters", "video"])]
+    picture: bool,
     /// How to name the file: text with {title}, {artist}, {channel}, {track}, {album}, {date},
     /// {quality}, {site} and {id} in it. Without it, as set in Options (`reidm options video_name`).
     #[arg(long, value_name = "TEMPLATE", conflicts_with = "output")]
@@ -58,6 +64,12 @@ impl VideoArgs {
             None if self.exact => bail!("--exact is about a part of the video: say which with --from and --to"),
             None => {}
         }
+        if self.chapters {
+            m.insert("chapters".into(), true.into());
+        }
+        if self.picture {
+            m.insert("quality".into(), "picture".into());
+        }
         if let Some(n) = &self.name {
             reidm_core::media::name_preview(n)?;
             m.insert("name".into(), n.as_str().into());
@@ -66,7 +78,7 @@ impl VideoArgs {
     }
 
     fn any(&self) -> bool {
-        self.from.is_some() || self.to.is_some() || self.exact || self.name.is_some()
+        self.from.is_some() || self.to.is_some() || self.exact || self.name.is_some() || self.chapters || self.picture
     }
 }
 
@@ -2354,6 +2366,9 @@ mod tests {
         };
         assert_eq!(read(&["--from", "80", "--to", "3:05"]).unwrap().unwrap(), serde_json::json!({ "part": { "from": "1:20", "to": "3:05" } }));
         assert_eq!(read(&["--to", "5", "--exact"]).unwrap().unwrap(), serde_json::json!({ "part": { "to": "0:05", "exact": true } }));
+        assert_eq!(read(&["--chapters"]).unwrap().unwrap(), serde_json::json!({ "chapters": true }));
+        assert_eq!(read(&["--picture"]).unwrap().unwrap(), serde_json::json!({ "quality": "picture" }));
+        assert!(read(&["--chapters", "--picture"]).is_none() && read(&["--chapters", "--from", "1"]).is_none());
         assert_eq!(read(&["--name", "{artist} - {title}"]).unwrap().unwrap(), serde_json::json!({ "name": "{artist} - {title}" }));
         assert!(read(&["--name", "../{title}"]).unwrap().is_err() && read(&["--name", "{title}", "-o", "a.mp4"]).is_none());
         assert!(read(&["--from", "3:05", "--to", "80"]).unwrap().is_err() && read(&["--exact"]).unwrap().is_err());
