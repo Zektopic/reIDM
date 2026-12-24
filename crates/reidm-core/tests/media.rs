@@ -123,7 +123,7 @@ case "$(cat "$here/mode" 2>/dev/null)" in
               echo "ERROR: Postprocessing: Conversion failed!" >&2; exit 1 ;; esac ;;
   # What is live: ffmpeg writes it, from the beginning at each start, and says nothing.
   live) echo "REIDM-LIVE True"; echo "REIDM-NAME $file"
-        n=$(wc -l < "$here/runs.txt"); { printf 'minutes of run %s ' "$n"; head -c 5000 /dev/zero; } > "$temp/$(basename "$file").part"
+        n=$(($(wc -l < "$here/runs.txt"))); { printf 'minutes of run %s ' "$n"; head -c 5000 /dev/zero; } > "$temp/$(basename "$file").part"
         i=0; while [ ! -e "$here/go" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done ;;
   # It has ended, and something it started still holds its output.
   held) echo "REIDM-NAME $file"; printf 'video' > "$file"; echo "REIDM-FILE $file"; sleep 30 & exit 0 ;;

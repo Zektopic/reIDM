@@ -1509,11 +1509,13 @@ async fn downloads_move_to_another_folder_whatever_state_they_are_in() {
     assert!(!dl.join("later.bin").exists());
 
     // Running: it carries on, and lands there.
-    m.update_settings(SettingsPatch { speed_limit: Some(300 << 10), limit_enabled: Some(true), ..Default::default() }).unwrap();
+    // Slow enough that it is still running whenever a busy computer gets to look.
+    m.update_settings(SettingsPatch { speed_limit: Some(40 << 10), limit_enabled: Some(true), ..Default::default() }).unwrap();
     let slow = add("/slow.bin");
     wait_until("under way", || m.get(slow).unwrap().downloaded > 0 || state(&m, slow) == Status::Done);
     assert_eq!(state(&m, slow), Status::Running);
     m.relocate(slow, &to).unwrap();
+    m.update_settings(SettingsPatch { limit_enabled: Some(false), ..Default::default() }).unwrap();
     wait_until("the running one", || state(&m, slow) == Status::Done);
     assert_eq!(std::fs::read(to.join("slow.bin")).unwrap(), data);
 
