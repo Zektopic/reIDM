@@ -219,7 +219,7 @@ impl App {
         if playlist {
             let s = self.known_settings().unwrap_or_default();
             let dir = |n: &str| s.folders.dirs.get(n).filter(|_| s.folders.sort).cloned().unwrap_or_else(|| s.default_dir.clone());
-            self.playlist.open_with(videos.playlist.clone(), dir("Video"), dir("Music"));
+            self.playlist.open_with(videos.playlist.clone(), dir("Video"), dir("Music"), s.video_name());
             self.add = AddState::default();
         }
         ctx.data_mut(|d| d.insert_temp(videos_id, videos));

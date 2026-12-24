@@ -575,6 +575,7 @@ a new speed limit included, to transfers already running.
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
 | `video_default` | what a video comes in when nobody chose: `{ "height": 1080, "codec": "H264", "container": "mp4" }`, whole. `height` 0 is the best there is; `codec` is `Any`, `H264`, `Vp9` or `Av1`, preferred where the video has it; `container` is `mp4`, `mkv`, `webm` or `""` for whatever it comes in (from 0.31) |
 | `video_metadata` | put the title, artist and chapters into videos and music, and the cover into music (on); needs ffmpeg, and is left out without it (from 0.31) |
+| `video_name` | how the files of videos are named when neither `filename` nor `media.name` does: a template as for `media.name`, `""` (the default) for the title, id and quality. Taken when the download is added (from 0.33) |
 | `video_subtitles`, `video_auto_subtitles`, `video_sponsorblock` | for every video: subtitle languages to save beside it (`"en, de"`; checked, so anything but language codes is dropped), the site's automatic subtitles too, SponsorBlock cuts on YouTube (from 0.12) |
 | `video_embed_subtitles` | put those subtitles into the video instead of beside it (off); needs ffmpeg, and sound alone keeps them beside it (from 0.32) |
 | `other_extensions` | take downloads from Prism's, Mister Download Manager's and Awesome Downloader's extensions where those apps aren't installed (default `true`). Changing it registers or removes reIDM's registrations of their hosts at once; see [Browser integration](BROWSER_INTEGRATION.md#other-download-managers-extensions) |
@@ -754,9 +755,14 @@ converted to MP3 or Opus, `"audio": "mp3"`. From 0.27, also:
 | `subtitles_only` | `true`: only the subtitles, as SRT with ffmpeg. The download's file is the first of them, and the others are beside it. A video with none in those languages (English by default) fails, saying so |
 | `audio_lang` | the language of the sound, for a video dubbed in several: `de`, `pt-BR`. `de` also takes `de-DE`. Tried before every choice in `format`, all of which stay as they are for a video without it (from 0.32) |
 | `part` | only this part of the video: `{ "from": "1:20", "to": "3:05", "exact": false }` (from 0.33). Times are text (`1:20`, `1:02:03.5`) or seconds; without `from` it starts at the beginning, without `to` it goes to the end. `exact` cuts right there by making the part anew, which is slow; otherwise it may begin some seconds early. ffmpeg fetches it, so it needs ffmpeg, doesn't go through a SOCKS proxy (it is refused then), keeps to no speed limit and begins again when stopped. Its name ends with the times, and it comes without subtitles, chapters and SponsorBlock |
-| `name` | the file's name: text with `{title}`, `{channel}`, `{date}` and `{id}`. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
+| `name` | the file's name: text with `{title}`, `{artist}`, `{channel}`, `{track}`, `{album}`, `{date}`, `{quality}`, `{site}` and `{id}` in it (all but title, channel, date and id from 0.33), whatever `filename` says. A `/`, `\` or `..` makes it ignored, as does an unknown `{…}` |
 
 For the picture without sound, the selector is `bestvideo…` (as `reidm_core::media::video_only_selector` makes it).
+
+#### `POST /api/media/name`
+
+`{ "name": "{artist} - {title}" }` — what a file would be called by such a template, for a video made up:
+`{ "preview": "Blender Studio - Big Buck Bunny.mp4" }`. `400` with the reason for one that can't be used (from 0.33).
 
 #### `GET /api/tools`, `POST /api/tools/update`
 
@@ -875,7 +881,8 @@ in `/ext/add` while this reIDM runs; `queues` those besides *Download Later* (bo
 [`refresh-capture`](#post-apidownloadsidrefresh-capture)), with its file name, or `null`.
 
 `media: true` means `/ext/add` accepts `media` (from 0.5.0), and `media_default: true` that it may be `true`
-or a quality's name (from 0.31). An older reIDM would save a video's
+or a quality's name (from 0.31). `video_name: true` says that a name for videos is set, so the extension sends only one
+that the user typed (from 0.33). An older reIDM would save a video's
 web page instead, so the extension checks this first.
 
 #### `POST /ext/add`

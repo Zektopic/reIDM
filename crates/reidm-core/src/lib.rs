@@ -2073,6 +2073,10 @@ impl Manager {
             }
             req.checksum = Some(c.checked()?);
         }
+        // Now rather than when it starts: another name halfway through would leave its pieces behind.
+        if let Some(m) = req.media.as_mut().filter(|m| m.name.is_none() && req.filename.is_none()) {
+            m.name = Some(self.0.settings.lock().unwrap().video_name.clone()).filter(|n| !n.is_empty());
+        }
         if let Some(m) = &req.media {
             if !valid_format(&m.format) {
                 bail!("not a format selector: {:?}", m.format);

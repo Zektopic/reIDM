@@ -116,6 +116,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
                  [--mirror URL]... [--from TIME] [--to TIME] [--exact]
+                 [--name TEMPLATE]
 ```
 
 Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
@@ -146,6 +147,15 @@ making it anew, which is slow. This needs ffmpeg. Such an address is taken for a
 
 ```sh
 reidm add 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' --from 1:20 --to 3:05
+```
+
+`--name` names the file of each video by a template: text with `{title}`, `{artist}`, `{channel}`, `{track}`,
+`{album}`, `{date}`, `{quality}`, `{site}` and `{id}` in it, in quotes. To name every video like that, set the option once; an
+example shows what comes of it:
+
+```text
+$ reidm options video_name '{artist} - {title}'
+video_name = "{artist} - {title}"   (such as: Blender Studio - Big Buck Bunny.mp4)
 ```
 
 Adding an address reIDM already has doesn't create a duplicate: a stopped download carries on,

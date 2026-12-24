@@ -79,7 +79,7 @@ done
 [ -n "$home" ] && out="$home/$out"
 printf '%s' "$temp" > "$here/temp.txt"
 [ -n "$cookies" ] && { printf '%s' "$cookies" > "$here/cookies-at.txt"; ls -l "$cookies" | cut -c1-10 > "$here/cookies-mode.txt"; }
-file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')
+file=$(printf '%s' "$out" | sed 's/%(ext)s/mp4/; s/%(title)\.150B/Clip/; s/%(id)\.40B/abc/; s/%(id)s/abc/; s/%(format_id)s/18/; s/%(height&{}p|audio)s/360p/')
 case "$(cat "$here/mode" 2>/dev/null)" in
   oldpart) case " $* " in *" --concurrent-fragments "*) echo "ERROR: fragment 1 not found, unable to continue" >&2; exit 1 ;; esac ;;
   fail) echo "WARNING: [youtube] something minor" >&2; echo "ERROR: [youtube] abc: Video unavailable" >&2; exit 1 ;;
@@ -226,6 +226,32 @@ async fn two_videos_of_one_name_are_two_files() {
     let c = wait_for(&m, c, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_ne!(c.path.file_stem(), a.path.file_stem(), "{}", c.path.display());
     assert_eq!(std::fs::read_to_string(tools.join("runs.txt")).unwrap().lines().count(), 2, "asked again once, with another name");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn videos_are_named_as_options_says_unless_somebody_named_them() {
+    let (m, dl, _tools, _dir) = setup("names", "");
+    for bad in ["../{title}", "{titel}"] {
+        assert!(m.update_settings(SettingsPatch { video_name: Some(bad.into()), ..Default::default() }).is_err(), "{bad}");
+    }
+    m.update_settings(SettingsPatch { video_name: Some(" {id}: {title}".into()), ..Default::default() }).unwrap();
+    let finished = |r: Request| async {
+        let id = m.add(r).unwrap();
+        wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.path.file_name().unwrap().to_string_lossy().into_owned()
+    };
+    assert_eq!(finished(video(&dl, "18")).await, "abc_ Clip.mp4");
+    assert_eq!(finished(Request { filename: Some("mine.mp4".into()), ..video(&dl, "22") }).await, "mine.mp4");
+    let mut own = video(&dl, "37");
+    own.media.as_mut().unwrap().name = Some("{title}".into());
+    assert_eq!(finished(own).await, "Clip.mp4");
+    // One that waits keeps the name it was added with; no file on Windows can be called CON.
+    let later = reidm_core::AddOptions { later: true, ..Default::default() };
+    m.update_settings(SettingsPatch { video_name: Some("CON".into()), ..Default::default() }).unwrap();
+    let id = m.add_with(video(&dl, "38"), later).unwrap().id;
+    m.update_settings(SettingsPatch { video_name: Some(String::new()), ..Default::default() }).unwrap();
+    m.resume(id).unwrap();
+    assert_eq!(wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await.path, dl.join("_CON.mp4"));
+    assert_eq!(finished(video(&dl, "43")).await, "Clip [abc] 360p.mp4");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -581,7 +607,7 @@ async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
     let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     assert_eq!(after("-f").as_deref(), Some("bestvideo[height<=720][vcodec^=vp]/bestvideo[height<=720]/bestvideo"), "the picture alone");
     assert_eq!(after("--merge-output-format").as_deref(), Some("mkv"));
-    assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated)s).%(ext)s"));
+    assert_eq!(after("-o").as_deref(), Some("07 - %(title).150B (%(upload_date>%Y-%m-%d|undated).10B).%(ext)s"));
     let ffmpeg = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()));
     assert_eq!(after("--remux-video").as_deref(), ffmpeg.then_some("mkv"), "remuxed when there is ffmpeg to do it");
 }

@@ -627,6 +627,13 @@ pub struct Settings {
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
+impl Settings {
+    /// How videos are named, as set in Options; empty for the usual.
+    pub fn video_name(&self) -> String {
+        self.rest.get("video_name").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+    }
+}
+
 /// The knobs one performance preset sets, as `GET /api/settings` lists them.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 pub struct Profile {

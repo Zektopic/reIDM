@@ -40,8 +40,8 @@ pub struct Media {
     /// else English.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subtitles_only: bool,
-    /// How to name the file: plain text with `{title}`, `{channel}`, `{date}` and `{id}` (see
-    /// [`output_template`]); the video's title and id when `None`.
+    /// How to name the file: plain text with `{title}`, `{channel}`, `{date}` and others in it (see
+    /// [`output_template`]). Without it, and without a name for the file, the one in the settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The language of the sound, for a video dubbed in several (`de`, `pt-BR`); the one it was made in
@@ -75,33 +75,95 @@ impl Media {
 /// remuxed into, which some codecs can't go in.
 pub const CONTAINERS: [&str; 3] = ["mp4", "mkv", "webm"];
 
-/// A file name for yt-dlp from reIDM's template: plain text with `{title}`, `{channel}`, `{date}`
-/// (YYYY-MM-DD) and `{id}`, and the right extension after it. `%` in the text is doubled so it
-/// can't become one of yt-dlp's fields, characters Windows refuses in names become `_`, and a
-/// path separator or `..` is refused, so a name can't leave its folder. `None` for an empty or
-/// unusable template (an unknown or unclosed `{…}`).
-pub fn output_template(name: &str) -> Option<String> {
+/// What may stand in a name template: its name, yt-dlp's fields for it (the first the site gives, else what
+/// is after `|`), the most bytes it may take, and an example.
+const NAME_FIELDS: [(&str, &str, usize, &str); 9] = [
+    ("title", "title", 150, "Big Buck Bunny"),
+    ("artist", "artist,creator,uploader,channel|unknown artist", 80, "Blender Studio"),
+    ("channel", "channel,uploader|unknown channel", 80, "Blender"),
+    ("track", "track,title", 150, "Bunny's Theme"),
+    ("album", "album,playlist_title|no album", 80, "Open Movies"),
+    ("date", "upload_date>%Y-%m-%d|undated", 10, "2026-12-21"),
+    ("quality", "height&{}p|audio", 10, "1080p"),
+    ("site", "extractor_key", 40, "Youtube"),
+    ("id", "id", 40, "aqz-KE-bpKQ"),
+];
+
+/// One piece of a name template: text, made safe for every system, or one of [`NAME_FIELDS`].
+enum Piece {
+    Text(String),
+    Field(usize),
+}
+
+/// A name template, checked: text with fields in braces. A path separator or `..` is refused, so a name
+/// can't leave its folder; the characters Windows refuses in names become `_`.
+fn read_template(name: &str) -> Result<Vec<Piece>> {
     let name = name.trim();
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") || name.chars().count() > 200 {
-        return None;
+    if name.is_empty() {
+        bail!("the name is empty");
     }
-    let text = |t: &str| t.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect::<String>().replace('%', "%%");
-    let (mut out, mut rest) = (String::new(), name);
+    if name.contains(['/', '\\']) || name.contains("..") {
+        bail!("a name can't have / or \\ or .. in it: it is a file's name, not a folder's");
+    }
+    let mut out = Vec::new();
+    let text = |out: &mut Vec<Piece>, t: &str| {
+        let mut t: String = t.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() || crate::is_bidi_control(c) { '_' } else { c }).collect();
+        // A file whose name begins with a dot is hidden.
+        if out.is_empty() && t.starts_with('.') {
+            t.replace_range(..1, "_");
+        }
+        if !t.is_empty() {
+            out.push(Piece::Text(t));
+        }
+    };
+    let mut rest = name;
     while let Some(i) = rest.find('{') {
-        out.push_str(&text(&rest[..i]));
+        text(&mut out, &rest[..i]);
         let after = &rest[i + 1..];
-        let j = after.find('}')?;
-        out.push_str(match &after[..j] {
-            "title" => "%(title).150B",
-            "channel" => "%(channel,uploader|unknown channel)s",
-            "date" => "%(upload_date>%Y-%m-%d|undated)s",
-            "id" => "%(id)s",
-            _ => return None,
-        });
-        rest = &after[j + 1..];
+        let (field, then) = after.split_once('}').context("a { without its }")?;
+        let known = NAME_FIELDS.iter().position(|f| f.0 == field);
+        out.push(Piece::Field(known.with_context(|| format!("there is no {{{field}}}; there are {}", NAME_FIELDS.map(|f| format!("{{{}}}", f.0)).join(", ")))?));
+        rest = then;
     }
-    out.push_str(&text(rest));
+    text(&mut out, rest);
+    if text_len(&out) + 10 * out.len() > MOST_NAME {
+        bail!("that is too long for a file's name");
+    }
+    Ok(out)
+}
+
+/// The most bytes a name may come to. Drives take 255, with the extension and what a piece's name ends with.
+const MOST_NAME: usize = 200;
+
+fn text_len(pieces: &[Piece]) -> usize {
+    pieces.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
+}
+
+/// A file name for yt-dlp from reIDM's template: plain text with [`NAME_FIELDS`] in braces, and the right
+/// extension after it. `%` in the text is doubled so it can't become one of yt-dlp's fields, and what each
+/// field may take is cut so that the whole fits. `None` for an empty or unusable template.
+pub fn output_template(name: &str) -> Option<String> {
+    let pieces = read_template(name).ok()?;
+    let wanted: usize = pieces.iter().map(|p| if let Piece::Field(i) = p { NAME_FIELDS[*i].2 } else { 0 }).sum();
+    let room = MOST_NAME - text_len(&pieces);
+    let mut out = String::new();
+    for p in &pieces {
+        match p {
+            Piece::Text(t) => out.push_str(&t.replace('%', "%%")),
+            Piece::Field(i) => {
+                let (_, field, most, _) = NAME_FIELDS[*i];
+                let most = if wanted > room { (most * room / wanted).max(10) } else { most };
+                out.push_str(&format!("%({field}).{most}B"));
+            }
+        }
+    }
     Some(format!("{out}.%(ext)s"))
+}
+
+/// What a file would be called by this template, for a video made up; or what is wrong with it.
+pub fn name_preview(name: &str) -> Result<String> {
+    let stem: String = read_template(name)?.into_iter().map(|p| if let Piece::Field(i) = p { NAME_FIELDS[i].3.to_string() } else if let Piece::Text(t) = p { t } else { String::new() }).collect();
+    Ok(crate::sanitize_filename(&format!("{stem}.mp4")))
 }
 
 /// The selector for the picture without sound ("Video only"): the best video at most `height`
@@ -1368,6 +1430,8 @@ enum Ended {
     Restart,
     /// Stopped by reIDM: another file already has the name it chose.
     NameTaken,
+    /// Stopped by reIDM: the name it chose is one of Windows' devices (`CON.mp4`), which no file there can have.
+    NameReserved,
     /// Stopped by reIDM: the video, this long, ends before the part asked for begins.
     TooShort(crate::cut::Moment),
 }
@@ -1621,6 +1685,8 @@ impl Manager {
         let mut refused: Option<String> = None;
         // How many names were taken by other files already; see `Ended::NameTaken`.
         let mut taken = 0;
+        // Whether the name has to begin otherwise; see `Ended::NameReserved`.
+        let mut reserved = false;
         loop {
             // The video's id and format tell two videos of one title apart, and two formats of one.
             let name = match (taken, name.strip_suffix(".%(ext)s")) {
@@ -1628,6 +1694,7 @@ impl Manager {
                 (1, Some(stem)) => format!("{stem} [%(id)s %(format_id)s].%(ext)s"),
                 (n, Some(stem)) => format!("{stem} [%(id)s %(format_id)s] ({n}).%(ext)s"),
             };
+            let name = if reserved { format!("_{name}") } else { name };
             if live.cancel.load(Ordering::SeqCst) {
                 return Ok(false);
             }
@@ -1775,6 +1842,10 @@ impl Manager {
                 }
                 Ended::Restart => {
                     tracing::info!("download {id}: the speed limit changed; restarting yt-dlp with the new one");
+                    continue;
+                }
+                Ended::NameReserved => {
+                    reserved = true;
                     continue;
                 }
                 Ended::NameTaken => {
@@ -1954,6 +2025,10 @@ impl Manager {
             tokio::select! {
                 line = next_line(&mut out, &mut buf) => match line {
                     Ok(Some(l)) => match l.strip_prefix("REIDM-NAME ") {
+                        Some(n) if saves_a_file && Path::new(n.trim()).file_name().and_then(|f| f.to_str()?.split('.').next()).is_some_and(crate::is_reserved_device) => {
+                            why_stopped = Some(Ended::NameReserved);
+                            break;
+                        }
                         // Subtitles alone are named when they are put into the folder.
                         Some(n) if saves_a_file && !self.ytdlp_may_use(id, Path::new(n.trim()), becomes, before) => {
                             why_stopped = Some(Ended::NameTaken);
@@ -2101,12 +2176,20 @@ mod tests {
     #[test]
     fn a_name_template_becomes_ytdlps_and_cant_leave_its_folder() {
         assert_eq!(output_template("{n} - {title}"), None, "{{n}} is filled in by the window");
-        assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id)s].%(ext)s"));
-        assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel)s %(upload_date>%Y-%m-%d|undated)s.%(ext)s"));
+        assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id).40B].%(ext)s"));
+        assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel).80B %(upload_date>%Y-%m-%d|undated).10B.%(ext)s"));
         assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");
-        for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}"] {
+        for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}", "{title:%s}", &"x".repeat(200)] {
             assert_eq!(output_template(bad), None, "{bad:?}");
+            assert!(name_preview(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(output_template(".{id}").as_deref(), Some("_%(id).40B.%(ext)s"), "not hidden");
+        assert_eq!(name_preview("{artist} - {track}: {quality} 100%").unwrap(), "Blender Studio - Bunny's Theme_ 1080p 100%.mp4");
+        assert!(name_preview("{artiste}").unwrap_err().to_string().contains("{artist}"), "the ones there are");
+        // However many: each gets less.
+        let long = output_template(&"{title}{artist}".repeat(5)).unwrap();
+        let most: usize = long.split(").").skip(1).filter_map(|p| p.split_once('B')?.0.parse::<usize>().ok()).sum();
+        assert!((100..=200).contains(&most), "{long}");
     }
 
     #[test]

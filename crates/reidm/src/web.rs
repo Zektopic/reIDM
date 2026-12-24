@@ -1525,6 +1525,8 @@ async fn ext_ping(State(app): State<App>, h: HeaderMap, Query(q): Query<PingQuer
         "torrents": s.torrents,
         // A quality can be left to the settings, or named (from 0.31).
         "media_default": true,
+        // Whether videos are named as Options says when nobody names one (from 0.33).
+        "video_name": !s.video_name.is_empty(),
         // Where each type of file goes, for the extension's "Download file info" dialog; the folders
         // used lately, and the queues besides *Download Later*, to choose from there.
         "folders": folders_json(&app),
@@ -1923,6 +1925,22 @@ async fn media_playlist(State(app): State<App>, h: HeaderMap, Json(b): Json<UrlB
 }
 
 #[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// What a video's file would be called by a name template, or what is wrong with it.
+async fn media_name(State(app): State<App>, h: HeaderMap, Json(b): Json<NameBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match reidm_core::media::name_preview(&b.name) {
+        Ok(p) => Json(serde_json::json!({ "preview": p })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 struct InspectBody {
     #[serde(default)]
     url: Option<String>,
@@ -2105,6 +2123,8 @@ struct SettingsBody {
     video_default: Option<reidm_core::VideoDefault>,
     #[serde(default)]
     video_metadata: Option<bool>,
+    #[serde(default)]
+    video_name: Option<String>,
     #[serde(default)]
     video_cookie_file: Option<String>,
     #[serde(default)]
@@ -2345,6 +2365,7 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
     out["video_embed_subtitles"] = s.video_embed_subtitles.into();
+    out["video_name"] = s.video_name.clone().into();
     // Beyond what one `json!` can nest.
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2472,6 +2493,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         video_sponsorblock: b.video_sponsorblock,
         video_default: b.video_default,
         video_metadata: b.video_metadata,
+        video_name: b.video_name,
         video_cookie_file: b.video_cookie_file.map(|f| std::path::PathBuf::from(f.trim())),
         extract_archives: b.extract_archives,
         extract_then_trash: b.extract_then_trash,
@@ -2932,6 +2954,7 @@ pub fn router(app: App) -> Router {
         .route("/api/when-done/cancel", post(cancel_when_done))
         .route("/api/media/playlist", post(media_playlist))
         .route("/api/media/info", post(media_info))
+        .route("/api/media/name", post(media_name))
         .route("/api/media/lookup", post(start_lookup))
         .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
         .route("/api/media/lookup/:token/pick", post(pick_lookup))

@@ -229,8 +229,9 @@ impl PlaylistWindow {
 }
 
 impl PlaylistWindow {
-    pub fn open_with(&mut self, url: Option<String>, video_dir: String, music_dir: String) {
+    pub fn open_with(&mut self, url: Option<String>, video_dir: String, music_dir: String, name: String) {
         self.open = true;
+        self.name = name;
         self.own_folder = true;
         self.video_dir = video_dir;
         self.music_dir = music_dir;
@@ -320,7 +321,13 @@ impl PlaylistWindow {
                     ui.separator();
                     ui.label("Name files");
                     ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("{title}").desired_width(220.0))
-                        .on_hover_text("{n} the video's number in the list, {title}, {channel}, {date} (2026-12-21), {id}, and any text: “{n} - {title}”. Empty: the title and the video's id.");
+                        .on_hover_text("{n} the video's number in the list, {title}, {artist}, {channel}, {track}, {album}, {date} (2026-12-21), {quality}, {site}, {id}, and any text: “{n} - {title}”. Empty: the title.");
+                    if !self.name.trim().is_empty() {
+                        match reidm_core::media::name_preview(&self.name.replace("{n}", "01")) {
+                            Ok(n) => ui.label(RichText::new(n).color(p.text_dim).size(12.0)),
+                            Err(e) => ui.label(RichText::new(e.to_string()).color(p.err).size(12.0)),
+                        };
+                    }
                 });
                 ui.separator();
 

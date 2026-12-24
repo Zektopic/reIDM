@@ -41,6 +41,10 @@ struct VideoArgs {
     /// seconds early.
     #[arg(long)]
     exact: bool,
+    /// How to name the file: text with {title}, {artist}, {channel}, {track}, {album}, {date},
+    /// {quality}, {site} and {id} in it. Without it, as set in Options (`reidm options video_name`).
+    #[arg(long, value_name = "TEMPLATE", conflicts_with = "output")]
+    name: Option<String>,
 }
 
 impl VideoArgs {
@@ -54,11 +58,15 @@ impl VideoArgs {
             None if self.exact => bail!("--exact is about a part of the video: say which with --from and --to"),
             None => {}
         }
+        if let Some(n) = &self.name {
+            reidm_core::media::name_preview(n)?;
+            m.insert("name".into(), n.as_str().into());
+        }
         Ok(m)
     }
 
     fn any(&self) -> bool {
-        self.from.is_some() || self.to.is_some() || self.exact
+        self.from.is_some() || self.to.is_some() || self.exact || self.name.is_some()
     }
 }
 
@@ -724,8 +732,10 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
         return Ok(());
     };
     let now = all.get(name).with_context(|| format!("there is no option {name:?}; `reidm options` lists them"))?;
+    // A name template says more by an example.
+    let example = |v: &serde_json::Value| v.as_str().filter(|_| name == "video_name").and_then(|n| reidm_core::media::name_preview(n).ok()).map(|p| format!("   (such as: {p})")).unwrap_or_default();
     if words.is_empty() {
-        println!("{name} = {}", shown(now));
+        println!("{name} = {}{}", shown(now), example(now));
         return Ok(());
     }
     let value = option_value(now, words)?;
@@ -735,7 +745,7 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
     if after.get(name) == Some(now) && value != *now {
         bail!("{name} can't be set like this; it is still {}", shown(now));
     }
-    println!("{name} = {}", shown(&after[name]));
+    println!("{name} = {}{}", shown(&after[name]), example(&after[name]));
     Ok(())
 }
 
@@ -2344,6 +2354,8 @@ mod tests {
         };
         assert_eq!(read(&["--from", "80", "--to", "3:05"]).unwrap().unwrap(), serde_json::json!({ "part": { "from": "1:20", "to": "3:05" } }));
         assert_eq!(read(&["--to", "5", "--exact"]).unwrap().unwrap(), serde_json::json!({ "part": { "to": "0:05", "exact": true } }));
+        assert_eq!(read(&["--name", "{artist} - {title}"]).unwrap().unwrap(), serde_json::json!({ "name": "{artist} - {title}" }));
+        assert!(read(&["--name", "../{title}"]).unwrap().is_err() && read(&["--name", "{title}", "-o", "a.mp4"]).is_none());
         assert!(read(&["--from", "3:05", "--to", "80"]).unwrap().is_err() && read(&["--exact"]).unwrap().is_err());
         assert!(read(&[]).is_none() && read(&["--from", "1", "--no-video"]).is_none());
     }

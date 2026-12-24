@@ -216,8 +216,7 @@ Besides the resolutions there are **Video only** (the picture without sound), **
 - **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
   keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
-  padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
-  A name another file has already gets the video's id and format added.
+  padded to the same width; the rest is as in *Names of videos* below, whose template is filled in here to begin with.
 
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
@@ -239,6 +238,13 @@ segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-p
 "like and subscribe" parts; needs ffmpeg, which reIDM gets on Windows). All off by default. Sound
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
+
+**Names of videos** (Options › Advanced, or `reidm options video_name`): how the file of every video is named that you
+gave no name yourself. Text with any of `{title}`, `{artist}` (else the channel), `{channel}`, `{track}` (else the title),
+`{album}`, `{date}` (2026-12-21), `{quality}` (1080p, or audio), `{site}` and `{id}` in it, such as `{artist} - {title}`; an example under
+the box shows what comes of it. Characters that some system refuses in names are replaced, long parts are cut to
+fit, and a name can't lead out of its folder. A name another file has already gets the video's id and format added. Empty, a
+video is named after its title, id and quality.
 
 **The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
 yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
@@ -959,6 +965,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | … and save this password for archives · … and forget the archive passwords saved so far | none | |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
+| Names of videos | title, id and quality | below the list, with an example; see [Adding downloads](#adding-downloads) |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
 | Answer Click'n'Load (port 9666) | off | |

@@ -230,7 +230,7 @@ async function ping(port) {
     const r = await fetch(api(`/ext/ping?v=${encodeURIComponent(VERSION)}`, other ? port : settings.port), { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) return null;
     const info = await r.json();
-    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [] });
+    if (!other) publishStatus({ up: true, version: info.version || null, media: !!info.media, mediaDefault: !!info.media_default, videoName: !!info.video_name, dir: info.default_dir || null, folders: info.folders || null, recent: info.recent_folders || [], queues: info.queues || [] });
     return info;
   } catch {
     if (!other) publishStatus({ up: false, version: null });
@@ -1934,7 +1934,8 @@ async function downloadVideoPage(page, title, f, ctx) {
   }
   const r = await deliver(choice, async () => send({
     url: page,
-    filename: name,
+    // The page's title was only proposed: with a name for videos set in Options, reIDM names it by that.
+    filename: choice.typed || (status.videoName ? undefined : name),
     ...whereTo(choice),
     referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).

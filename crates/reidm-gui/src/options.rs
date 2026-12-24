@@ -325,7 +325,7 @@ pub struct OptionsForm {
 
 /// The settings kept in [`OptionsForm::more`], by their name in the API. A flag, a number, a line of
 /// text, or a list of lines.
-pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes"];
+pub const MORE: &[&str] = &["torrents", "torrent_dir", "torrent_trackers", "extract_then_trash", "seed_hours", "seed_idle_minutes", "video_name"];
 
 /// One of [`MORE`]'s values, as edited.
 #[derive(Clone, Debug, PartialEq)]
