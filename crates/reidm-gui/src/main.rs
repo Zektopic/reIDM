@@ -14,6 +14,7 @@ mod checksum;
 mod clip;
 mod dropped;
 mod i18n;
+mod front;
 mod icons;
 mod links;
 mod model;

@@ -138,13 +138,36 @@ impl App {
     /// Hide the window in the notification area.
     fn hide_window(&mut self, ctx: &egui::Context) {
         self.hidden = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        match &self.front {
+            Some(f) => f.hide(),
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)),
+        }
+    }
+
+    /// The window comes up by itself, with something the user should see: in front of the others, but
+    /// without the keyboard, which stays with what they are typing in.
+    pub(super) fn come_up_by_itself(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        self.attention = true;
+        match &self.front {
+            Some(f) => {
+                f.show_quietly();
+                ctx.request_repaint();
+            }
+            None => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+        }
     }
 
     /// Bring the window back from the tray, or from being minimised, to the front.
     pub(super) fn show_window(&mut self, ctx: &egui::Context) {
         self.hidden = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        match &self.front {
+            Some(f) => f.show(),
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)),
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         // On Windows that command is a press of Alt made up for every program to see, which others take
         // for a push-to-talk or mute key. It is asked for by its own call there, once the window is shown.
@@ -164,7 +187,7 @@ impl App {
         }
         self.forward -= 1;
         ctx.request_repaint();
-        if self.forward == 0 && !Self::focused(ctx) && !self.taskbar.as_ref().is_some_and(|t| t.come_forward()) {
+        if self.forward == 0 && !Self::focused(ctx) && !self.front.as_ref().is_some_and(|f| f.come_forward()) {
             self.attention = true;
         }
     }

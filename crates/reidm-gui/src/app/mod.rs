@@ -162,6 +162,8 @@ pub struct App {
     /// Windows: frames until the window, shown again, is asked to come to the front.
     #[cfg_attr(not(windows), allow(dead_code))]
     forward: u8,
+    /// The window as Windows or macOS knows it, to hide it and bring it up by their own calls.
+    front: Option<crate::front::Front>,
     /// The window's button in the taskbar or dock, which shows the progress as well.
     taskbar: Option<crate::taskbar::Taskbar>,
     /// The title last given to the window.
@@ -265,6 +267,7 @@ impl App {
         app.stays_put = on_wayland(cc);
         app.taskbar = crate::taskbar::Taskbar::of(cc);
         app.asked_to_open(opened);
+        app.front = crate::front::Front::of(cc);
         app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
         app
     }
@@ -332,6 +335,7 @@ impl App {
             desktop_dark_rx: None,
             was_focused: false,
             typing: false,
+            front: None,
             quitting: false,
             countdown_cancelled: None,
             countdown_seen: None,

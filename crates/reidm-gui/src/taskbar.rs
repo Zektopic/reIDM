@@ -35,12 +35,6 @@ impl Taskbar {
     pub fn show(&mut self, p: Progress) {
         self.0.show(p);
     }
-
-    /// Bring the window to the front, on Windows. False where it doesn't let this program.
-    #[cfg(windows)]
-    pub fn come_forward(&self) -> bool {
-        self.0.come_forward()
-    }
 }
 
 /// This program was just started by the user, and hands over to the window that is open already: Windows
@@ -121,11 +115,6 @@ mod imp {
             // SAFETY: the interface just made, on the thread it was made on.
             unsafe { list.HrInit() }.ok()?;
             Some(Button { list, window: HWND(h.hwnd.get() as *mut _) })
-        }
-
-        pub fn come_forward(&self) -> bool {
-            // SAFETY: as in `show`.
-            unsafe { windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.window) }.as_bool()
         }
 
         /// Said again each time, changed or not: a window that comes back from the notification

@@ -54,7 +54,12 @@ impl App {
             // Shown wherever the window was: a shutdown nobody can see coming is a bad surprise.
             if self.hidden || self.countdown_seen != Some(at) {
                 self.countdown_seen = Some(at);
-                self.show_window(ctx);
+                if self.front.is_some() {
+                    // Not with the keyboard: the next space typed elsewhere would press Cancel.
+                    self.come_up_by_itself(ctx);
+                } else {
+                    self.show_window(ctx);
+                }
             }
             ctx.request_repaint_after(Duration::from_secs(1));
         }

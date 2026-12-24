@@ -57,6 +57,12 @@ windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation"
 # Already in the tree through eframe; the window's handle, for the taskbar button.
 raw-window-handle = "0.6"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the tree through eframe: the window itself, to bring it up without the keyboard.
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+
 [build-dependencies]
 # Only used on Windows; the build script no-ops elsewhere.
 winresource = "0.1"

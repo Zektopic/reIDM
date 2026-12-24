@@ -693,6 +693,48 @@ fn coming_back_from_the_tray_presses_no_key() {
     assert_eq!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), !cfg!(windows));
 }
 
+/// What comes up by itself leaves the keyboard where it is; the toolkit's own way to show a window
+/// takes it, on Windows and macOS, and isn't used there.
+#[test]
+fn coming_up_by_itself_leaves_the_keyboard_alone() {
+    let native = |w: &mut Window, hidden: bool| {
+        (w.app.front, w.app.hidden, w.focused) = (Some(crate::front::Front::without_a_window()), hidden, Some(false));
+    };
+    let shows = |w: &Window| w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Visible(_) | egui::ViewportCommand::Focus));
+    let asked = |w: &Window| w.app.front.as_ref().unwrap().asked.borrow().clone();
+
+    // A copied link, while the window is in the notification area.
+    let mut w = Window::new(four());
+    native(&mut w, true);
+    w.app.clipboard_changed(Some("https://example.com/new.zip".into()));
+    w.frame(Vec::new());
+    assert_eq!((asked(&w), shows(&w), w.app.hidden), (vec!["show quietly"], false, false), "{:?}", w.commands);
+    assert!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(_))), "and says that it is there");
+
+    // The countdown to a shutdown, whose Cancel has the window's own keyboard: also when the window is
+    // only behind others, and once.
+    for hidden in [true, false] {
+        let mut w = Window::new(four());
+        native(&mut w, hidden);
+        let mut s = w.app.snap.clone();
+        let mut service = (*s.service).clone();
+        service.when_done = Some(serde_json::from_value(serde_json::json!({ "action": "shutdown", "fires_at": now_secs() + 60 })).unwrap());
+        s.service = Arc::new(service);
+        s.rev += 1;
+        w.list.send(s).unwrap();
+        w.settle();
+        assert_eq!((asked(&w), shows(&w)), (vec!["show quietly"], false), "{:?}", w.commands);
+        assert!(w.shows("All downloads are done"));
+    }
+
+    // Asked for by the user, it comes with the keyboard.
+    let mut w = Window::new(four());
+    native(&mut w, true);
+    let ctx = w.ctx.clone();
+    w.app.show_window(&ctx);
+    assert_eq!(asked(&w), ["show"]);
+}
+
 /// A clipboard whose program takes its time.
 struct Slow(&'static str, Duration);
 
