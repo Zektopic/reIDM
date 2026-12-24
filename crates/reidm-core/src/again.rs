@@ -117,7 +117,8 @@ impl Manager {
             return None;
         }
         let it = self.get(id)?;
-        if !trouble::may_pass(e) && !(it.downloaded > 0 && trouble::unheard_of(e)) {
+        let passes = trouble::may_pass(e) || it.downloaded > 0 && trouble::unheard_of(e);
+        if !passes {
             return None;
         }
         // Getting further starts the count again; a server that can't resume always gets "further".

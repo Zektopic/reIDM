@@ -64,9 +64,12 @@ impl Board for System {
     }
 }
 
+/// What the window does with an answer.
+type Then<T, A> = Box<dyn FnOnce(&mut T, A) + Send>;
+
 enum Ask<T> {
-    Text(Box<dyn FnOnce(&mut T, String) + Send>),
-    Files(Vec<PathBuf>, Box<dyn FnOnce(&mut T, Result<(), String>) + Send>),
+    Text(Then<T, String>),
+    Files(Vec<PathBuf>, Then<T, Result<(), String>>),
     Watch(Option<fn(&mut T, Option<String>)>),
     Leave,
 }

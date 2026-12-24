@@ -655,7 +655,7 @@ async fn rpc_get(State(a): State<Aria2>, h: HeaderMap, ws: Option<WebSocketUpgra
     // aria2's GET form: `?method=…&id=…&params=<base64 of the JSON list>`. No JSONP: a callback
     // would hand the answer to any page.
     let Some(method) = q.method else { return StatusCode::BAD_REQUEST.into_response() };
-    let params: Value = match q.params.as_deref().map(|p| unbase64(p)) {
+    let params: Value = match q.params.as_deref().map(unbase64) {
         None => json!([]),
         Some(Ok(b)) => serde_json::from_slice(&b).unwrap_or(Value::Null),
         Some(Err(_)) => Value::Null,
