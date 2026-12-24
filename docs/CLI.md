@@ -119,7 +119,7 @@ reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--chapters] [--picture] [--name TEMPLATE]
 ```
 
-Queues one or more addresses in the service — web links, **magnet links**, and **`.torrent`
+Queues one or more addresses in the service — web links, **magnet links** (or a torrent's info hash alone), and **`.torrent`
 files** on disk, which are sent to the service whole. `--output` names the file and is only
 allowed with a single address; `--later` puts them in the scheduled queue without starting
 them, and `--queue NAME` puts them in one of [your queues](#queue).

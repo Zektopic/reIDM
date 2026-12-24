@@ -242,10 +242,10 @@ impl App {
             (Err(_), None) => serde_json::Value::Null,
         };
         if let Some(later) = submit {
-            let urls = reidm_core::grabber::parse_url_list(&self.add.urls);
+            let urls = addresses(&self.add.urls);
             let dir = self.add.folder.chosen();
             if urls.is_empty() {
-                self.toast("Enter an http or https address first");
+                self.toast("Enter an address first: http, https, ftp, a magnet link, or a torrent's info hash");
             } else if urls.len() == 1 || self.add.same_file {
                 let name = Some(self.add.name.trim().to_string()).filter(|n| !n.is_empty());
                 let checksum = match crate::checksum::parse(&self.add.checksum) {
@@ -378,6 +378,8 @@ mod tests {
             let s: reidm_core::Settings = serde_json::from_value(serde_json::json!({ "default_dir": "/d", "connections": 8 })).unwrap();
             assert!(quality.is_none_or(|q| pages::media_for(q, &s).is_ok()), "{name}");
         }
+        const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(addresses(&format!("# a list\nhttps://example.com/a.zip\n {HASH}\nMagnet:?xt=urn:btih:x\nsomething else {HASH}")), ["https://example.com/a.zip".to_string(), format!("magnet:?xt=urn:btih:{HASH}"), "Magnet:?xt=urn:btih:x".into()]);
         let some = Videos::of("https://example.com/a.zip\nhttps://cdn.example/master.m3u8\nhttps://vimeo.com/1234");
         assert_eq!(some.found, 2);
         assert_eq!(Videos { as_pages: true, ..Videos::of("https://example.com/a.zip") }.media().unwrap(), serde_json::Value::Null, "no video, nothing said");

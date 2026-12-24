@@ -109,11 +109,20 @@ pub(super) struct AddState {
     pub(super) same_file: bool,
 }
 
+/// The addresses in `text`, one a line: files and pages, magnet links, and torrents by their info hash.
+pub(super) fn addresses(text: &str) -> Vec<String> {
+    let one = |l: &str| {
+        let magnet = l.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("magnet:?")).then(|| l.to_string());
+        magnet.or_else(|| reidm_core::torrent::magnet_of_hash(l)).map_or_else(|| reidm_core::grabber::parse_url_list(l), |m| vec![m])
+    };
+    text.lines().map(str::trim).flat_map(one).collect()
+}
+
 impl AddState {
     /// How many addresses the text holds.
     pub(super) fn count(&mut self) -> usize {
         if self.parsed != self.urls {
-            self.count = reidm_core::grabber::parse_url_list(&self.urls).len();
+            self.count = addresses(&self.urls).len();
             self.parsed = self.urls.clone();
         }
         self.count

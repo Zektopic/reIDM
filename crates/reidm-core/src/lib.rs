@@ -2053,6 +2053,9 @@ impl Manager {
 
     /// Check a request and work out where it goes, before the list is locked.
     fn prepare(&self, mut req: Request, probe: Option<Probe>) -> Result<Prepared> {
+        if let Some(magnet) = torrent::magnet_of_hash(&req.url).filter(|_| req.media.is_none()) {
+            req.url = magnet;
+        }
         let u = url::Url::parse(req.url.trim()).context("invalid URL")?;
         // A magnet link, or a .torrent file's address, is a torrent to download — not the
         // .torrent file itself.

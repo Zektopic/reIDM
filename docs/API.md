@@ -788,7 +788,7 @@ seconds, as each program is asked for its version.
 
 ## Torrents
 
-A magnet link, or the address of a `.torrent` file, given to `POST /api/downloads` (or
+A magnet link, a torrent's info hash alone (from 0.33), or the address of a `.torrent` file, given to `POST /api/downloads` (or
 `/ext/add`) is a torrent. To send a `.torrent` file itself, or to choose its files:
 
 ```json

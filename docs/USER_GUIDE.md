@@ -439,7 +439,7 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - click a **magnet link** in the browser (reIDM's extension takes it; Alt+click leaves it to
   another program), or download a **`.torrent` file** — reIDM fetches it with your cookies, so a
   private tracker's work too, and adds the torrent it describes;
-- **Tasks › Add torrent…**: paste a magnet link or a `.torrent` address, or *Browse .torrent…*
+- **Tasks › Add torrent…**: paste a magnet link, a torrent's info hash or a `.torrent` address, or *Browse .torrent…*
   (one file or several; several are offered one after another, with *Skip this one*).
   **Show files** lists what is in it — tick only the files you want — then **Download** or
   **Download later**. For a magnet link, the list waits until a peer describes the torrent, which
@@ -449,6 +449,9 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - drop `.torrent` files on the window, or put them in the **watched folder** (Options ›
   Torrents): each one put there is added and starts, and is renamed `….torrent.added`;
 - `reidm add 'magnet:?xt=…'` or `reidm add file.torrent` in a terminal.
+- **An info hash alone**, as some sites give it (40 hex digits, or 32 letters and digits), counts as its magnet link in all of
+  these places, and so does a line of its own in **Add URL**, where magnet links can be pasted too. Peers are then found
+  through the DHT and your extra trackers only.
 
 A torrent sits in the list like any download: it takes a turn in *Downloads at the same time*,
 stops and resumes where it was (even across restarts), and is filed by what it holds (a film in
