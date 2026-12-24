@@ -157,14 +157,22 @@ fn entries(html: &str, folder: &Url) -> Option<Vec<(Url, Entry)>> {
     Some(list.collect())
 }
 
-/// What Google Drive's page of a folder shows: its title and the entries, a file with the address it is
-/// downloaded from. `None` when it is no such page; with how many entries are neither file nor folder.
-fn drive_entries(html: &str, base: &str) -> Option<(String, Vec<(Url, Entry)>, usize)> {
+/// What Google Drive's page of a folder shows.
+struct DrivePage {
+    title: String,
+    /// A file with the address it is downloaded from.
+    entries: Vec<(Url, Entry)>,
+    /// How many are neither file nor folder.
+    others: usize,
+}
+
+/// `None` when it is no such page.
+fn drive_entries(html: &str, base: &str) -> Option<DrivePage> {
     let text = |s: &str| grabber::decode_entities(s).trim().to_string();
     let between = |s: &str, a: &str, b: &str| s.split_once(a).and_then(|(_, r)| r.split_once(b)).map(|(t, _)| text(t));
     let (head, list) = html.split_once("class=\"flip-entries\"")?;
     let title = between(head, "<title>", "</title>")?;
-    let (mut out, mut others) = (Vec::new(), 0);
+    let (mut entries, mut others) = (Vec::new(), 0);
     for e in list.split("class=\"flip-entry\"").skip(1) {
         let read = || {
             let (href, name) = (between(e, "href=\"", "\"")?, between(e, "class=\"flip-entry-title\">", "</div>")?);
@@ -179,11 +187,11 @@ fn drive_entries(html: &str, base: &str) -> Option<(String, Vec<(Url, Entry)>, u
             Some((Url::parse(&url).ok()?, Entry { name, folder: false, size: None }))
         };
         match read().filter(|(_, e)| !e.name.is_empty()) {
-            Some(e) => out.push(e),
+            Some(e) => entries.push(e),
             None => others += 1,
         }
     }
-    Some((title, out, others))
+    Some(DrivePage { title, entries, others })
 }
 
 fn drive_page(base: &str, id: &str, key: Option<&str>) -> Option<Url> {
@@ -321,12 +329,12 @@ impl Manager {
                     bail!("this folder is only shown to somebody who is signed in to Google: it has to be shared with everybody who has the link");
                 }
                 let html = torrent::read_capped(r, grabber::MAX_PAGE, Duration::from_secs(20), "the page").await?;
-                let (title, list, others) = drive_entries(&String::from_utf8_lossy(&html), &d.base).context("Google Drive's page of this folder isn't what it used to be, and reIDM can't read it")?;
+                let page = drive_entries(&String::from_utf8_lossy(&html), &d.base).context("Google Drive's page of this folder isn't what it used to be, and reIDM can't read it")?;
                 if d.title.is_empty() {
-                    d.title = title;
+                    d.title = page.title;
                 }
-                d.others += others;
-                Ok((u.clone(), list))
+                d.others += page.others;
+                Ok((u.clone(), page.entries))
             }
             Server::Web => {
                 let s = self.settings();
