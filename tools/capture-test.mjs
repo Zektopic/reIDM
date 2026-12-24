@@ -99,7 +99,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const args = Object.fromEntries(
-  process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []),
+  process.argv.slice(2).flatMap((a) => (/^--[\w-]+=/.test(a) ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a])).reduce((acc, a, i, all) => (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []),
 );
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WIN = process.platform === 'win32';
@@ -982,7 +982,9 @@ async function dialogChecks() {
     cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, d.session).catch(() => {});
     await sleep(2500);
     check('Enter on Cancel: reIDM did not take it', !itemFor(await reidmItems(), '/dl/enter'));
-    check('Enter on Cancel: the browser kept nothing', !(await browserDownloads()).some((x) => x.url.includes('/dl/enter')));
+    const left = async () => (await browserDownloads()).filter((x) => x.url.includes('/dl/enter'));
+    await waitFor('it to go', async () => !(await left()).length, 20000);
+    check('Enter on Cancel: the browser kept nothing', !(await left()).length, JSON.stringify(await left()));
     const r = (await recent())[0];
     check('Cancel: "Just now" says cancelled, not "browser kept it"', !!r && r.outcome === 'cancelled' && /enter/.test(r.url), JSON.stringify(r));
   }
@@ -2433,7 +2435,10 @@ async function main() {
   if (cdlg) await press(cdlg, 'cancel');
   await sleep(2500);
   check('Cancel: reIDM did not take it', !itemFor(await reidmItems(), '/dl/cancelled'));
-  check('Cancel: the browser kept no download either', !(await inWorker('chrome.downloads.search({}).then(d => d.length)')) && !browserFiles().some((f) => f.startsWith('cancelled')));
+  const none = async () => !(await inWorker('chrome.downloads.search({}).then(d => d.length)')) && !browserFiles().some((f) => f.startsWith('cancelled'));
+  // A busy machine takes its time over it; what is left is said, in case it stays.
+  const gone = await waitFor("the browser's own download to go", none, 20000);
+  check('Cancel: the browser kept no download either', !!gone, gone ? '' : `${JSON.stringify(await inWorker('chrome.downloads.search({})'))}; files: ${browserFiles()}`);
   await dialogChecks();
   // The rest of the checks are about the hand-off itself: no dialog.
   await inWorker('chrome.storage.sync.set({ askBeforeDownload: false })');

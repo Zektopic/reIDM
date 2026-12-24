@@ -17,7 +17,7 @@ they are** — add an entry there for every change that involves a decision.
 | `crates/torrent-hash` | librqbit's hashes in Rust, in place of the crate that takes them from a C library; its version follows librqbit's |
 | `extension/` | reIDM's own MV3 extension |
 | `docs/` | user and developer documentation — keep it true when behaviour changes |
-| `packaging/`, `.github/workflows/` | installers and CI. Linux CI and the `.deb` build run on the self-hosted runner `manupa-hnx`; Windows and macOS on GitHub's |
+| `packaging/`, `.github/workflows/` | installers and CI. all of it runs on GitHub's machines |
 | `samples/` | untrusted vendor data for reference (read-only, `python3 -I`) |
 
 ## Before you call something done
