@@ -432,6 +432,22 @@ fn quarantine_value(unix_secs: u64) -> String {
     format!("0081;{unix_secs:08x};reIDM;")
 }
 
+/// Whether the computer's policy lets programs mark what they download (*Do not preserve zone information in
+/// file attachments* is off, as it is unless an administrator says otherwise).
+#[cfg(windows)]
+fn marks_wanted() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Policies\Attachments"), wide("SaveZoneInformation"));
+    ![HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().any(|root| {
+        let (mut v, mut len) = (0u32, 4u32);
+        // SAFETY: NUL-terminated names, and a value of `len` bytes, all outliving the call.
+        let r = unsafe { RegGetValueW(root, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut v).cast(), &mut len) };
+        // 1: do not preserve.
+        r == 0 && v == 1
+    })
+}
+
 /// Mark a finished download as having come from the internet, as the browser that handed it
 /// over would have: the system then warns before it runs, and opens documents in protected
 /// mode. Without this, taking a download from the browser would quietly lower the user's
@@ -444,6 +460,9 @@ pub(crate) fn mark_from_internet(path: &Path, url: &str, referrer: Option<&str>)
     }
     #[cfg(windows)]
     {
+        if !marks_wanted() {
+            return;
+        }
         let mut ads = path.as_os_str().to_owned();
         ads.push(":Zone.Identifier");
         // Writing the mark counts as a change to the file, whose date may be the server's or an

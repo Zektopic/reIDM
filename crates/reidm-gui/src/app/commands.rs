@@ -426,34 +426,34 @@ impl App {
 
     /// Queue the downloads in a URL list.
     pub(super) fn import_path(&mut self, path: &std::path::Path) {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let text = reidm_core::text::decode(&bytes);
-                // A whole list (File › Export the whole list): back as it was.
-                if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
-                    let body = serde_json::to_value(&list).unwrap_or_default();
-                    self.cmd.run(move |c| {
-                        let r: Result<reidm_core::listfile::ImportReport, String> = c.with_timeout(Duration::from_secs(300)).post_json("/api/import", body);
-                        reply(move |app: &mut App| match r {
-                            Ok(r) => {
-                                let mut msg = format!("Imported: {} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
-                                if !r.failed.is_empty() {
-                                    msg.push_str(&format!("; {} couldn't be added ({})", r.failed.len(), r.failed[0]));
-                                }
-                                app.toast(msg);
-                            }
-                            Err(e) => app.toast(format!("Could not import the list: {e}")),
-                        })
-                    });
-                    return;
-                }
-                if reidm_core::metalink::is_metalink(&text) {
-                    return self.queue_batch(serde_json::json!({ "data": text }), false, None);
-                }
-                self.queue_urls(reidm_core::grabber::parse_url_list(&text), false, None);
+        let path = path.to_path_buf();
+        // Read and taken apart on the command thread: it may be large, or on a slow drive.
+        self.cmd.run(move |c| {
+            let text = match list_text(&path) {
+                Ok(t) => t,
+                Err(e) => return reply(move |app: &mut App| app.toast(format!("could not read {}: {e}", path.display()))),
+            };
+            // A whole list (File › Export the whole list): back as it was.
+            if let Ok(list) = serde_json::from_str::<reidm_core::listfile::ListFile>(&text) {
+                let body = serde_json::to_value(&list).unwrap_or_default();
+                let r: Result<reidm_core::listfile::ImportReport, String> = c.with_timeout(Duration::from_secs(300)).post_json("/api/import", body);
+                return reply(move |app: &mut App| match r {
+                    Ok(r) => {
+                        let mut msg = format!("Imported: {} finished, {} paused to download, {} already in the list", r.finished, r.paused, r.already);
+                        if !r.failed.is_empty() {
+                            msg.push_str(&format!("; {} couldn't be added ({})", r.failed.len(), r.failed[0]));
+                        }
+                        app.toast(msg);
+                    }
+                    Err(e) => app.toast(format!("Could not import the list: {e}")),
+                });
             }
-            Err(e) => self.toast(format!("could not read {}: {e}", path.display())),
-        }
+            if reidm_core::metalink::is_metalink(&text) {
+                return reply(move |app: &mut App| app.queue_batch(serde_json::json!({ "data": text }), false, None));
+            }
+            let urls = reidm_core::grabber::parse_url_list(&text);
+            reply(move |app: &mut App| app.queue_urls(urls, false, None))
+        });
     }
 
     /// Write the download list as plain URLs: first, where.
@@ -896,5 +896,30 @@ impl App {
                 app.playlist.offer(t.to_string(), &was);
             }
         });
+    }
+}
+
+/// The largest list that is read: one of a million links.
+const MAX_LIST: u64 = 64 << 20;
+
+/// What a file with a list says.
+fn list_text(path: &std::path::Path) -> Result<String, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_LIST {
+        return Err(format!("it is {}, and no list of links is larger than {}", size_human(len), size_human(MAX_LIST)));
+    }
+    Ok(reidm_core::text::decode(&std::fs::read(path).map_err(|e| e.to_string())?))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_file_far_too_large_for_a_list_is_refused_unread() {
+        let p = std::env::temp_dir().join(format!("reidm-huge-list-{}", std::process::id()));
+        std::fs::File::create(&p).unwrap().set_len(5 << 30).unwrap();
+        assert!(super::list_text(&p).unwrap_err().contains("no list of links"), "{:?}", super::list_text(&p));
+        std::fs::write(&p, b"\xff\xfeh\0i\0").unwrap();
+        assert_eq!(super::list_text(&p).unwrap(), "hi", "UTF-16, as Windows writes it");
+        let _ = std::fs::remove_file(&p);
     }
 }

@@ -140,6 +140,7 @@ fn main() -> eframe::Result<()> {
     // Mesa's software renderer needn't offer, and the window would then not open at all.
     let options = eframe::NativeOptions { viewport, persistence_path: Some(prefs::window_state_path()), ..Default::default() };
     let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark, opened)))));
+    prefs::flush();
     // A Windows program has nowhere to print to: without this, reIDM on a computer with no
     // OpenGL 2 (a virtual machine, a remote desktop, a missing graphics driver) did nothing at all.
     #[cfg(windows)]

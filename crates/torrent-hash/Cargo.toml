@@ -1,0 +1,24 @@
+# In place of the crate of this name that librqbit asks for (see `[patch.crates-io]` in the workspace's
+# Cargo.toml): that one hashes with AWS-LC or OpenSSL. The name, the version and the features are what
+# librqbit's crates expect.
+[package]
+name = "librqbit-sha1-wrapper"
+version = "9.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The hashes librqbit checks torrents with, in Rust"
+
+[lib]
+name = "librqbit_sha1_wrapper"
+
+[features]
+# What librqbit calls the choices of the crate this stands in for. Both are the same here.
+sha1-ring = []
+sha1-crypto-hash = []
+
+[dependencies]
+# Both use the processor's own instructions for it where there are any.
+sha1 = "0.10"
+sha2 = "0.10"

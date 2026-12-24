@@ -3,6 +3,8 @@
 
 use crate::notify::OnFinish;
 use serde::{Deserialize, Serialize};
+use std::sync::mpsc::Sender;
+use std::sync::LazyLock;
 
 fn yes() -> bool {
     true
@@ -361,20 +363,69 @@ impl Prefs {
         self.on_finish.unwrap_or(if tray { OnFinish::Notification } else { OnFinish::Dialog })
     }
 
+    /// Written by a thread of its own: a slow disk must not hold the window up. In the order given, and
+    /// into place only once it is whole.
     pub fn save(&self) {
-        if let Ok(b) = serde_json::to_vec_pretty(self) {
-            let p = path();
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = std::fs::write(p, b);
+        let Ok(b) = serde_json::to_vec_pretty(self) else { return };
+        if let Err(std::sync::mpsc::SendError(Write::File(p, b))) = WRITER.send(Write::File(path(), b)) {
+            write_whole(&p, &b);
         }
+    }
+}
+
+enum Write {
+    File(std::path::PathBuf, Vec<u8>),
+    /// Say when all before it is written.
+    Done(Sender<()>),
+}
+
+static WRITER: LazyLock<Sender<Write>> = LazyLock::new(|| {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("reidm-prefs".into()).spawn(move || {
+        while let Ok(w) = rx.recv() {
+            match w {
+                Write::File(p, b) => write_whole(&p, &b),
+                Write::Done(tx) => drop(tx),
+            }
+        }
+    });
+    tx
+});
+
+fn write_whole(p: &std::path::Path, b: &[u8]) {
+    let part = p.with_extension("json.part");
+    let r = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+        let mut f = std::fs::File::create(&part)?;
+        std::io::Write::write_all(&mut f, b)?;
+        // Or a power cut a moment later leaves the new name and nothing in it.
+        f.sync_all()
+    });
+    if let Err(e) = r.and_then(|()| std::fs::rename(&part, p)) {
+        eprintln!("reIDM: the window's settings could not be saved to {}: {e}", p.display());
+    }
+}
+
+/// Wait for what was last saved to be on the disk, on the way out; not for ever.
+pub fn flush() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if WRITER.send(Write::Done(tx)).is_ok() {
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_saved_last_is_there_whole() {
+        for i in 0..50 {
+            Prefs { recent_dirs: vec![format!("/dl/{i}"), "x".repeat(20_000)], ..Prefs::default() }.save();
+        }
+        flush();
+        assert_eq!(Prefs::load().recent_dirs[0], "/dl/49");
+        assert!(!path().with_extension("json.part").exists());
+    }
 
     #[test]
     fn the_columns_keep_each_once_and_always_the_name() {

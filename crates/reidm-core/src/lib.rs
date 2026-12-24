@@ -1252,6 +1252,13 @@ fn initial_segments(size: Option<u64>, resumable: bool, connections: u64) -> Vec
     }
 }
 
+/// How long a part file is at least that holds what `segs` say is done. A range nothing of which has come
+/// says nothing of it, however far on it is: counted, a file that a backup brought back was taken for a
+/// damaged one, and fetched from the beginning.
+fn reaches(segs: &[Segment]) -> u64 {
+    segs.iter().filter(|s| s.done > 0).map(|s| s.start + s.done).max().unwrap_or(0)
+}
+
 /// Give an idle connection something to do: first a range nobody is working on, then — for a
 /// splittable download — the far half of the largest range another connection still has left.
 fn claim(segs: &mut Vec<Segment>, splittable: bool) -> Option<usize> {
@@ -3828,7 +3835,7 @@ impl Manager {
         let file = {
             let (path, size, resumable) = (part.clone(), item.size, item.resumable);
             let progressed = item.segments.iter().any(|s| s.done > 0 || s.finished);
-            let need = item.segments.iter().map(|s| s.start + s.done).max().unwrap_or(0);
+            let need = reaches(&item.segments);
             let (file, lost) = tokio::task::spawn_blocking(move || -> std::io::Result<(std::fs::File, bool)> {
                 let f = disk::open_part(&path, progressed)?;
                 // Progress is recorded only once it is on disk (see `checkpoint`), so the list
@@ -5295,6 +5302,14 @@ mod tests {
         let known = |m: &Manager| m.0.hosts.learn("127.0.0.1", 1);
         let slow = |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| n == 1 && { trickle(a, d, s, 300_000, |sent| !(2_000_000..2_002_000).contains(&sent)); true };
         assert_eq!(with_a_slow_one("known", 1, Default::default(), known, slow).await.0, 2);
+    }
+
+    #[test]
+    fn a_range_not_begun_makes_no_part_file_too_short() {
+        let mut segs = initial_segments(Some(4 << 20), true, 4);
+        assert_eq!(reaches(&segs), 0);
+        segs[1].done = 1000;
+        assert_eq!(reaches(&segs), (1 << 20) + 1000);
     }
 
     #[test]

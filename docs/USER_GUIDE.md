@@ -890,7 +890,7 @@ in [Links from the browser](#links-from-the-browser) until you pick. DLC contain
 ## Import and export
 
 **Tasks › Import a list…** reads a plain list of addresses (one per line, `#` comments allowed), or a
-whole list saved by reIDM.
+whole list saved by reIDM. A file larger than 64 MB isn't read.
 
 **Tasks › Export as a URL list (.txt)…** writes the addresses alone.
 

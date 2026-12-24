@@ -189,7 +189,7 @@ impl App {
         for d in classify(&dropped, |path| {
             // Shortcut files are a few hundred bytes; anything big isn't one.
             let meta = std::fs::metadata(path).ok()?;
-            (meta.len() < 64 * 1024).then(|| std::fs::read_to_string(path).ok()).flatten()
+            (meta.len() < 64 * 1024).then(|| std::fs::read(path).ok()).flatten().map(|b| reidm_core::text::decode(&b))
         }) {
             match d {
                 Dropped::Urls(urls) => {

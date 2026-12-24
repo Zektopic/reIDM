@@ -843,6 +843,22 @@ pub fn since_human(ts: u64, now: u64) -> String {
 
 /// A date for a column of the list: the time for today and yesterday, else the date alone.
 pub fn date_short(ts: u64, now: u64) -> String {
+    /// The minute and the language the texts are of, and the texts.
+    type Texts = (u64, &'static str, std::collections::HashMap<u64, String>);
+    thread_local!(static SAID: std::cell::RefCell<Texts> = Default::default());
+    // Asked for every row at every frame, while Windows is asked for the time zone each time: kept for the
+    // minute.
+    SAID.with_borrow_mut(|(minute, language, texts)| {
+        let is = (now / 60, tr("Yesterday {time}"));
+        if (*minute, *language) != is {
+            texts.clear();
+            (*minute, *language) = is;
+        }
+        texts.entry(ts).or_insert_with(|| date_text(ts, now)).clone()
+    })
+}
+
+fn date_text(ts: u64, now: u64) -> String {
     let (Some(at), Some(now)) = (local(ts), local(now)) else { return String::new() };
     let time = at.format("%H:%M").to_string();
     match (now.date_naive() - at.date_naive()).num_days() {

@@ -280,9 +280,8 @@ impl Aria2 {
     }
 
     fn add_metalink(&self, p: &[Value]) -> Result<Value, Value> {
-        use base64::Engine;
         let data = p.first().and_then(|d| d.as_str()).ok_or_else(|| err("addMetalink takes the Metalink file, base64"))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| err(format!("the Metalink file is not base64: {e}")))?;
+        let bytes = unbase64(data).map_err(|e| err(format!("the Metalink file is not base64: {e}")))?;
         let found = reidm_core::metalink::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| err(format!("{e:#}")))?;
         let (asked, add, _) = self.request(String::new(), &p.get(1).cloned().unwrap_or(Value::Null))?;
         let reqs = found.into_iter().map(|r| Request { dir: asked.dir.clone(), user_agent: asked.user_agent.clone(), ..r }).collect();
@@ -291,9 +290,8 @@ impl Aria2 {
     }
 
     fn add_torrent(&self, p: &[Value]) -> Result<Value, Value> {
-        use base64::Engine;
         let data = p.first().and_then(|d| d.as_str()).ok_or_else(|| err("addTorrent takes the .torrent file, base64"))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| err(format!("the .torrent file is not base64: {e}")))?;
+        let bytes = unbase64(data).map_err(|e| err(format!("the .torrent file is not base64: {e}")))?;
         let opts = p.get(2).cloned().unwrap_or(Value::Null);
         // `select-file`: 1-based indexes and ranges, `1,3-5`.
         let files = opts["select-file"].as_str().map(|s| {
@@ -656,9 +654,8 @@ async fn rpc_get(State(a): State<Aria2>, h: HeaderMap, ws: Option<WebSocketUpgra
     }
     // aria2's GET form: `?method=…&id=…&params=<base64 of the JSON list>`. No JSONP: a callback
     // would hand the answer to any page.
-    use base64::Engine;
     let Some(method) = q.method else { return StatusCode::BAD_REQUEST.into_response() };
-    let params: Value = match q.params.as_deref().map(|p| base64::engine::general_purpose::STANDARD.decode(p.trim())) {
+    let params: Value = match q.params.as_deref().map(|p| unbase64(p)) {
         None => json!([]),
         Some(Ok(b)) => serde_json::from_slice(&b).unwrap_or(Value::Null),
         Some(Err(_)) => Value::Null,
@@ -786,9 +783,25 @@ pub fn methods() -> &'static [&'static str] {
     &METHODS
 }
 
+/// Base64 as aria2 takes it: with the letters for addresses too, and with or without the `=` at the end.
+fn unbase64(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::engine::{general_purpose::GeneralPurposeConfig, DecodePaddingMode, GeneralPurpose};
+    use base64::Engine;
+    const EITHER: GeneralPurpose = GeneralPurpose::new(&base64::alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
+    EITHER.decode(s.trim().replace('-', "+").replace('_', "/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_is_read_in_all_its_forms() {
+        for s in ["+/+/YQ==", "-_-_YQ", " +/+/YQ \n", "-_-_YQ=="] {
+            assert_eq!(unbase64(s).unwrap(), [0xfb, 0xff, 0xbf, b'a'], "{s:?}");
+        }
+        assert!(unbase64("no!").is_err());
+    }
 
     fn mgr(name: &str) -> (Manager, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("reidm-aria2-{name}-{}", std::process::id()));

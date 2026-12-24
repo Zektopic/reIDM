@@ -319,7 +319,7 @@ pub async fn grab_through(start: &str, opts: &Options, proxy: &crate::Proxy) -> 
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent(concat!("reIDM/", env!("CARGO_PKG_VERSION")));
     let client = proxy.configure(b)?.build().context("building the HTTP client")?;
-    grab(&client, start, opts).await
+    grab(&client, start, opts).await.map_err(|e| anyhow::anyhow!(crate::trouble::explain(&e, false, proxy)))
 }
 
 /// Walk `start` and collect what is downloadable.
@@ -347,6 +347,8 @@ pub async fn grab(client: &reqwest::Client, start: &str, opts: &Options) -> Resu
 
         let resp = match fetch(client, &page).await {
             Ok(r) => r,
+            // The page that was asked for: with nothing of it there is nothing to say of its links.
+            Err(e) if seen_pages.len() == 1 => return Err(e),
             Err(e) => {
                 tracing::debug!("grab: skipping {page}: {e:#}");
                 continue;
@@ -415,10 +417,7 @@ async fn fetch(client: &reqwest::Client, u: &Url) -> Result<Fetched> {
         .await
         .map_err(|e| crate::trouble::Trouble::broken(u.as_str(), e))?;
     let final_url = resp.url().clone();
-    let status = resp.status();
-    if !status.is_success() {
-        anyhow::bail!("HTTP {status}");
-    }
+    let resp = crate::trouble::accepted(resp)?;
     // Refuse anything enormous; we only want the markup. Counted while reading too: a chunked
     // page says nothing of its size up front, and one that never ends must not fill the memory.
     let bytes = crate::torrent::read_capped(resp, MAX_PAGE, Duration::from_secs(20), "the page").await?;
