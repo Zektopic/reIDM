@@ -4856,6 +4856,7 @@ dependencies = [
  "brotli",
  "brotli-decompressor",
  "chrono",
+ "core-foundation 0.10.1",
  "directories",
  "flate2",
  "futures-util",

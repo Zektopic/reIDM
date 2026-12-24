@@ -53,6 +53,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundatio
 # The system's proxy; on Windows `sysproxy.rs` asks for it.
 reqwest = { workspace = true, features = ["system-proxy"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSFileManager"] }
+# To have CFNetwork run a proxy script; in the tree through the HTTP library already.
+core-foundation = "0.10"
 
 [dev-dependencies]
 brotli = "9"

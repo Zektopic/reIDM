@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **macOS: the system's proxy script (PAC) is followed**, as on Windows. On both, videos follow it now too, by their page's site.
+
 ## 0.33.0
 
 ### Added

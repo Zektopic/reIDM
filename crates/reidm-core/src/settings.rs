@@ -235,7 +235,8 @@ impl Proxy {
             return None;
         }
         match self.mode {
-            ProxyMode::System => None,
+            // yt-dlp finds a server the system names, but can't run a script.
+            ProxyMode::System => crate::sysproxy::by_script(page),
             ProxyMode::None => Some(String::new()),
             ProxyMode::Manual if self.passes_by_page(page) => Some(String::new()),
             ProxyMode::Manual => self.url(),

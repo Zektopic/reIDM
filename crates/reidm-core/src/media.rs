@@ -1669,7 +1669,7 @@ impl Manager {
         static N: AtomicU64 = AtomicU64::new(0);
         let proxy = match meter {
             Some(m) => m.url.clone(),
-            None => self.0.settings.lock().unwrap().proxy.for_videos(page)?,
+            None => self.settings().proxy.for_videos(page)?,
         };
         let path = dir.join(format!("yt-dlp-proxy-{}-{}.conf", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         match write_private(&path, &proxy_option(&proxy)) {
