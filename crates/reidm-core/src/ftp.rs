@@ -165,16 +165,24 @@ async fn addresses(t: &Target) -> Result<Vec<std::net::SocketAddr>> {
     Ok(all)
 }
 
-/// Connect to the first of the server's addresses that answers, and secure the connection.
+/// Connect to the first of the server's addresses that answers, tried side by side, and secure the connection.
 async fn connect(t: &Target, within: Duration, refused: Refused) -> Result<Session> {
     let connect = async {
-        let all = addresses(t).await?;
-        // One that is silent must leave time for the next.
+        let mut all = addresses(t).await?;
+        // One that takes the connection and then says nothing must leave time for the next.
         let each = within / all.len() as u32;
         let mut last = None;
         let mut ftp = None;
-        for addr in all {
-            match tokio::time::timeout(each, Session::connect(addr)).await {
+        while !all.is_empty() {
+            let (stream, addr) = match crate::dial::race(&all).await.and_then(|s| s.peer_addr().map(|a| (s, a))) {
+                Ok(there) => there,
+                Err(e) => {
+                    last.get_or_insert(failed(format_args!("cannot connect to {}:{}", t.host, t.port), suppaftp::FtpError::ConnectionError(e)));
+                    break;
+                }
+            };
+            all.retain(|a| *a != addr);
+            match tokio::time::timeout(each, Session::connect_with_stream(stream)).await {
                 Ok(Ok(mut s)) => {
                     if addr.ip().to_canonical().is_ipv6() {
                         // `PASV` can only name an address of the old kind.

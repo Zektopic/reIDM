@@ -14,6 +14,7 @@ mod certs;
 pub mod checksum;
 pub mod cut;
 pub mod debrid;
+mod dial;
 mod disk;
 mod encoding;
 pub mod existing;
@@ -5246,6 +5247,31 @@ mod tests {
         let e = m.add_checked(Request { url: url("/no.bin"), user_agent: Some("x".into()), ..Default::default() }, AddOptions::default()).await.unwrap_err().to_string();
         assert!(e.contains("HTTP 403"), "{e}");
         assert_eq!((six.count() - was6, four.count() - was4), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server whose IPv6 address leads nowhere: each connection goes over IPv4 almost at once, not when the
+    /// first has been given up. The HTTP library sees to it; this notices if that ever ends.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_ipv6_address_holds_no_download_up() {
+        use http_server::{http_on, ranged};
+        let data: Vec<u8> = (0..3u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let l4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let Some(_dead) = dial::Silent::at(std::net::Ipv6Addr::LOCALHOST.into(), l4.local_addr().unwrap().port()) else {
+            eprintln!("SKIPPED: this computer has no IPv6, or its port is taken");
+            return;
+        };
+        let four = http_on(l4, move |a, _, s| ranged(a, s, &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-dead6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 4).unwrap();
+        // So long that a connection which waits for the first address doesn't get there in this test's time.
+        m.update_settings(SettingsPatch { proxy: Some(Proxy { mode: ProxyMode::None, ..Default::default() }), connect_timeout_secs: Some(300), ..Default::default() }).unwrap();
+        let id = m.add(Request { url: format!("http://two.example:{}/f.bin", four.port), ..Default::default() }).unwrap();
+        wait_for("the download over IPv4", || m.get(id).unwrap().status == Status::Done);
+        assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
