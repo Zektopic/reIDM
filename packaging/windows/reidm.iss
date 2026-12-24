@@ -44,8 +44,8 @@ Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.zektopic.re
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.zektopic.reidm"; ValueType: string; ValueData: "{app}\com.zektopic.reidm.json"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.zektopic.reidm"; ValueType: string; ValueData: "{app}\com.zektopic.reidm.json"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Vivaldi\NativeMessagingHosts\com.zektopic.reidm"; ValueType: string; ValueData: "{app}\com.zektopic.reidm.json"; Flags: uninsdeletekey
-; Start the daemon at login
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "reIDM"; ValueData: """{app}\reidm-gui.exe"" --background"; Flags: uninsdeletevalue
+; Start the daemon at login. An update keeps what was chosen in Options since, which deletes this value.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "reIDM"; ValueData: """{app}\reidm-gui.exe"" --background"; Flags: uninsdeletevalue; Check: StartsAtLogin
 
 [Icons]
 Name: "{group}\reIDM"; Filename: "{app}\reidm-gui.exe"; IconFilename: "{app}\reIDM.ico"
@@ -70,6 +70,22 @@ Filename: "{app}\reidm.exe"; Parameters: "uninstall-host"; Flags: runhidden; Run
 Filename: "{app}\reidm-gui.exe"; Parameters: "--unregister-links"; Flags: runhidden; RunOnceId: "UnregisterLinks"
 
 [Code]
+var
+  // Whether this Setup is the first one here, looked at before it writes anything.
+  FirstInstall: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  FirstInstall := not RegKeyExists(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6C1B3A52-7F1E-4B7E-9C3E-5E0D1D2B7A11}_is1');
+  Result := True;
+end;
+
+function StartsAtLogin(): Boolean;
+begin
+  Result := FirstInstall or RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'reIDM');
+end;
+
 // Stop every reIDM program running from the install folder (the service, the window, a native
 // host the browser started) so their files can be replaced or removed. Without this, Setup
 // fails with "DeleteFile failed; code 5" (access denied) on reidm.exe. Only processes started
@@ -90,9 +106,13 @@ begin
   Script :=
     '$f = ''' + Folder + '''; ' +
     '$mine = { $_.Name -like ''reidm*'' -and (-not $_.ExecutablePath -or $_.ExecutablePath.StartsWith($f, [StringComparison]::OrdinalIgnoreCase)) }; ' +
-    'Get-CimInstance Win32_Process | Where-Object $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+    // More than once: one that was just starting another, or a window that starts its service again,
+    // is seen only on the next look.
+    'for ($i = 0; $i -lt 6; $i++) { ' +
+    '$left = @(Get-CimInstance Win32_Process | Where-Object $mine); if (-not $left) { exit 0 }; ' +
+    '$left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
     // Windows releases a stopped program's files a moment after it exits.
-    'Start-Sleep -Milliseconds 800; ' +
+    'Start-Sleep -Milliseconds 800 }; ' +
     'if (Get-CimInstance Win32_Process | Where-Object $mine) { exit 1 }';
   // If PowerShell itself can't run, carry on as before rather than block the install.
   Result := not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),

@@ -23,6 +23,8 @@ pub(crate) enum Trouble {
     },
     /// Asked for a part, the server sends the whole file, or says that it has no such part.
     NoParts,
+    /// Sent on from address to address without end, or to one that isn't safe.
+    Astray(&'static str),
     /// No answer, or one that broke off.
     Broken { host: String, error: reqwest::Error },
     /// Not a word from the server in all the time it had.
@@ -44,6 +46,8 @@ enum Cause {
     Refused,
     ProxySignIn,
     ProxyFailed,
+    /// It offers no way to encrypt that reIDM has.
+    OldServer,
     Silent,
     BrokeOff,
 }
@@ -71,6 +75,12 @@ pub(crate) fn certificate(e: &rustls::Error) -> Option<&'static str> {
     })
 }
 
+/// The server and reIDM found no way to encrypt that both know.
+fn nothing_in_common(e: &rustls::Error) -> bool {
+    use rustls::AlertDescription as A;
+    matches!(e, rustls::Error::PeerIncompatible(_) | rustls::Error::AlertReceived(A::HandshakeFailure | A::ProtocolVersion | A::InsufficientSecurity))
+}
+
 impl Cause {
     /// By the types in the chain first; the name lookup and the proxy only say it in words.
     fn of(e: &reqwest::Error) -> Cause {
@@ -78,6 +88,9 @@ impl Cause {
         for c in causes(e) {
             if let Some(why) = c.downcast_ref::<rustls::Error>().and_then(certificate) {
                 return Cause::Certificate(why);
+            }
+            if c.downcast_ref::<rustls::Error>().is_some_and(nothing_in_common) {
+                return Cause::OldServer;
             }
             let said = c.to_string();
             if said.contains("dns error") {
@@ -147,13 +160,18 @@ impl Trouble {
         matches!(self, Trouble::NoParts) || matches!(self, Trouble::Refused { status, .. } if matches!(status.as_u16(), 429 | 503))
     }
 
+    /// The server took the request, and closed the connection without a word.
+    pub(crate) fn hung_up(&self) -> bool {
+        matches!(self, Trouble::Broken { error, .. } if !error.is_connect() && !error.is_builder() && Cause::of(error) == Cause::BrokeOff)
+    }
+
     /// Whether the same request may well work later: the server is busy or in trouble, or the
     /// connection failed. Not when the server has said no, or can't be trusted.
     pub(crate) fn may_pass(&self) -> bool {
         match self {
             Trouble::Refused { status, .. } => status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429),
-            Trouble::Broken { error, .. } => !(error.is_builder() || error.is_redirect() || matches!(Cause::of(error), Cause::Certificate(_) | Cause::ProxySignIn)),
-            Trouble::NoParts => false,
+            Trouble::Broken { error, .. } => !(error.is_builder() || matches!(Cause::of(error), Cause::Certificate(_) | Cause::ProxySignIn | Cause::OldServer)),
+            Trouble::NoParts | Trouble::Astray(_) => false,
             Trouble::Silent { .. } | Trouble::Quiet(_) => true,
         }
     }
@@ -192,7 +210,7 @@ impl Trouble {
                 (format!("{what} (HTTP {code})"), todo)
             }
             Trouble::NoParts => ("the server now sends this file only whole".into(), "this download can't go on from where it is; try again later, or restart it to begin again"),
-            Trouble::Broken { error, .. } if error.is_redirect() => ("the link leads in circles".into(), "look for a new link on the page it came from"),
+            Trouble::Astray(_) => ("the link leads in circles".into(), "look for a new link on the page it came from"),
             Trouble::Broken { host, error } => {
                 let own = (proxy.mode == ProxyMode::Manual && !proxy.passes_by(host)).then(|| format!("{}:{}", proxy.host, proxy.port));
                 match (Cause::of(error), own) {
@@ -200,6 +218,7 @@ impl Trouble {
                         format!("the certificate of {host} {why}"),
                         "the connection would not be safe, so reIDM asked for nothing. If a security program or your company checks your connections, its certificate has to be among the system's. For a server you know, Properties shows this one and lets you allow it",
                     ),
+                    (Cause::OldServer, _) => (format!("{host} encrypts in no way that reIDM knows"), "it is probably an old server, or one that wants something special: download the file with the browser"),
                     (Cause::Blocked, _) => (
                         "this computer does not let reIDM connect".into(),
                         if cfg!(windows) { "allow reidm.exe in the firewall or security program" } else { "allow reidm in the firewall or security program" },
@@ -225,6 +244,7 @@ impl std::fmt::Display for Trouble {
         match self {
             Trouble::Refused { status, .. } => write!(f, "HTTP {status}"),
             Trouble::NoParts => f.write_str("the server doesn't serve this part of the file"),
+            Trouble::Astray(what) => f.write_str(what),
             Trouble::Broken { host, .. } => write!(f, "no answer from {host}"),
             Trouble::Silent { host, within } => write!(f, "{host} did not answer within {}s", within.as_secs()),
             Trouble::Quiet(what) => f.write_str(what),
@@ -270,6 +290,11 @@ pub(crate) fn is_forbidden(e: &anyhow::Error) -> bool {
     matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, .. }) if matches!(status.as_u16(), 401 | 403))
 }
 
+/// What the server says of an address that was good for a while only.
+pub(crate) fn is_gone(e: &anyhow::Error) -> bool {
+    is_forbidden(e) || matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, .. }) if matches!(status.as_u16(), 404 | 410))
+}
+
 pub(crate) fn is_busy(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Trouble>().is_some_and(Trouble::busy)
 }
@@ -307,7 +332,7 @@ mod tests {
         for code in [400, 401, 403, 404, 407, 410, 416, 451, 468] {
             assert!(!refused(code, false).may_pass(), "{code}");
         }
-        assert!(!may_pass(&anyhow::Error::from(crate::ChangedOnServer("x".into()))));
+        assert!(!may_pass(&anyhow::Error::from(crate::ChangedOnServer::new("x"))));
         assert!(!may_pass(&std::io::Error::from(std::io::ErrorKind::StorageFull).into()));
     }
 

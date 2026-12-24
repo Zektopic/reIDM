@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.0
 
 ### Added
 * **Move downloads to another folder**: right-click › *Move to folder…*, or `reidm move 12 13 --to FOLDER`.
@@ -52,6 +52,32 @@
 * **LibreWolf, Waterfox and beta browsers** can start reIDM: the helper is registered with them where they are installed (Linux, macOS).
 * **An RPM for Fedora and openSUSE, and a plain archive for every other Linux** with an `install.sh` that needs no administrator
   rights. Each release has `SHA256SUMS`.
+
+### Fixed
+* **Torrents don't come back by themselves.** A finished torrent that is still shared, and whose files you deleted or moved, was
+  downloaded again in full after a restart, unseen. It now stops sharing. A power cut can no longer leave all torrents failing at each start.
+* **Restart never leaves you with less than you had.** The old video is deleted only once the new one is there; a torrent's files
+  are checked again and mended instead of deleted.
+* **Links that last a minute.** A download the browser sent remembers the link it began with, and gets itself a new address when
+  the old one has expired, if the file is still the same.
+* **Redirects as in a browser.** The page stays the referrer (another site learns only its origin), a cookie set on the way is sent
+  back, and a domain's cookies reach its other machines. Cookies and passwords go nowhere else.
+* **"The file changed on the server" on sites with several servers:** *Same file: check and carry on* in the right-click menu
+  compares three pieces and goes on, with your word for it.
+* **YouTube** videos refused to a signed-in viewer (*The page needs to be reloaded*, *Requested format is not available*, 403) are
+  tried once without the sign-in. Videos work behind an antivirus or company network that looks into HTTPS.
+* **Windows:** reIDM starts on a computer without Microsoft's C runtime; an update no longer turns *Start with the computer* on
+  again; signing out soon after a start is no longer counted as a crash.
+* **Mac:** downloads to a network share finish.
+* Downloads started together no longer fill the disk: room that a running download still needs isn't there for the next.
+* Files that a server sends packed (gzip) are unpacked; a file of unknown size that was cut short is no longer called finished;
+  servers that refuse "browsers" are asked under reIDM's own name; a server with too old encryption is named as such.
+* The window's button in the taskbar flashes when something in it needs you, and a failure stays until you have seen it. The
+  download dialog doesn't take the keyboard while you are writing in the page.
+* Smaller: raising a speed limit takes effect at once; `FileName = "x"` in a server's answer is read; lists saved as UTF-16 (Notepad,
+  PowerShell) can be imported; *Remove and delete* of a torrent takes the files that weren't chosen too; ffmpeg no longer crashes when
+  Vivaldi started reIDM; the video button no longer blurs the video behind it.
+* Quitting always saves the list first; now and then it ended with an error instead, and counted as a crash.
 
 ## 0.31.0
 

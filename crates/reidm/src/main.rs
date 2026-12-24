@@ -1253,11 +1253,11 @@ fn parse_rate(s: &str) -> Result<u64> {
 fn read_input(path: &str) -> Result<String> {
     if path == "-" {
         use std::io::Read;
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s)?;
-        Ok(s)
+        let mut b = Vec::new();
+        std::io::stdin().read_to_end(&mut b)?;
+        Ok(reidm_core::text::decode(&b))
     } else {
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {path}"))
+        Ok(reidm_core::text::decode(&std::fs::read(path).with_context(|| format!("cannot read {path}"))?))
     }
 }
 
@@ -1370,7 +1370,72 @@ async fn terminated() {
             return;
         }
     }
+    #[cfg(windows)]
+    if let Ok(()) = session_end::told().await {
+        return;
+    }
     std::future::pending::<()>().await
+}
+
+/// Hearing that the user signs out, or the computer shuts down. Windows says so to windows only,
+/// and just ends a program that has none: three such ends soon after a start looked like three
+/// crashes, and the downloads were then left paused.
+#[cfg(windows)]
+mod session_end {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, MSG, WM_ENDSESSION, WNDCLASSW};
+
+    static TELL: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+    /// Resolves when the session ends; an error when no window could be made to hear it.
+    pub fn told() -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        *TELL.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+        std::thread::spawn(|| {
+            listen();
+            TELL.lock().unwrap_or_else(|p| p.into_inner()).take();
+        });
+        rx
+    }
+
+    fn listen() {
+        let class: Vec<u16> = "reIDM service\0".encode_utf16().collect();
+        // SAFETY: plain window calls on this thread, which then runs the window's messages; the
+        // class name outlives them, and everything not set is zero, which each call allows.
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW { lpfnWndProc: Some(hear), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            if RegisterClassW(&wc) == 0 {
+                return;
+            }
+            // Never shown. Not a message-only window: those aren't told.
+            let w = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), hinst, std::ptr::null());
+            if w.is_null() {
+                return;
+            }
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+        }
+    }
+
+    unsafe extern "system" fn hear(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_ENDSESSION && wp != 0 {
+            if let Some(tx) = TELL.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = tx.send(());
+                // The program is ended once this returns: the list has to be saved by then, and
+                // the program ends by itself when it is. Windows waits five seconds.
+                std::thread::sleep(std::time::Duration::from_millis(4500));
+            }
+            return 0;
+        }
+        // SAFETY: the arguments are those Windows gave.
+        unsafe { DefWindowProcW(w, msg, wp, lp) }
+    }
 }
 
 async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
@@ -1450,13 +1515,17 @@ async fn run_daemon(connections: usize, dir: Option<PathBuf>) -> Result<()> {
         _ = tokio::signal::ctrl_c() => {}
         _ = terminated() => {}
         _ = stopped.wait_for(|s| *s) => {}
-        r = &mut web => bail!("reIDM's API stopped: {}", r.map_err(anyhow::Error::from).and_then(|r| r).err().map(|e| format!("{e:#}")).unwrap_or_default()),
+        // Asked to stop, the API may be done before the branch above has its turn: no failure, and
+        // the list still has to be saved.
+        r = &mut web => if !*stop.borrow() { bail!("reIDM's API stopped: {}", r.map_err(anyhow::Error::from).and_then(|r| r).err().map(|e| format!("{e:#}")).unwrap_or_default()) },
     }
     tracing::info!("shutting down");
     // Stop serving and take the token file away; downloads carry on from their last checkpoint
     // at the next start (see `Manager::carry_on`).
     let _ = stop.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
+    if !web.is_finished() {
+        let _ = tokio::time::timeout(Duration::from_secs(3), web).await;
+    }
     // The list is written a moment after each change; make sure the last ones are on disk.
     if !tokio::task::spawn_blocking(move || mgr.flush()).await.unwrap_or(false) {
         tracing::error!("could not save the download list before stopping; the most recent changes may be lost");

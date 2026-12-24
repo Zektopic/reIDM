@@ -161,6 +161,21 @@
       });
   }
 
+  // Whether the user is writing something in this page right now: the download dialog then comes up
+  // without taking the keyboard, or the next letters, and an Enter, would land in it.
+  let typedAt = 0;
+  const typed = (ev) => {
+    const t = ev.composedPath()[0];
+    const writes = ev.type === 'keydown' && ev.key !== 'Enter' && t && (t.isContentEditable || /^(input|textarea)$/i.test(t.tagName || ''));
+    typedAt = writes ? Date.now() : 0;
+  };
+  window.addEventListener('keydown', typed, { capture: true, passive: true });
+  window.addEventListener('pointerdown', typed, { capture: true, passive: true });
+  // Only a yes is an answer: every frame of the page is asked, and the first answer counts.
+  chrome.runtime.onMessage.addListener((m, _from, reply) => {
+    if (m && m.type === 'typing' && Date.now() - typedAt < 3000) reply(true);
+  });
+
   /** Offer reIDM a click that was taken from the browser. Without a yes the browser gets it back;
    *  an extension that is reloaded or switched off while the user looks at the dialog never
    *  answers at all, so that is watched for. */
@@ -355,7 +370,11 @@
   const SHADOW_DEPTH = 8;
   const WATCH = { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] };
 
-  function scanRoot(root, items, depth = 0) {
+  /** Collect what `root` holds into `items`. In steps, a few hundred elements each: a page can
+   *  have a hundred thousand, and must not stand still for them. */
+  function* scanRoot(root, items, depth = 0) {
+    let n = 0;
+    const pause = () => ++n % 300 === 0;
     const push = (url, kind) => {
       const u = absolute(url);
       if (u && isHttp(u)) items.push({ url: u, kind });
@@ -376,16 +395,22 @@
     // The node itself may be a web component whose player lives in its shadow root.
     if (root.shadowRoot && depth < SHADOW_DEPTH) {
       if (observer) observer.observe(root.shadowRoot, WATCH);
-      scanRoot(root.shadowRoot, items, depth + 1);
+      yield* scanRoot(root.shadowRoot, items, depth + 1);
     }
     for (const el of root.querySelectorAll(MEDIA_SEL)) media(el);
-    for (const a of root.querySelectorAll('a[href]')) link(a);
+    yield;
+    for (const a of root.querySelectorAll('a[href]')) {
+      link(a);
+      if (pause()) yield;
+    }
     if (depth >= SHADOW_DEPTH) return;
+    yield;
     for (const el of root.querySelectorAll('*')) {
+      if (pause()) yield;
       if (!el.shadowRoot) continue;
       // Its own changes are invisible from out here: watch it as well as scan it.
       if (observer) observer.observe(el.shadowRoot, WATCH);
-      scanRoot(el.shadowRoot, items, depth + 1);
+      yield* scanRoot(el.shadowRoot, items, depth + 1);
     }
   }
 
@@ -400,15 +425,37 @@
     scheduled = true;
     // A busy page (a feed, a chat) mutates all the time: look at most every two seconds, and
     // only when the browser is otherwise idle.
-    setTimeout(() => idle(() => {
-      scheduled = false;
-      if (!mediaOn) return;
-      const roots = dirty.has(document) ? [document] : [...dirty];
-      dirty = new Set();
-      const items = [];
-      for (const r of roots) if (r === document || r.isConnected) scanRoot(r, items);
-      report(items);
-    }, { timeout: 4000 }), 2000);
+    setTimeout(() => idle((d) => scanOn(scanDirty(), d), { timeout: 4000 }), 2000);
+  }
+
+  function* scanDirty() {
+    const roots = dirty.has(document) ? new Set([document]) : dirty;
+    dirty = new Set();
+    const items = [];
+    for (const r of roots) {
+      if (r !== document) {
+        if (!r.isConnected) continue;
+        // Inside another that changed: scanned with that one.
+        let up = r.parentNode;
+        while (up && !roots.has(up)) up = up.parentNode;
+        if (up) continue;
+      }
+      yield* scanRoot(r, items);
+    }
+    report(items);
+  }
+
+  /** Go on with a scan for as long as the browser is idle, and with the rest the next time. */
+  function scanOn(scan, deadline) {
+    // Some headway even on a page that never rests.
+    const until = performance.now() + Math.max(6, deadline ? deadline.timeRemaining() - 3 : 0);
+    while (mediaOn) {
+      if (scan.next().done) break;
+      if (performance.now() >= until) return void idle((d) => scanOn(scan, d), { timeout: 1000 });
+    }
+    scheduled = false;
+    // What changed meanwhile has its turn.
+    if (mediaOn && dirty.size) schedule(dirty.values().next().value);
   }
 
   function onMutations(records) {
@@ -564,7 +611,6 @@
       display: flex; align-items: center; gap: 6px; user-select: none; width: max-content; margin-left: auto;
       background: rgba(18,18,20,.86); color: #fff; border: 1px solid rgba(255,255,255,.18);
       border-radius: 14px; padding: 5px 9px; box-shadow: 0 2px 10px rgba(0,0,0,.35);
-      backdrop-filter: blur(4px);
     }
     .btn { cursor: pointer; }
     .btn:hover { background: rgba(28,28,32,.95); }

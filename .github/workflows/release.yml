@@ -78,6 +78,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      - name: The programs need no C runtime installed
+        # A fresh Windows doesn't have Microsoft's: see .cargo/config.toml. A program names the
+        # libraries it needs in plain text.
+        shell: bash
+        run: |
+          for b in reidm reidm-gui reidm-host; do
+            test -f target/release/$b.exe
+            if grep -aioE 'vcruntime[0-9_]*\.dll|msvcp[0-9_]*\.dll|api-ms-win-crt-[a-z0-9-]*\.dll' target/release/$b.exe | sort -u | grep .; then
+              echo "::error::$b.exe needs Microsoft's C runtime (above)"; exit 1
+            fi
+          done
       - name: Inno Setup
         shell: pwsh
         env:
@@ -94,6 +105,26 @@ jobs:
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue
           if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" } else { $iscc = $iscc.Source }
           & $iscc "/DAppVersion=$v" packaging\windows\reidm.iss
+      - name: An update leaves "Start with the computer" as it was
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\reIDM-setup-*.exe | Select-Object -First 1).FullName
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          function Install {
+            # Not `-Wait`: that waits for what Setup starts as well, and the service stays.
+            $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(180000)) { throw "Setup didn't finish" }
+            if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
+          }
+          function Starts { $null -ne (Get-ItemProperty $run -Name reIDM -ErrorAction SilentlyContinue) }
+          Install
+          if (-not (Starts)) { throw "a first install must start reIDM with the computer" }
+          Install
+          if (-not (Starts)) { throw "an update took reIDM out of the programs that start" }
+          Remove-ItemProperty $run -Name reIDM
+          Install
+          if (Starts) { throw "an update turned it on again" }
       - name: Portable zip
         shell: pwsh
         run: |

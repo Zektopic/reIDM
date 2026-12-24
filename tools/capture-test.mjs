@@ -2152,6 +2152,48 @@ async function smallChecks() {
   }
   await inWorker(`chrome.storage.sync.set({ skipHosts: [] }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
   await forgetBrowserDownloads(['vanished', 'next', 'skipped']);
+
+  // The dialog must not take the keyboard from somebody who is writing in the page.
+  await evalPage(`(() => { const i = document.createElement('input'); i.id = 'writing'; document.body.prepend(i); i.focus(); })()`);
+  const key = async (k) => {
+    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: k, text: type === 'keyDown' && k.length === 1 ? k : undefined }, page);
+  };
+  await inWorker(`(() => {
+    const real = chrome.windows.create;
+    chrome.windows.create = (o) => { self.askedFocus = o.focused; return real.call(chrome.windows, o); };
+    return chrome.storage.sync.set({ askBeforeDownload: true }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true);
+  })()`);
+  for (const [writes, last, focused] of [['while the user writes in the page the dialog leaves the keyboard alone', 'a', false], ['after Enter it takes it, as always', 'Enter', true]]) {
+    await cdp.send('Page.bringToFront', {}, page);
+    await evalPage(`document.getElementById('writing').focus()`);
+    await key(last);
+    await evalPage(`void (location.href = '/dl/next?typing-${last}')`);
+    const w = await dialog();
+    const shown = w && (await dialogShowing(w, /typing/));
+    const asked = await inWorker('self.askedFocus');
+    check(writes, !!shown && asked === focused, `focused: ${asked}`);
+    if (w) await press(w, 'cancel');
+    await noDialog();
+  }
+  await inWorker('chrome.storage.sync.set({ askBeforeDownload: false }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)');
+
+  // A page of a hundred thousand elements that never rests is looked through in steps, and all of it.
+  await inWorker(`(self.foundLinks = [], chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'media') self.foundLinks.push(...m.items.map((i) => i.url || '')); }), true)`);
+  await evalPage(`(() => {
+    const box = document.createElement('div'); box.id = 'many';
+    box.innerHTML = '<p><span>x</span></p>'.repeat(50000);
+    document.body.append(box);
+    window.longest = 0;
+    setTimeout(() => new PerformanceObserver((l) => { for (const e of l.getEntries()) window.longest = Math.max(window.longest, e.duration); }).observe({ type: 'longtask' }), 1500);
+    let n = 0;
+    window.busy = setInterval(() => { for (let i = 0; i < 120; i++) { const p = document.createElement('p'); p.textContent = n++; box.children[(n * 401) % 50000].replaceWith(p); } }, 200);
+  })()`);
+  await sleep(8000);
+  await evalPage(`(() => { const a = document.createElement('a'); a.href = '/late/found.mkv'; document.getElementById('many').append(a); })()`);
+  const late = await waitFor('the link is found', () => inWorker(`self.foundLinks.some((u) => u.endsWith('/late/found.mkv'))`), 25000);
+  const longest = await evalPage('(clearInterval(window.busy), window.longest)');
+  check('a huge page that never rests is still looked through', !!late, `the longest task took ${Math.round(longest)} ms`);
+  if (process.env.REIDM_LONGEST) console.log(`   the longest task took ${Math.round(longest)} ms`);
 }
 
 /** What an update does to the extension. */

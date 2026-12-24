@@ -25,6 +25,8 @@ pub struct Limiter {
     /// Bytes per second; 0 means unlimited.
     rate: AtomicU64,
     bucket: Mutex<Bucket>,
+    /// The rate changed: whoever waits works out anew for how long.
+    changed: tokio::sync::Notify,
 }
 
 struct Bucket {
@@ -40,7 +42,7 @@ fn capacity(rate: u64) -> f64 {
 
 impl Limiter {
     pub fn new(bytes_per_sec: u64) -> Self {
-        Self { rate: AtomicU64::new(bytes_per_sec), bucket: Mutex::new(Bucket { tokens: capacity(bytes_per_sec), at: Instant::now() }) }
+        Self { rate: AtomicU64::new(bytes_per_sec), bucket: Mutex::new(Bucket { tokens: capacity(bytes_per_sec), at: Instant::now() }), changed: tokio::sync::Notify::new() }
     }
 
     pub fn rate(&self) -> u64 {
@@ -52,20 +54,41 @@ impl Limiter {
         let mut b = self.bucket.lock().unwrap();
         // A lower limit must bite now, not after the old, larger burst has been spent.
         b.tokens = b.tokens.min(capacity(bytes_per_sec));
+        drop(b);
+        self.changed.notify_waiters();
     }
 
     /// Account for `n` bytes and wait as long as the limit requires. Returns early once `stop`
     /// completes, so a paused download does not sit out a long wait first — and gives back the
     /// time it did not wait, or the debt would hold up every other download sharing the bucket.
     pub async fn take(&self, n: u64, stop: impl Future<Output = ()>) {
+        // Listening from before the wait is worked out, so that no change is missed.
+        let mut changed = Box::pin(self.changed.notified());
+        changed.as_mut().enable();
+        let mut rate = self.rate();
         let wait = self.reserve(n);
         if wait.is_zero() {
             return;
         }
-        let deadline = tokio::time::Instant::now() + wait;
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {}
-            _ = stop => self.refund(deadline.saturating_duration_since(tokio::time::Instant::now())),
+        let mut deadline = tokio::time::Instant::now() + wait;
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => return,
+                _ = &mut stop => return self.refund(deadline.saturating_duration_since(tokio::time::Instant::now())),
+                // What is still to be waited for is so many bytes, at the new rate.
+                _ = &mut changed => {
+                    changed.set(self.changed.notified());
+                    changed.as_mut().enable();
+                    let new = self.rate();
+                    if new == 0 {
+                        return;
+                    }
+                    let now = tokio::time::Instant::now();
+                    deadline = now + deadline.saturating_duration_since(now).mul_f64(rate as f64 / new as f64);
+                    rate = new;
+                }
+            }
         }
     }
 
@@ -143,6 +166,26 @@ mod tests {
         l.set_rate(10_000);
         // Had the 5 MB burst survived, this would not wait at all.
         assert!(l.reserve(100_000) > Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn a_raised_limit_ends_the_waits_worked_out_for_the_old_one() {
+        let l = std::sync::Arc::new(Limiter::new(10_000));
+        let waiting = [0, 1].map(|_| {
+            let l = l.clone();
+            // A hundred seconds at the old rate.
+            tokio::spawn(async move { l.take(1_000_000, std::future::pending()).await })
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        l.set_rate(1_000_000_000);
+        for w in waiting {
+            tokio::time::timeout(Duration::from_secs(2), w).await.expect("still waiting at the old rate").unwrap();
+        }
+        l.set_rate(10_000);
+        let w = { let l = l.clone(); tokio::spawn(async move { l.take(1_000_000, std::future::pending()).await }) };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        l.set_rate(0);
+        tokio::time::timeout(Duration::from_secs(2), w).await.expect("no limit, no wait").unwrap();
     }
 
     #[tokio::test]

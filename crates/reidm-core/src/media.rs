@@ -253,13 +253,89 @@ pub struct HeightInfo {
 /// ten megabytes.
 const MAX_ANSWER: usize = 64 << 20;
 
+/// A command for `exe`, one of the tools in `data_dir`, as every tool is started.
+///
+/// It runs in reIDM's own folder: yt-dlp tries some formats out in the folder it is in, and a
+/// reIDM started with Windows is in `System32`, where nothing may be written.
+///
+/// Vivaldi preloads its own `libffmpeg.so` into itself (`LD_PRELOAD`), and so into a reIDM that
+/// it starts, and then into ffmpeg, which crashes as it joins video and sound. That library
+/// goes; anything else preloaded (`torsocks`, `proxychains`) is the user's and stays.
+pub(crate) fn tool_command(exe: &Path, data_dir: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(exe);
+    let tools = tools_dir(data_dir);
+    if exe.is_absolute() && tools.is_absolute() && tools.is_dir() {
+        cmd.current_dir(tools);
+    }
+    #[cfg(unix)]
+    if let Some(v) = std::env::var("LD_PRELOAD").ok().filter(|v| v.contains("libffmpeg")) {
+        cmd.env("LD_PRELOAD", without_browser_ffmpeg(&v));
+    }
+    cmd
+}
+
+/// An `LD_PRELOAD` list without a browser's `libffmpeg`.
+#[cfg(unix)]
+fn without_browser_ffmpeg(list: &str) -> String {
+    list.split([' ', ':']).filter(|l| !l.is_empty() && !l.rsplit('/').next().is_some_and(|n| n.starts_with("libffmpeg"))).collect::<Vec<_>>().join(":")
+}
+
+/// Whether yt-dlp couldn't check a site's certificate. It brings a list of its own, which an
+/// antivirus or a company that looks into HTTPS isn't on.
+fn untrusted(said: &str) -> bool {
+    said.contains("CERTIFICATE_VERIFY_FAILED")
+}
+
+/// Have yt-dlp trust what this computer trusts, as reIDM itself does: its certificates in a
+/// file, which Python reads on every system. Never by not checking.
+fn trust_the_computer(cmd: &mut tokio::process::Command, data_dir: &Path) {
+    use base64::Engine;
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut pem = String::new();
+    for c in rustls_native_certs::load_native_certs().certs {
+        pem.push_str("-----BEGIN CERTIFICATE-----\n");
+        let text = base64::engine::general_purpose::STANDARD.encode(&c);
+        for line in text.as_bytes().chunks(64) {
+            pem.push_str(&String::from_utf8_lossy(line));
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+    }
+    let file = tools_dir(data_dir).join("roots.pem");
+    // In one step: another yt-dlp may be reading it.
+    let new = file.with_file_name(format!("roots-{}-{}.new", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    match std::fs::write(&new, pem).and_then(|()| std::fs::rename(&new, &file)) {
+        Ok(()) => {
+            cmd.env("SSL_CERT_FILE", &file);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&new);
+            tracing::warn!("cannot write the computer's certificates for yt-dlp: {e}");
+        }
+    }
+    cmd.args(["--compat-options", "no-certifi"]);
+}
+
 /// Run yt-dlp for information only (`-J`), and parse what it prints.
 pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
+    if !m.0.tools_trust_computer.load(Ordering::Relaxed) {
+        match ytdlp_answer(m, args, url).await {
+            Err(e) if untrusted(&e.to_string()) => m.0.tools_trust_computer.store(true, Ordering::Relaxed),
+            r => return r,
+        }
+    }
+    ytdlp_answer(m, args, url).await
+}
+
+async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<serde_json::Value> {
     use tokio::io::AsyncReadExt;
     let data_dir = m.data_dir().to_path_buf();
     let exe = ytdlp(&m.http(), &data_dir).await?;
     let js = js_runtime(&m.http(), &data_dir).await;
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = tool_command(&exe, &data_dir);
+    if m.0.tools_trust_computer.load(Ordering::Relaxed) {
+        trust_the_computer(&mut cmd, &data_dir);
+    }
     cmd.args(["-J", "--no-warnings", "--no-colors", "--encoding", "utf-8"]).args(args);
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
@@ -1180,6 +1256,12 @@ pub(crate) fn cookie_file(cookie: &str, page: &url::Url) -> String {
     out
 }
 
+/// Whether YouTube's refusal is one that the same video, asked for by nobody in particular, may
+/// not meet. A video for grown-ups, for members or a private one is out of reach without.
+fn refused_to_the_signed_in(why: &str) -> bool {
+    ["The page needs to be reloaded", "Requested format is not available", "HTTP Error 403"].iter().any(|s| why.contains(s))
+}
+
 /// What to tell the user when yt-dlp fails: its own `ERROR:` line, made a little plainer.
 fn explain(stderr: &[String], code: Option<i32>) -> String {
     let err = stderr.iter().rev().find_map(|l| l.strip_prefix("ERROR: ")).map(|s| s.trim().to_string());
@@ -1189,6 +1271,9 @@ fn explain(stderr: &[String], code: Option<i32>) -> String {
     }
     if msg.contains("Sign in to confirm") {
         return format!("{msg} (YouTube wants a signed-in browser: open the video while signed in to YouTube and try again)");
+    }
+    if untrusted(&msg) {
+        return format!("{msg} (neither yt-dlp nor this computer trusts the site's certificate. An antivirus or a company network that looks into HTTPS has a certificate of its own, which must be installed in the system)");
     }
     if msg.to_ascii_lowercase().contains("unable to extract") || msg.contains("Requested format is not available") {
         return format!("{msg} (sites change, and a newer yt-dlp often knows how: Options › Downloads › Videos › Update now, or “reidm tools --update”)");
@@ -1476,6 +1561,9 @@ impl Manager {
         // that way and yt-dlp can't continue it in pieces.
         let mut pieces = true;
         let mut carried_on = 0;
+        // What yt-dlp said when YouTube refused the video to the signed-in viewer; from then on
+        // it is asked for without the sign-in.
+        let mut refused: Option<String> = None;
         // How many names were taken by other files already; see `Ended::NameTaken`.
         let mut taken = 0;
         loop {
@@ -1488,7 +1576,11 @@ impl Manager {
             if live.cancel.load(Ordering::SeqCst) {
                 return Ok(false);
             }
-            let mut cmd = tokio::process::Command::new(&ytdlp);
+            let mut cmd = tool_command(&ytdlp, &data_dir);
+            let trusting = self.0.tools_trust_computer.load(Ordering::Relaxed);
+            if trusting {
+                trust_the_computer(&mut cmd, &data_dir);
+            }
             // As many connections as a normal download: yt-dlp fetches a format's pieces in
             // parallel. For YouTube that needs its formats treated as pieces ("dashy"); one
             // connection is throttled, and a long one is often cut off with a 403.
@@ -1561,7 +1653,7 @@ impl Manager {
             }
             // In the download's own folder when there is one, so it goes with it; written
             // private from the start, never readable by other users even for a moment.
-            let cookies = item.request.cookie.as_deref().filter(|c| !c.is_empty()).map(|c| {
+            let cookies = item.request.cookie.as_deref().filter(|c| !c.is_empty() && refused.is_none()).map(|c| {
                 let p = if private == data_dir { data_dir.join(format!("cookies-{id}.txt")) } else { work.join("cookies.txt") };
                 if let Err(e) = write_private(&p, &cookie_file(c, &page)) {
                     tracing::warn!("cannot write the cookies for yt-dlp: {e}");
@@ -1569,7 +1661,7 @@ impl Manager {
                 p
             });
             // Without the browser's: the settings' cookies file, if there is one.
-            let jar = if cookies.is_none() { self.video_cookies(&private) } else { None };
+            let jar = if cookies.is_none() && refused.is_none() { self.video_cookies(&private) } else { None };
             if let Some(p) = cookies.as_ref().or(jar.as_ref().map(|j| &j.0)) {
                 cmd.arg("--cookies").arg(p);
             }
@@ -1600,6 +1692,7 @@ impl Manager {
                 let _ = std::fs::remove_file(p);
             }
             drop(proxy);
+            let signed_in = cookies.is_some() || jar.is_some();
             match ended? {
                 Ended::Stopped => return Ok(false),
                 Ended::Restart => {
@@ -1662,7 +1755,22 @@ impl Manager {
                         pieces = false;
                         continue;
                     }
-                    bail!("{}", explain(&stderr, code));
+                    let why = explain(&stderr, code);
+                    if untrusted(&why) && !trusting {
+                        tracing::info!("download {id}: yt-dlp doesn't know the certificate; trying again with the computer's own");
+                        self.0.tools_trust_computer.store(true, Ordering::Relaxed);
+                        continue;
+                    }
+                    // YouTube wants proofs of a signed-in viewer that yt-dlp can't always give,
+                    // and refuses it a video that it shows to anybody.
+                    if youtube && signed_in && !progressed && refused_to_the_signed_in(&why) {
+                        tracing::info!("download {id}: YouTube refused it with the browser's sign-in ({why}); trying without");
+                        self.set_note(id, Some("trying without your sign-in"));
+                        refused = Some(why);
+                        continue;
+                    }
+                    // The first answer is the one that says what is wrong for this viewer.
+                    bail!("{}", refused.unwrap_or(why));
                 }
             }
         }
@@ -2235,6 +2343,13 @@ mod tests {
         assert!(format!("{:#}", e.unwrap_err()).contains("checksum"));
         assert!(!d.join("u").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_browsers_ffmpeg_is_not_preloaded_into_the_tools() {
+        assert_eq!(without_browser_ffmpeg("/var/opt/vivaldi/media-codecs-1/libffmpeg.so"), "");
+        assert_eq!(without_browser_ffmpeg("/opt/v/libffmpeg.so.7:/usr/lib/torsocks/libtorsocks.so"), "/usr/lib/torsocks/libtorsocks.so");
     }
 
     #[test]

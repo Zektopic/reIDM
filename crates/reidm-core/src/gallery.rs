@@ -266,7 +266,7 @@ impl Manager {
         }
         let data_dir = self.data_dir().to_path_buf();
         let exe = gallery_dl(&self.http(), &data_dir).await?;
-        let mut cmd = tokio::process::Command::new(&exe);
+        let mut cmd = crate::media::tool_command(&exe, &data_dir);
         cmd.args(["--resolve-json", "--no-colors"]);
         // Files only this user can read, for a proxy's password and the browser's cookies.
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

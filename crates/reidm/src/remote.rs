@@ -270,8 +270,7 @@ async fn list(State(r): State<Remote>, ConnectInfo(peer): ConnectInfo<SocketAddr
     let items = tokio::task::spawn_blocking(move || {
         let mut items = mgr.list();
         for i in &mut items {
-            i.request.cookie = None;
-            i.request.authorization = None;
+            i.request.hide_secrets(); // never expose session cookies to the page
         }
         items
     })

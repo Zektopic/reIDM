@@ -364,6 +364,12 @@ impl Item {
         matches!(&self.status, Status::Failed(e) if e.contains("Refresh download address"))
     }
 
+    /// It stopped because the server names the file differently, though it is as long as before:
+    /// the user may know that it is the same.
+    pub fn may_be_the_same_file(&self) -> bool {
+        matches!(&self.status, Status::Failed(e) if e.contains("Same file: check and carry on"))
+    }
+
     /// 0.0..=1.0, or `None` when the server never told us a size.
     pub fn fraction(&self) -> Option<f32> {
         match (self.size, &self.status) {

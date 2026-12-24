@@ -337,7 +337,7 @@ function refreshFields(choice, armed) {
 
 async function sendBatch(items, from, later, storeId, queue) {
   const withCookies = await Promise.all(
-    items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), cookie: await cookieHeader(it.url, storeId, from) })),
+    items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), ...(await cookiesFor(it.url, storeId, from)) })),
   );
   const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later, queue };
   let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
@@ -405,12 +405,13 @@ function credentialsFor(url, from, store) {
   return from === undefined || sameSite(url, from) ? 'include' : 'omit';
 }
 
-/** The `Cookie` header the browser itself would send for `url`, so reIDM can fetch what the
- *  signed-in user can. Read only at the moment of a hand-off, for that one URL. `from` is the page
+/** The cookies the browser itself would send for `url`, so reIDM can fetch what the signed-in
+ *  user can: `cookie`, the header, and `site_cookies`, those of them that are for a whole domain
+ *  and so also for another of its machines, should the server send the request on to one. Read only at the moment of a hand-off, for that one URL. `from` is the page
  *  that led there: another site's gets no `SameSite=Strict` cookies, as in the browser. `top` is the
  *  page the user is on, where that is known to be another (`from` may be a frame in it). */
-async function cookieHeader(url, storeId, from, top = from) {
-  if (!chrome.cookies || !isHttp(url) || storeId === null) return undefined;
+async function cookiesFor(url, storeId, from, top = from) {
+  if (!chrome.cookies || !isHttp(url) || storeId === null) return {};
   try {
     const where = storeId ? { url, storeId } : { url };
     let list = await chrome.cookies.getAll(where);
@@ -426,13 +427,16 @@ async function cookieHeader(url, storeId, from, top = from) {
       list = [...list.filter((c) => !apart.some((a) => same(a, c))), ...apart];
     }
     if (from && !sameSite(url, from)) list = list.filter((c) => c.sameSite !== 'strict');
-    if (!list.length) return undefined;
+    if (!list.length) return {};
     // Longer paths first, as browsers send them.
     list.sort((a, b) => b.path.length - a.path.length);
-    return list.map((c) => `${c.name}=${c.value}`).join('; ');
+    const wide = list.filter((c) => !c.hostOnly && !c.partitionKey).map(({ name, value, domain, path, secure }) => ({ name, value, domain, path, secure }));
+    const cookie = list.map((c) => `${c.name}=${c.value}`).join('; ');
+    // reIDM takes 64 KiB for a link: a site with more cookies than anybody needs goes without.
+    return { cookie, site_cookies: wide.length && cookie.length < 10000 ? wide : undefined };
   } catch (e) {
     console.debug('reIDM: could not read cookies', e);
-    return undefined;
+    return {};
   }
 }
 
@@ -687,7 +691,13 @@ async function takeOver(item, suggest) {
       url,
       // Chrome gives what it sent itself; Firefox the page's whole address, whatever it sent.
       referer: (FIREFOX ? refererFor(item.referrer, url) : item.referrer) || undefined,
-      cookie: await cookieHeader(url, store, item.referrer),
+      ...(await cookiesFor(url, store, item.referrer)),
+      // Where a redirect led may be good for a minute only: from the link itself reIDM gets a new
+      // address when it needs one.
+      origin:
+        item.url !== url && isHttp(item.url)
+          ? { url: item.url, cookie: (await cookiesFor(item.url, store, item.referrer)).cookie, referer: (FIREFOX ? refererFor(item.referrer, item.url) : item.referrer) || undefined }
+          : undefined,
       user_agent: navigator.userAgent,
       verify: true,
       // reIDM asks for the address a second time, and the answer may be another one: a used
@@ -730,7 +740,7 @@ async function takeOver(item, suggest) {
     // is worth one more try before giving up — after a no, not after silence, which may still
     // turn into a yes.
     if (!r.ok && !r.unreachable && !r.timedOut && item.url !== url && isHttp(item.url)) {
-      r = await send({ ...details, url: item.url, cookie: await cookieHeader(item.url, store, item.referrer) });
+      r = await send({ ...details, url: item.url, origin: undefined, cookie: undefined, site_cookies: undefined, ...(await cookiesFor(item.url, store, item.referrer)) });
     }
     noteOffer(r, armed, choice);
     if (r.ok) {
@@ -1063,13 +1073,25 @@ function advance() {
   }
 }
 
+/** Whether the user is writing something in the page in front. */
+async function userIsTyping() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab) return false;
+    // A page that is busy, or has no content script, says nothing.
+    return (await Promise.race([chrome.tabs.sendMessage(tab.id, { type: 'typing' }), new Promise((done) => setTimeout(done, 300))])) === true;
+  } catch {
+    return false;
+  }
+}
+
 function openDialog() {
   if (dialog.windowId != null || dialog.creating) return;
   dialog.creating = true;
   const width = 560;
   const height = 400;
   (async () => {
-    const opts = { url: chrome.runtime.getURL('confirm.html'), type: 'popup', width, height, focused: true };
+    const opts = { url: chrome.runtime.getURL('confirm.html'), type: 'popup', width, height, focused: !(await userIsTyping()) };
     const w = await chrome.windows.getLastFocused().catch(() => null);
     if (w && w.width && w.left != null) {
       opts.left = Math.max(0, Math.round(w.left + (w.width - width) / 2));
@@ -1078,6 +1100,7 @@ function openDialog() {
     try {
       const win = await chrome.windows.create(opts);
       dialog.windowId = win.id;
+      if (!opts.focused) chrome.windows.update(win.id, { drawAttention: true }).catch(() => {});
     } catch (e) {
       // No window can be opened (a kiosk, a policy): don't hold the downloads hostage to it.
       console.warn('reIDM: could not open the download dialog', e);
@@ -1287,7 +1310,7 @@ async function captureLink(msg, sender) {
     // it would keep reIDM from using the server's.
     filename: choice.typed || msg.filename || undefined,
     referer: msg.noreferrer ? undefined : refererFor(from, url),
-    cookie: await cookieHeader(url, store, from, sender.tab && sender.tab.url),
+    ...(await cookiesFor(url, store, from, sender.tab && sender.tab.url)),
     user_agent: navigator.userAgent,
     verify: true,
     refuse_html: true,
@@ -1360,7 +1383,7 @@ async function addLink(url, ctx, { from, filename } = {}) {
     url,
     referer: refererFor(from, url),
     filename: choice.typed || filename, // see `captureLink`
-    cookie: await cookieHeader(url, ctx.storeId, from, from && ctx.url),
+    ...(await cookiesFor(url, ctx.storeId, from, from && ctx.url)),
     user_agent: navigator.userAgent,
     ...whereTo(choice),
     ...refreshFields(choice, armed),
@@ -1915,7 +1938,7 @@ async function downloadVideoPage(page, title, f, ctx) {
     ...whereTo(choice),
     referer: refererFor(ctx.url || page, page),
     // The signed-in user's cookies let yt-dlp fetch what they can watch (age checks, members).
-    cookie: await cookieHeader(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url),
+    ...(await cookiesFor(page, ctx.storeId, ctx.url, ctx.tab ? ctx.tab.url : ctx.url)),
     user_agent: navigator.userAgent,
     // Nothing chosen: the quality set in reIDM's Options, which one before 0.31 doesn't have.
     media: f ? { format: f.ytdlp || ytdlpFormat(f), audio: f.audio || undefined, audio_lang: f.lang || undefined } : status.mediaDefault ? true : { format: BEST },
@@ -1992,7 +2015,7 @@ async function downloadFormat(msg, sender) {
     url,
     filename: name,
     referer: refererFor(frameUrl, url),
-    cookie: await cookieHeader(url, ctx.storeId, frameUrl, ctx.url),
+    ...(await cookiesFor(url, ctx.storeId, frameUrl, ctx.url)),
     user_agent: navigator.userAgent,
     ...whereTo(choice),
     ...refreshFields(choice, armed),

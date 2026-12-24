@@ -339,8 +339,7 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Response {
     let body = blocking(move || {
         let mut items = mgr.list();
         for i in &mut items {
-            i.request.cookie = None; // never expose session cookies to the page
-            i.request.authorization = None;
+            i.request.hide_secrets(); // never expose session cookies to the page
         }
         serde_json::to_vec(&items).unwrap_or_default()
     })
@@ -396,8 +395,7 @@ async fn get_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> R
     let mgr = app.mgr.clone();
     match blocking(move || mgr.get(id)).await {
         Some(mut it) => {
-            it.request.cookie = None;
-            it.request.authorization = None;
+            it.request.hide_secrets(); // never expose session cookies to the page
             Json(it).into_response()
         }
         None => not_found(id),
@@ -524,6 +522,8 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
         checksum: b.checksum,
         authorization: None,
+        site_cookies: Vec::new(),
+        origin: None,
         mirrors: b.mirrors,
     };
     let req = match with_video(&app.mgr, req, b.media) {
@@ -553,7 +553,7 @@ async fn act(State(app): State<App>, h: HeaderMap, Path((id, what)): Path<(u64, 
 }
 
 /// What `POST /api/downloads/{id}/{what}` and the bulk call can do to a download.
-const ACTIONS: [&str; 12] = ["pause", "resume", "open", "folder", "restart", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
+const ACTIONS: [&str; 13] = ["pause", "resume", "open", "folder", "restart", "same-file", "seed", "stop-seeding", "schedule", "unschedule", "refresh-capture", "extract", "stop-moving"];
 
 /// Do one of `ACTIONS` (or `remove`/`purge`, for the bulk call) to a download that exists.
 async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
@@ -590,6 +590,7 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
             .await
         }
         "restart" => m.restart(id).await,
+        "same-file" => m.same_file_after_all(id).await,
         "seed" | "stop-seeding" => m.set_seeding(id, what == "seed").await,
         "schedule" | "unschedule" => {
             let on = what == "schedule";
@@ -1528,6 +1529,12 @@ struct ExtAdd {
     referer: Option<String>,
     #[serde(default)]
     cookie: Option<String>,
+    /// Those of the cookies that are for a whole domain, for where the server sends it on to.
+    #[serde(default)]
+    site_cookies: Vec<reidm_core::SiteCookie>,
+    /// Where the browser's redirects to `url` began.
+    #[serde(default)]
+    origin: Option<reidm_core::Origin>,
     #[serde(default)]
     user_agent: Option<String>,
     /// Check the address works before accepting. The extension asks for this when it is
@@ -1629,6 +1636,9 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         media: None,
         torrent: None,
         checksum: b.checksum,
+        authorization: None,
+        site_cookies: b.site_cookies,
+        origin: b.origin,
         ..Default::default()
     };
     // A download the browser is holding (`verify`) is the file it is getting, never a page's video, and
@@ -1699,6 +1709,8 @@ struct ExtBatchItem {
     referer: Option<String>,
     #[serde(default)]
     cookie: Option<String>,
+    #[serde(default)]
+    site_cookies: Vec<reidm_core::SiteCookie>,
 }
 
 #[derive(Deserialize)]
@@ -1729,6 +1741,7 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             filename: i.filename.filter(|f| !f.trim().is_empty()),
             referer: i.referer.filter(|r| !r.is_empty()),
             cookie: i.cookie.filter(|c| !c.is_empty()),
+            site_cookies: i.site_cookies,
             user_agent: b.user_agent.clone().filter(|u| !u.is_empty()),
             ..Default::default()
         })

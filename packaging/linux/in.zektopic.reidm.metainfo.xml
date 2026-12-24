@@ -63,6 +63,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.32.0" date="2026-12-24" type="stable" urgency="medium">
+      <description>
+        <p>Move downloads to another folder, archives with passwords, mirrors, torrents that come from the web when nobody shares them, a proxy for some sites only, updates from the window, Traditional Chinese, and packages for more Linux systems. Many fixes for torrents, redirects, YouTube and Windows.</p>
+      </description>
+    </release>
     <release version="0.31.0" date="2026-12-23" type="stable" urgency="high">
       <description>
         <p>The window no longer freezes on a right-click, and the web view works again. Downloads carry on after a restart, videos come from any pasted link, films play while they download, and there are rules by site, backups and site logins. Several security fixes.</p>

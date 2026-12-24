@@ -32,8 +32,7 @@ impl Request {
         let mut req = self.clone();
         let old = url::Url::parse(&req.url).ok();
         if !old.is_some_and(|o| o.host_str() == u.host_str() && (o.scheme() == u.scheme() || u.scheme() == "https")) {
-            req.cookie = None;
-            req.authorization = None;
+            req.hide_secrets();
         }
         req.url = u.to_string();
         req
@@ -85,9 +84,9 @@ impl Manager {
             let req = it.request.moved_to(&u);
             let host = u.host_str().unwrap_or_default();
             self.set_note(id, Some(&format!("trying another server, {host}")));
-            let headers = self.headers(&req);
+            let ask = self.asker(&req);
             let p = tokio::select! {
-                p = self.probe(&req.url, &headers) => p,
+                p = self.probe(&ask) => p,
                 _ = live.cancel.cancelled() => return false,
             };
             let p = match p {
@@ -104,7 +103,7 @@ impl Manager {
                 tracing::info!("download {id}: the mirror {host} has something else at that address");
                 continue;
             }
-            let join = some && proof && p.resumable && p.size.is_some() && p.size == it.size;
+            let join = some && proof && p.resumable && p.size.is_some() && p.size == it.size && p.encoding == it.encoding;
             // Without the proof, what is here can't go on from another server; it stays for its own
             // as long as nothing better is known, which now it is.
             let mut db = self.0.db.lock().unwrap();
@@ -113,6 +112,10 @@ impl Manager {
                 return false;
             }
             tracing::info!("download {id}: {e:#}; {} from {host}", if join { "going on" } else { "starting again" });
+            let mut req = req;
+            if p.agent.is_some() {
+                req.user_agent = p.agent;
+            }
             let old = std::mem::replace(&mut slot.request, req);
             let new = std::mem::replace(&mut slot.request.url, old.url.clone());
             slot.request.mirrors.retain(|x| *x != m);

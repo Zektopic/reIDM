@@ -169,7 +169,7 @@ impl Manager {
             }
         }
         let f = z.finish()?.into_inner().map_err(|e| e.into_error())?;
-        f.sync_all()?;
+        crate::disk::flush(&f)?;
         Ok(report)
     }
 
@@ -263,7 +263,7 @@ impl Manager {
             if std::io::copy(&mut (&mut data).take(1), &mut std::io::sink())? != 0 {
                 bail!("part {n} is longer than it says");
             }
-            f.sync_all()?;
+            crate::disk::flush(&f)?;
             Ok(())
         })();
         let mut db = self.0.db.lock().unwrap();

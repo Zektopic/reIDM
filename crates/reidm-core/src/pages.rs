@@ -163,7 +163,7 @@ impl Manager {
             // The cookies are the page's; where the file is on another host they are not for it.
             let host = |a: &str| url::Url::parse(a.trim()).ok().and_then(|u| u.host_str().map(str::to_string));
             if host(&file) != host(&req.url) {
-                (req.cookie, req.authorization) = (None, None);
+                req.hide_secrets();
             }
             req.url = file;
             return req;

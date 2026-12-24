@@ -199,7 +199,7 @@ impl Manager {
         // The first run records what the file is; a later one checks it is still that file.
         let begun = item.downloaded > 0;
         if begun && (item.size != size || (item.last_modified.is_some() && modified.is_some() && item.last_modified != modified)) {
-            return Err(ChangedOnServer(format!("its size or date is not what it was: {} bytes, {}", size.map(|s| s.to_string()).unwrap_or("?".into()), modified.clone().unwrap_or("?".into()))).into());
+            return Err(ChangedOnServer::new(format!("its size or date is not what it was: {} bytes, {}", size.map(|s| s.to_string()).unwrap_or("?".into()), modified.clone().unwrap_or("?".into()))).into());
         }
         if let Some(slot) = self.0.db.lock().unwrap().items.get_mut(&id) {
             slot.size = size;
@@ -287,7 +287,7 @@ impl Manager {
             live.progress.store(done, Ordering::Relaxed);
             if recorded.elapsed() >= CHECKPOINT_EVERY {
                 // Recorded only once it is on disk, as for every download.
-                if let Err(e) = file.sync_data().await {
+                if let Err(e) = disk::flush_async(&mut file).await {
                     break Err(write_error(e, &part));
                 }
                 self.record_ftp(id, done, false);
@@ -295,8 +295,7 @@ impl Manager {
             }
         };
         // What arrived is kept, however the transfer ended.
-        file.flush().await?;
-        file.sync_data().await.map_err(|e| write_error(e, &part))?;
+        disk::flush_async(&mut file).await.map_err(|e| write_error(e, &part))?;
         drop(file);
         match ended {
             Ok(true) => {

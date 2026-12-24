@@ -9,6 +9,34 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Bugs that other download managers had too (0.32)
+
+**Other managers' bugs that reIDM shared** (all-trackers.md, section 1). Each was made to fail first where that is possible on Linux.
+
+*Redirects* are followed by reIDM itself now (`follow.rs`), for the probe, every connection and .torrent files; the client's own policy
+stands aside for those through a task-local, so there is still one client and one connection pool. The request's own cookies go to
+their very host and port (and from http to https on the usual ports); domain cookies (`site_cookies`, from the extension) and those
+set on the way go through reqwest's jar. A `Set-Cookie` counts on a redirect only.
+
+*Renewing* (`Request::origin`) asks once per piece of progress, needs `Probe::same_as` to say yes, and keeps the CDN's cookies only if
+the host is the same. *Same file* is the one place where reIDM goes on under another ETag. It needs the user's word: alike pieces
+alone are still not proof. There is no automatic way by a `Digest` header yet.
+
+*Restart*: a video waits as `name.old-<id>` while yt-dlp runs, and is put back after every run that didn't finish, a pause included; only a crash
+leaves it, and the next run finds it (`Item::old_copy`). A torrent is forgotten with its files kept and added again over them.
+
+*Space*: a download counts what the running ones before it in the queue still need; one waiting to start by itself counts all.
+
+*yt-dlp* is told of the computer's certificates only after it failed for the lack of them (`tools/roots.pem`, `--compat-options
+no-certifi`, `SSL_CERT_FILE`), and the service remembers that until it ends. It holds the system's list alone: Mozilla's is in the program only
+as trust anchors, which can't be written as certificates.
+
+*A browser's preloaded library*: only `libffmpeg*` is taken out of `LD_PRELOAD`, where a tool is started. Taking all of it out would
+send yt-dlp around a user's `torsocks` or `proxychains`.
+
+*The page scan* runs in steps. On a page of 100,000 elements with 600 changes a second Chromium's longest task was no shorter for
+it (about 50 ms before, 60 ms after, one run each): it was never a freeze there. Firefox wasn't measured.
+
 ## 2026-12-24 — Files, torrents and the network (0.32)
 
 **Moving files.** `relocate.rs`: a rename, or to another drive a copy under a temporary name, read back and

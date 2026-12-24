@@ -284,6 +284,7 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 |---|---|
 | `POST /api/downloads/{id}/pause` | stop it, keeping what has arrived |
 | `POST /api/downloads/{id}/resume` | carry on from where it stopped |
+| `POST /api/downloads/{id}/same-file` | the user's word that a file which *changed on the server* is the same one, on another of the site's servers: three pieces of what is here are fetched again and compared, and if they are alike the download carries on; `400` says what differs (from 0.32) |
 | `POST /api/downloads/{id}/restart` | discard what has arrived and start from the first byte |
 | `POST /api/downloads/{id}/schedule` | put it in the scheduled queue (not a finished one) |
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |
@@ -613,7 +614,7 @@ What the service is able to do right now.
 
 ```json
 {
-  "version": "0.31.0",
+  "version": "0.32.0",
   "platform": "windows",
   "ui_port": 61002,
   "extension": { "seconds_ago": 12, "version": "1.1.0", "browser": "Chrome 153" },
@@ -857,7 +858,7 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.31.0", "extension": "1.13.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.32.0", "extension": "1.14.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```
@@ -926,6 +927,8 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 | `refresh_id` | this link is the new address of exactly that download. If that download is no longer waiting for one, or the link is not the same file, the answer is a refusal saying why — it is never added as a new download, so a download the extension is holding stays with the browser. The download stays waiting after a wrong link |
 | `no_refresh` | `true`: this is a new download — don't try it against a download waiting for a new address (which stays waiting). Without it, a waiting download that has never been checked (its size unknown) would take any link |
 | `expect_size` | with `verify`: the file's size in bytes, when the browser knows it. An address that answers with another size is refused: a used one-time link or a sign-in page often answers with something (from 0.31) |
+| `site_cookies` | those of the cookies that are for a whole domain: `[{ "name", "value", "domain", "path", "secure" }]`. Sent on to another machine of that domain, reIDM gives it these, and never the rest (from 0.32) |
+| `origin` | `{ "url", "cookie", "referer" }`: the address the browser asked for, when redirects led it to `url`. Once `url` has expired, reIDM asks this one for a new address of the same file (from 0.32) |
 | `within_ms` | with `verify`: if the check takes longer than this (0.5–120 s), refuse — "the server did not answer within …, so the browser keeps the download" — rather than take a download the caller has stopped waiting for (from 0.9; `reidm-host` sends it for other download managers' extensions, which give up after a few seconds) |
 
 #### `POST /ext/add-batch`
@@ -938,7 +941,7 @@ Optional fields (an extension that sends none of them gets the behaviour above):
 }
 ```
 
-Up to 5,000 items; `queue` as for `/ext/add`. The answer is per item, as for
+Up to 5,000 items, each with `site_cookies` if you like; `queue` as for `/ext/add`. The answer is per item, as for
 [`/api/downloads/batch`](#post-apidownloadsbatch), with `"ok": true`.
 
 ## Statistics

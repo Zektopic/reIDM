@@ -23,6 +23,8 @@ struct Window {
     commands: Vec<egui::ViewportCommand>,
     /// The text last put on the clipboard.
     copied: Option<String>,
+    /// Whether the window has the keyboard; `None` when the system doesn't say.
+    focused: Option<bool>,
 }
 
 fn four() -> Vec<Item> {
@@ -41,7 +43,7 @@ impl Window {
         (prefs.welcomed, prefs.close_explained, prefs.clipboard) = (true, true, false);
         let mut app = App::with(&ctx, prefs, Poller::of(rx));
         app.checked_on_start = true; // or it asks GitHub for a new version
-        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size, texts: Vec::new(), commands: Vec::new(), copied: None };
+        let mut w = Window { app, ctx, list, time: 0.0, rev: 0, size, texts: Vec::new(), commands: Vec::new(), copied: None, focused: None };
         w.show(items);
         w
     }
@@ -59,7 +61,9 @@ impl Window {
 
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.05;
+        let root = egui::ViewportInfo { focused: self.focused, ..Default::default() };
         let input = egui::RawInput {
+            viewports: std::iter::once((egui::ViewportId::ROOT, root)).collect(),
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
@@ -637,6 +641,36 @@ fn a_finished_file_that_has_gone_says_so_and_offers_to_fetch_it_again() {
     w.click(w.at("Download again"));
     assert!(w.app.confirm.is_none(), "there is nothing to lose by it");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A question of the window's stays behind the others unseen, unless something says that it is there;
+/// and it must not take the keyboard from what the user is typing elsewhere.
+#[test]
+fn news_flashes_the_taskbar_and_never_takes_the_keyboard() {
+    let failed = || crate::notify::Message { title: "Download failed".into(), body: "a.zip\nthe disk is full".into(), failed: true, ids: vec![1] };
+    let done = || crate::notify::Message { title: "Download complete".into(), body: "a.zip".into(), failed: false, ids: vec![1] };
+    let mut w = Window::new(four());
+    w.focused = Some(false);
+    for m in [failed(), done()] {
+        w.app.fall_back(m);
+        w.frame(Vec::new());
+        let asks = w.commands.iter().filter(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(_))).count();
+        assert_eq!(asks, 1, "{:?}", w.commands);
+        assert!(!w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), "{:?}", w.commands);
+        w.frame(Vec::new());
+        assert!(w.commands.is_empty(), "once: {:?}", w.commands);
+    }
+    // The failure waits for somebody to read it.
+    w.app.toast.as_mut().unwrap().until = Instant::now();
+    w.settle();
+    assert!(w.shows("the disk is full"));
+    w.focused = Some(true);
+    w.app.fall_back(done());
+    w.settle();
+    assert!(w.shows("the disk is full"), "and can be read then");
+    w.app.toast.as_mut().unwrap().until = Instant::now();
+    w.settle();
+    assert!(!w.shows("the disk is full"));
 }
 
 #[test]

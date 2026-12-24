@@ -164,7 +164,7 @@ impl Manager {
         }
         let (s, refused) = (self.settings(), Arc::new(Mutex::new(None)));
         let http = crate::http_builder(&s)?.use_preconfigured_tls(tls(&s.allowed_certificates, Some(refused.clone()))?).build()?;
-        let r = Self::answer(url.trim(), s.connect_timeout(), http.get(u).header(reqwest::header::RANGE, "bytes=0-0")).await;
+        let r = Self::answer(url.trim(), s.connect_timeout(), async { http.get(u).header(reqwest::header::RANGE, "bytes=0-0").send().await.map_err(|e| trouble::Trouble::broken(url.trim(), e)) }).await;
         let found = refused.lock().unwrap().take();
         match (found, r) {
             (Some(c), _) => Ok(c),

@@ -83,6 +83,8 @@ enum Confirm {
 struct Toast {
     text: String,
     until: Instant,
+    /// News that nobody asked for: its time runs only while somebody can see it.
+    waits: bool,
 }
 
 pub struct App {
@@ -109,6 +111,8 @@ pub struct App {
     prefs: Prefs,
     applied_theme: Option<(bool, Option<[u8; 3]>)>,
     toast: Option<Toast>,
+    /// Something new in the window asks for the user: see [`App::ask_for_attention`].
+    attention: bool,
 
     // dialogs
     add: AddState,
@@ -286,6 +290,7 @@ impl App {
             prefs,
             applied_theme: None,
             toast: None,
+            attention: false,
             add: AddState::default(),
             batch: BatchState::default(),
             options: Default::default(),
@@ -356,7 +361,29 @@ impl App {
     }
 
     fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(5) });
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(5), waits: false });
+    }
+
+    /// A message about something that happened by itself. It stays until the window is looked at.
+    fn news(&mut self, text: String) {
+        let text = match self.toast.take().filter(|t| t.waits) {
+            Some(t) if t.text.lines().count() < 6 => format!("{}\n{text}", t.text),
+            _ => text,
+        };
+        self.toast = Some(Toast { text, until: Instant::now() + Duration::from_secs(10), waits: true });
+        self.attention = true;
+    }
+
+    /// Something in the window asks for the user, who is in another one: its button in the taskbar
+    /// flashes, or its icon in the dock jumps. Never by taking the keyboard from what they type.
+    fn ask_for_attention(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.attention) && !Self::focused(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+
+    fn focused(ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.viewport().focused.unwrap_or(true))
     }
 
     /// Waiting for an answer that arrives on a channel the window has to look at.
@@ -736,7 +763,10 @@ impl eframe::App for App {
         // Draw again only when something will have changed. A new snapshot and a command's
         // answer each ask for a frame themselves; what is left is time passing.
         let mut next = Duration::from_secs(30); // "Last Try" says "2 min ago"
-        if let Some(t) = &self.toast {
+        if let Some(t) = &mut self.toast {
+            if t.waits && !Self::focused(&ctx) {
+                t.until = Instant::now() + Duration::from_secs(10);
+            }
             let left = t.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.toast = None;
