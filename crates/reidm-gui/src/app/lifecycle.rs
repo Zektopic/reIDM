@@ -12,6 +12,7 @@ use crate::tray::{self, Tray};
 
 impl App {
     pub(super) fn run_logic(&mut self, ctx: &egui::Context) {
+        self.drawing.drawn(ctx);
         if let Some(s) = self.poller.rx.try_iter().last() {
             self.snap = s;
             self.note_completions();

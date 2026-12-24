@@ -993,6 +993,7 @@ or later.
 | Show reIDM's icon in the notification area; Closing the window keeps reIDM in the notification area | on, where the desktop shows such icons |
 | Theme | *Like the system* (the default), *Light* or *Dark*; also in the View menu |
 | Size of everything in the window | 70 to 200 %; also Ctrl and `+`, `-` or `0`. Kept, as are the window's size and place and the columns' widths |
+| Draw the window with (Windows, macOS; Advanced) | OpenGL, or Direct3D (on a Mac Metal), or on Windows the processor alone, from the next start. For a graphics driver that draws reIDM wrong, freezes it or ends it. When the window can't be drawn, or ended within ten seconds of opening, reIDM takes the next of these by itself at that or the next start, says so, and keeps to it. `reidm-gui --renderer direct3d` (`opengl`, `metal`, `software`) does it once |
 | Draw the window without the graphics card (Linux) | for a graphics driver that draws reIDM wrong or not at all: Mesa's software renderer, from the next start. `reidm-gui --software` does it once |
 | Show speeds in bits per second | off: speeds in MB/s. On: in Mbit/s, as internet plans are sold (8 bits a byte). Speed limits are still set in KB/s |
 | Open magnet links, .torrent files and reidm:// links with reIDM | off by default; see [Adding downloads](#adding-downloads) |

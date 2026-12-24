@@ -882,6 +882,17 @@ impl App {
                 });
             });
         }
+        if crate::drawing::WAYS.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label("Draw the window with");
+                egui::ComboBox::from_id_salt("draw-with").selected_text(self.prefs.draw_with.label()).width(220.0).show_ui(ui, |ui| {
+                    for w in crate::drawing::WAYS {
+                        ui.selectable_value(&mut self.prefs.draw_with, *w, w.label());
+                    }
+                });
+            });
+            caption(ui, p, "From the next start. For a graphics driver that draws reIDM wrong, or slowly. When a way fails, reIDM takes the next by itself.");
+        }
         ui.checkbox(&mut self.prefs.notify_failures, "Say so when a download fails, as when one finishes");
         let mut pick_program = false;
         if f.more("run_after").is_some() {
