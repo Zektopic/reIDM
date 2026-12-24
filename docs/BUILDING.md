@@ -57,6 +57,31 @@ and API route?), which CI runs too; `tools/api-test.mjs` (the API and the comman
 `tools/stress-test.mjs` (a large download, long lists, a silent server). `tools/profile-test.mjs`
 measures reIDM on imitated slow machines (Linux).
 
+### The programs on Windows and macOS
+
+```sh
+cargo build --locked -p reidm -p reidm-host -p reidm-gui
+node tools/desktop-test.mjs                  # on Linux: xvfb-run -a node tools/desktop-test.mjs
+```
+
+starts the three programs on the system it is run on, with a data folder, home and ports of their own: a
+download over several connections, paused, the service killed, resumed; one moved to another folder, a ZIP
+extracted, a file replaced, one put into the Trash, a program run after a download, names Windows forbids,
+the browsers' helper registered, spoken to as a browser does and taken away again, the window opened for 20
+seconds and closed in every way it can be drawn, and a portable copy. `--video` adds a video from a
+local page with the real yt-dlp, which it fetches. Every check is made whatever the others say, and a failure
+says what was expected and what was found. CI runs it on Windows and macOS; its log, the service's and the
+pictures of the window are the run's artifacts `desktop-test-…`. On your own Windows computer it needs
+`--this-computer`: there is one registry, so it unregisters an installed reIDM's helper (start that reIDM
+again afterwards).
+
+### What the window is drawn with
+
+With OpenGL (`glow`). On Windows and macOS the program also carries `wgpu`, for Direct3D 12 and Metal, which
+take over when OpenGL fails (`crates/reidm-gui/src/drawing.rs`). To work on that on Linux, build the window with
+`--features vulkan`, which gives it Vulkan as the other way: `reidm-gui --renderer vulkan`, or `software`
+(needs Mesa's Vulkan drivers).
+
 ### The real-browser tests
 
 Unit tests can't show that Chrome hands a download to the extension, or that the browser keeps
