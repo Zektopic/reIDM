@@ -3,6 +3,8 @@
 ## 0.33.0
 
 ### Added
+* **The window opens without OpenGL, and gets over a bad driver** (Windows, macOS). Where OpenGL can't start, or the window ended within ten seconds of opening the last time, reIDM draws it with Direct3D (on a Mac Metal), and on Windows after that with the processor alone; it says so and keeps to what works. The choice is under Options › Advanced › *Draw the window with*; `reidm-gui --renderer direct3d` (`opengl`, `metal`, `software`) does it once.
+* What comes up by itself, *Download this link?* or the countdown to a shutdown, no longer takes the keyboard on Windows and macOS: it is put in front of the other windows, and what you type goes on where you type it.
 * **Stop and keep a recording**: right-click something live that is being recorded › *Stop and keep the recording* (also in Properties, `reidm keep ID`, `POST /api/downloads/{id}/keep`). It ends the recording, finishes the file, and the download is complete. *Pause* still puts what there is aside as *(part 1)* and lets you go on.
 * **Categories of your own** (Options › Folders, `reidm category`): a name, the types of files and a folder, in the sidebar beside the others and in the dialog the browser asks with. reIDM's own categories can get further types. A rule can send downloads into a category instead of a folder. Backups take them along.
 * **A Google Drive folder** that is shared with everybody comes with the folders in it, from its address: Site Grabber's *The whole folder*, `reidm folder`. Google's documents, sheets and slides come as Office files.

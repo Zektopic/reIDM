@@ -9,6 +9,40 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Run for real on Windows and macOS, and another way to draw (0.33)
+
+**Context.** 25 freezes and crashes inside OpenGL drivers in another project's tracker; servers and virtual machines have no OpenGL at all. reIDM could only draw with OpenGL.
+
+**Measured** (Linux x86-64, release profile, one wgpu backend, Xvfb):
+
+| | program | private memory | PSS |
+|---|---|---|---|
+| OpenGL only (before) | 16.33 MB | 42 MB | 102 MB |
+| with wgpu, drawing with OpenGL | 19.53 MB | 37 MB | 97 MB |
+| drawing with Vulkan | same | 56 MB | 130 MB |
+| Vulkan on the processor (lavapipe) | same | 45 MB | 117 MB |
+
+So 3.2 MB (3.05 MiB) more program, no more memory while OpenGL is used. For Windows (cross-built with MinGW, with Direct3D 12): 11.46 to 14.20 MB, 2.7 MB more. Metal's size is not measured. The Linux packages stay without it.
+
+**Decision.**
+- OpenGL stays first. A note (`gui-drawing` in the data folder) is written and flushed before the driver is touched, and deleted after ten seconds of drawing or on a proper close. Found at the next start: next way, which is then `draw_with` in `gui.json`. A freeze can't be noticed from inside, so only a start can judge the one before it.
+- A window its user closes within ten seconds in good order is no failure. One that is killed, or cut off by a shutdown, in that time is; the cost is another way to draw.
+- Where OpenGL can't begin (no driver), the next way is tried in the same start.
+- `--renderer` is that way and no other, and nothing is remembered.
+- Third way on Windows: only the adapter that is a processor (WARP). Direct3D alone would also take it when there is no other.
+- After the last way comes the first again: never a computer on which reIDM no longer tries.
+- `on_exit` ends the trial, since Cmd+Q on a Mac doesn't come back to `main`.
+- Linux: cargo feature `vulkan`, to work on this; Mesa's software OpenGL stays the way there.
+
+**Coming up quietly.** winit shows a window with `SW_SHOW` (from the second time on) and `makeKeyAndOrderFront`. Calling the system beside winit was not enough: its `VISIBLE` flag would be wrong, any later change of a flag would hide the window, and telling it runs `ShowWindow(SW_MAXIMIZE)` for a maximised one, which activates. So on Windows and macOS hiding *and* showing are done by `front.rs`, and winit is never told: its flag says "visible" throughout, which is right whenever it matters, and eframe asks the window itself. `SW_SHOWNA` (or `SW_SHOWNOACTIVATE` for a minimised one, which would shrink a maximised one), then topmost and back without activating; `orderFrontRegardless` on a Mac.
+The countdown comes this way too: its Cancel has the window's keyboard, so a space typed elsewhere pressed it.
+
+**The desktop test.** `tools/desktop-test.mjs`; CI job `desktop` on windows-2022 and macos-15. On Windows it refuses to run outside CI without `--this-computer`, as there is one registry and one Recycle Bin.
+
+**Seen working on Linux** (feature `vulkan`): a computer without OpenGL (no GLX, no EGL) falls back in the same start and remembers it; a note left behind makes the next start take the next way and say so; Vulkan and software draw the same window as OpenGL.
+
+**Not tested:** anything on a real Windows or Mac. Direct3D, WARP, Metal and `front.rs` are only compiled and linted. The `desktop` job will try the ways to draw; nothing tries the keyboard: by hand, hide reIDM in the tray, type in another program, copy a link with *Watch the clipboard* on, twice, also with the window maximised.
+
 ## 2026-12-24 — Recordings, categories, Drive folders, links that work once (0.33)
 
 ### Stop and keep
