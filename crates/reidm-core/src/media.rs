@@ -150,6 +150,13 @@ fn text_len(pieces: &[Piece]) -> usize {
     pieces.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
 }
 
+/// `text` as it is, in a name for yt-dlp: neither one of its fields nor a variable of the environment, which
+/// it puts in for `$HOME` and would so let a page's title name another folder. It does that before it
+/// fills in its fields, so a `$` is made by one: a field that no video has, with `$` for that case.
+fn literal(text: &str) -> String {
+    text.replace('%', "%%").replace('$', "%(reidm|$)s")
+}
+
 /// A file name for yt-dlp from reIDM's template: plain text with [`NAME_FIELDS`] in braces, and the right
 /// extension after it. `%` in the text is doubled so it can't become one of yt-dlp's fields, and what each
 /// field may take is cut so that the whole fits. `None` for an empty or unusable template.
@@ -160,7 +167,7 @@ pub fn output_template(name: &str) -> Option<String> {
     let mut out = String::new();
     for p in &pieces {
         match p {
-            Piece::Text(t) => out.push_str(&t.replace('%', "%%")),
+            Piece::Text(t) => out.push_str(&literal(t)),
             Piece::Field(i) => {
                 let (_, field, most, _) = NAME_FIELDS[*i];
                 let most = if wanted > room { (most * room / wanted).max(10) } else { most };
@@ -1841,7 +1848,7 @@ impl Manager {
         // the video's own title.
         let name = match (media.name.as_deref().and_then(output_template), item.request.filename.as_deref().and_then(|_| item.path.file_stem()).and_then(|s| s.to_str())) {
             (Some(t), _) => t,
-            (None, Some(stem)) => format!("{}.%(ext)s", stem.replace('%', "%%")),
+            (None, Some(stem)) => format!("{}.%(ext)s", literal(stem)),
             // The height keeps two qualities of one video apart: with the same name, yt-dlp
             // would take the first file for the second and download nothing.
             (None, None) if media.picture_only => "%(title).150B [%(id)s].%(ext)s".to_string(),
@@ -2502,6 +2509,8 @@ mod tests {
         assert_eq!(output_template("{n} - {title}"), None, "{{n}} is filled in by the window");
         assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id).40B].%(ext)s"));
         assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel).80B %(upload_date>%Y-%m-%d|undated).10B.%(ext)s"));
+        assert_eq!(output_template("$HOME ${X}").as_deref(), None, "a field nobody knows");
+        assert_eq!(output_template("$HOME {id}").as_deref(), Some("%(reidm|$)sHOME %(id).40B.%(ext)s"), "nor a variable");
         assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");
         for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}", "{title:%s}", &"x".repeat(200)] {
             assert_eq!(output_template(bad), None, "{bad:?}");

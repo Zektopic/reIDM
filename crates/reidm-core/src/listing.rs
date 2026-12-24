@@ -248,7 +248,10 @@ impl Manager {
         while let Some((at, folder, level, list)) = now.take() {
             for (url, e) in list {
                 if e.folder {
-                    if level < depth {
+                    // One page can name more folders than will ever be opened.
+                    if level < depth && todo.len() + out.folders > MOST_FOLDERS {
+                        out.stopped = Some(format!("it holds more than {MOST_FOLDERS} folders, the most that are looked into"));
+                    } else if level < depth {
                         todo.push_back((url, format!("{folder}/{}", sanitize_filename(&e.name)), level + 1));
                     } else {
                         out.stopped = Some(format!("there are folders deeper than {depth} below this one"));

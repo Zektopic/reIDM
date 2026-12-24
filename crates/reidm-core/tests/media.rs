@@ -852,6 +852,18 @@ async fn a_video_is_saved_as_mkv_without_sound_and_named_by_its_template() {
     assert_eq!(after("--remux-video").as_deref(), ffmpeg.then_some("mkv"), "remuxed when there is ffmpeg to do it");
 }
 
+/// yt-dlp puts the environment's variables into a name before anything else, folder and all: a page's title
+/// must not reach that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_title_is_no_variable_of_the_environment() {
+    let (m, dl, tools, _dir) = setup("dollar", "");
+    let mut req = video(&dl, "18");
+    req.filename = Some("$HOME ${PATH} 5% 1080p.mp4".into());
+    let id = m.add(req).unwrap();
+    wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
+    assert_eq!(arg_of(&runs(&tools)[0].replace(' ', "_").replace("_-o_", " -o "), "-o").map(|o| o.contains("%(reidm|$)sHOME_%(reidm|$)s{PATH}_5%%_1080p.%(ext)s")), Some(true), "{}", runs(&tools)[0]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cookies_file_reaches_ytdlp_as_a_private_copy() {
     let (m, dl, tools, dir) = setup("jar", "");

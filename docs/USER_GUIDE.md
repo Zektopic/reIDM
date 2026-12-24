@@ -913,6 +913,9 @@ No shell is involved, so a file's name can't give orders. Still, choose only a p
 files from anywhere, and one that other users of the computer can't change. It can be set here or with
 `reidm options run_after`, never from a phone, a browser or a backup.
 
+Keep the program, and a script it is given, in a folder of its own. In a folder that downloads are saved to it isn't
+run, since a web site could put something beside it that it would load; the download then says so.
+
 ## FTP
 
 `ftp://` and `ftps://` addresses download like web ones — paste them into Add URL, or send them
