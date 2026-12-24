@@ -12,7 +12,7 @@ impl App {
         };
         let mut close = false;
         let mut action: Option<&'static str> = None;
-        let mut never = false;
+        let (mut never, mut extract, mut props) = (false, false, false);
         egui::Window::new("Download complete")
             .id(egui::Id::unique(("complete", id)))
             .collapsible(false)
@@ -35,6 +35,22 @@ impl App {
                 if self.completed.len() > 1 {
                     ui.label(RichText::new(format!("and {} more finished", self.completed.len() - 1)).color(p.text_dim).size(12.0));
                 }
+                use reidm_core::extract::{kind_of, volume_of, Extraction};
+                match &it.extracted {
+                    Some(Extraction::Running) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            label(ui, p, "extracting…");
+                        });
+                    }
+                    Some(Extraction::Done { folder, files, .. }) => {
+                        ui.label(RichText::new(format!("Extracted: {files} file(s) in {}", folder.display())).color(p.ok).size(12.0));
+                    }
+                    Some(Extraction::Failed { error }) => {
+                        ui.label(RichText::new(format!("Not extracted: {error}")).color(p.err).size(12.0));
+                    }
+                    None => {}
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(tr("Open")).strong()).clicked() {
@@ -42,6 +58,17 @@ impl App {
                     }
                     if ui.button(tr("Open folder")).clicked() {
                         action = Some("folder");
+                    }
+                    let archive = it.torrent.is_none() && it.request.media.is_none() && (kind_of(&it.path).is_some() || volume_of(&it.path).is_some());
+                    let failed = match &it.extracted {
+                        Some(Extraction::Failed { error }) => Some(error.as_str()),
+                        _ => None,
+                    };
+                    if failed.is_some_and(|e| e.contains("password")) {
+                        // Asked for there.
+                        props = ui.button(tr("Properties…")).clicked();
+                    } else if archive && (it.extracted.is_none() || failed.is_some()) {
+                        extract = ui.button(tr("Extract")).on_hover_text("Into a folder beside it, named after it").clicked();
                     }
                     if ui.button(tr("Close")).clicked() {
                         close = true;
@@ -53,6 +80,14 @@ impl App {
                     });
                 });
             });
+        // The window stays, and says how it goes.
+        if extract {
+            self.action(id, "extract");
+        }
+        if props {
+            self.open_props(id);
+            close = true;
+        }
         if let Some(a) = action {
             self.action(id, a);
             close = true;

@@ -604,6 +604,8 @@ always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
 `--password` asks for the archive's password, or takes it from `REIDM_ARCHIVE_PASSWORD`; `--remember`
 saves it for other archives if it fits.
 
+A split archive is extracted whole, whichever of its volumes the number is of.
+
 ### `certificate`
 
 ```text

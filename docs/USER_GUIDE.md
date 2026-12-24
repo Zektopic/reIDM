@@ -824,14 +824,14 @@ adding the file; deleting it makes it an ordinary installation again (its `data/
 A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
 (`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept, unless you say otherwise.
 
-- **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
+- **By hand:** a finished archive's Properties and the *Download complete* window have **Extract**. Properties shows how it went (*Extracted:
   12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
 - **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
 - **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
   Windows its installer's (`7-Zip\7z.exe`) or PeaZip's, on macOS and Linux `7zz`, `7z` or `7za` on the PATH
   (the `7zip` or `p7zip` package). Without it, Properties says so.
-- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
-  the other volumes are there too.
+- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted once, when the last of their volumes
+  in the list has finished, in whatever order they come. *Extract* on any of them extracts the whole archive.
 - **Passwords:** an archive that wants one is tried with those you saved (Options › Advanced ›
   *… and save this password for archives*, or `reidm archive-passwords add`), up to 20 of them. When none
   fits, Properties asks for this archive's own, and can save it for the next. This needs 7-Zip, for a ZIP

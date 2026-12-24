@@ -575,6 +575,26 @@ fn download_later_offers_the_queue_chosen_last() {
 }
 
 #[test]
+fn download_complete_offers_to_extract_and_says_how_it_went() {
+    let mut it = row(1, "a.part2.rar", "Done", 1000);
+    let mut w = Window::new(vec![it.clone(), row(2, "b.pdf", "Done", 1000)]);
+    w.app.completed = vec![2];
+    w.settle();
+    assert!(w.shows("Download complete") && !w.shows("Extract"), "a document");
+    w.app.completed = vec![1];
+    w.settle();
+    w.click(w.at("Extract"));
+    assert_eq!(w.app.completed, [1], "it stays to say how it goes");
+    it.extracted = Some(reidm_core::extract::Extraction::Done { folder: "/dl/a".into(), files: 7, trashed: false });
+    w.show(vec![it.clone()]);
+    assert!(w.shows("Extracted: 7 file(s) in /dl/a"));
+    it.extracted = Some(reidm_core::extract::Extraction::Failed { error: "the archive is protected by a password".into() });
+    w.show(vec![it]);
+    w.click(w.at("Properties…"));
+    assert!(w.app.props.is_some() && w.app.completed.is_empty());
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();

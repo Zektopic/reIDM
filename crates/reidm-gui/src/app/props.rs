@@ -162,7 +162,7 @@ impl App {
                         row(ui, "Time taken", t);
                     }
                     // *Archive*: a finished archive's extraction, or the offer to extract it.
-                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && reidm_core::extract::kind_of(&it.path).is_some();
+                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && (reidm_core::extract::kind_of(&it.path).is_some() || reidm_core::extract::volume_of(&it.path).is_some());
                     if archive || it.extracted.is_some() {
                         label(ui, p, "Archive");
                         ui.vertical(|ui| match &it.extracted {
@@ -198,7 +198,7 @@ impl App {
                                 }
                             }
                             None => {
-                                if ui.button("Extract").on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
+                                if ui.button(tr("Extract")).on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
                                     cmd = Some("extract");
                                 }
                             }

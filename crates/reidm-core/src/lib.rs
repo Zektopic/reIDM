@@ -1546,6 +1546,8 @@ impl Manager {
         if let Some(p) = &given {
             settings::check_archive_password(p)?;
         }
+        // Whichever volume of a split archive was chosen, its first one is where it begins.
+        let id = self.volumes_of(id).and_then(|v| v.into_iter().find(|i| extract::kind_of(&i.path).is_some())).map_or(id, |i| i.id);
         let (path, url, referer) = {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
@@ -1568,11 +1570,10 @@ impl Manager {
                 bail!("{} is no longer there", it.path.display());
             }
             let what = (it.path.clone(), it.request.url.clone(), it.request.referer.clone());
-            if let Some(it) = db.items.get_mut(&id) {
-                it.extracted = Some(extract::Extraction::Running);
-            }
+            Self::set_extracted(&mut db, id, extract::Extraction::Running);
             what
         };
+        let split = extract::volume_of(&path).is_some_and(|(_, n)| n > 0) || extract::volumes(&path).len() > 1;
         let me = self.clone();
         let under_way = Extracting::begin(self);
         tokio::task::spawn_blocking(move || {
@@ -1580,7 +1581,7 @@ impl Manager {
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
             let passwords: Vec<String> = given.iter().cloned().chain(me.settings().archive_passwords).collect();
-            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref(), &passwords) {
+            let outcome = match extract::extract_or(&path, free, extract::find_seven_zip().as_deref(), &passwords, !(auto && split)) {
                 Ok(extract::Extracted { folder, files, password, whole }) => {
                     if let Some(p) = given.filter(|_| remember && password == Some(0)) {
                         me.remember_archive_password(p);
@@ -1599,12 +1600,49 @@ impl Manager {
                     extract::Extraction::Failed { error: format!("{e:#}") }
                 }
             };
-            if let Some(it) = me.0.db.lock().unwrap().items.get_mut(&id) {
-                it.extracted = Some(outcome);
-            }
+            Self::set_extracted(&mut me.0.db.lock().unwrap(), id, outcome);
             me.save();
         });
         Ok(())
+    }
+
+    /// The downloads that are volumes of the same split archive as `id`, this one among them; `None`
+    /// when it is no volume, or the only one in the list.
+    fn volumes_of(&self, id: u64) -> Option<Vec<Item>> {
+        let db = self.0.db.lock().unwrap();
+        let ids = Self::set_of(&db, id);
+        (ids.len() > 1).then(|| ids.iter().filter_map(|i| db.items.get(i)).map(|i| (**i).clone()).collect())
+    }
+
+    fn set_of(db: &Db, id: u64) -> Vec<u64> {
+        let plain = |i: &Item| i.request.media.is_none() && i.request.torrent.is_none();
+        let set = |i: &Item| extract::volume_of(&i.path).filter(|_| plain(i)).map(|(set, _)| set);
+        let Some(own) = db.items.get(&id).and_then(|i| set(i)) else { return vec![id] };
+        db.items.values().filter(|i| i.id == id || set(i).as_ref() == Some(&own)).map(|i| i.id).collect()
+    }
+
+    /// How `id`'s extraction stands; every volume of the archive says so.
+    fn set_extracted(db: &mut Db, id: u64, now: extract::Extraction) {
+        for v in Self::set_of(db, id) {
+            if let Some(it) = db.items.get_mut(&v).filter(|i| i.id == id || i.status == Status::Done) {
+                it.extracted = Some(now.clone());
+            }
+        }
+    }
+
+    /// Download `id` has finished: whether an archive is to be extracted by itself now. A split one is
+    /// when the last of its volumes in the list is here, whichever that is.
+    fn whole_archive(&self, id: u64) -> bool {
+        match self.volumes_of(id) {
+            None => self.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some()),
+            Some(all) => {
+                let first = all.iter().find(|i| extract::kind_of(&i.path).is_some());
+                let ready = all.iter().all(|i| i.status == Status::Done && i.program_said.is_none() && !i.is_moving());
+                // Two that finish together both come here; and one downloaded again is no reason to
+                // extract what came out well.
+                ready && first.is_some_and(|f| !matches!(f.extracted, Some(extract::Extraction::Running | extract::Extraction::Done { .. })))
+            }
+        }
     }
 
     /// Everything in the archive at `path` came out into `folder`: move it to the Trash, all its
@@ -3306,12 +3344,9 @@ impl Manager {
             // Not one that a scanner has something against.
             let fine = done && me.run_after(id, &under_way).await;
             // An archive is extracted when it is done, if the settings say so.
-            if fine && me.settings().extract_archives {
-                let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
-                if auto {
-                    if let Err(e) = me.begin_extracting(id, None, false, true) {
-                        tracing::warn!("download {id}: not extracted: {e:#}");
-                    }
+            if fine && me.settings().extract_archives && me.whole_archive(id) {
+                if let Err(e) = me.begin_extracting(id, None, false, true) {
+                    tracing::warn!("download {id}: not extracted: {e:#}");
                 }
             }
         });
