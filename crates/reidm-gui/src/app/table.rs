@@ -28,6 +28,12 @@ impl App {
                 let mut toggle_column: Option<Col> = None;
                 let mut choose_columns = false;
                 let now = now_secs();
+                let queues = self.named_queues();
+                // Rows are in the queue's order only when they are sorted by it.
+                let by_place = self.sort == SortKey::Queue;
+                // Where what is dragged would go: a line across the list, and the row it is at.
+                let mut drop_line: Option<(f32, egui::Rangef)> = None;
+                let mut dropped: Option<(Vec<u64>, u64, bool)> = None;
 
                 if rows.is_empty() {
                     let waiting = (!self.snap.connected).then(|| self.snap.problem.clone()).flatten();
@@ -220,9 +226,15 @@ impl App {
                                                 resp.dnd_set_drag_payload(DraggedDownloads(ids));
                                             }
                                             let rect = resp.rect;
+                                            let queue = it.queue.and_then(|q| queues.iter().find(|(id, _)| *id == q)).map(|(id, name)| (*id, name.as_str()));
+                                            let mut in_queue: Option<&str> = None;
                                             let spoken = match it.fraction() {
                                                 Some(f) if it.status != Status::Done => format!("{}, {}, {:.0}%", it.file_name(), it.status.label(), f * 100.0),
                                                 _ => format!("{}, {}", it.file_name(), it.status.label()),
+                                            };
+                                            let spoken = match queue {
+                                                Some((_, q)) if it.scheduled && it.status != Status::Done => format!("{spoken}, {}", trf("Waits in the queue {name}", &[("name", q)])),
+                                                _ => spoken,
                                             };
                                             accessible(ui, &resp, p, egui::Role::Button, &spoken, Some(is_sel));
                                             if is_sel {
@@ -232,15 +244,24 @@ impl App {
                                             icons::file_card(ui.painter(), icon_rect, it.category(), self.prefs.dark);
                                             let mut text_x = rect.left() + 28.0;
                                             if it.scheduled && it.status != Status::Done {
-                                                // A small clock: this one waits for the scheduled queue.
-                                                icons::clock(ui.painter(), egui::Rect::from_min_size(egui::Pos2::new(text_x, rect.top() + 6.0), Vec2::splat(14.0)), p.text_dim);
+                                                // A small clock, in its queue's colour: this one waits for it.
+                                                let at = egui::Rect::from_min_size(egui::Pos2::new(text_x, rect.top() + 6.0), Vec2::splat(14.0));
+                                                let col = queue.map_or(p.text_dim, |(id, _)| icons::queue_color(id));
+                                                icons::clock(ui.painter(), at, col);
+                                                if ui.rect_contains_pointer(at) {
+                                                    in_queue = Some(queue.map_or(tr("Download Later"), |(_, name)| name));
+                                                }
                                                 text_x += 17.0;
                                             }
                                             // Cut to the column with "…", and whole on hover: it ran into the next one.
                                             let mut name = egui::text::LayoutJob::simple_singleline(it.file_name().to_string(), egui::FontId::proportional(13.0), p.text);
                                             name.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - text_x - 4.0).max(0.0));
                                             let name = ui.painter().layout_job(name);
-                                            let resp = if name.elided { resp.on_hover_text(it.file_name()) } else { resp };
+                                            let resp = match in_queue {
+                                                Some(q) => resp.on_hover_text(trf("Waits in the queue {name}", &[("name", q)])),
+                                                None if name.elided => resp.on_hover_text(it.file_name()),
+                                                None => resp,
+                                            };
                                             ui.painter().galley(egui::Pos2::new(text_x, rect.top() + 6.0), name, p.text);
                                             let bar_x = rect.left() + 28.0;
                                             let bar = egui::Rect::from_min_size(egui::Pos2::new(bar_x, rect.bottom() - 8.0), Vec2::new((rect.right() - bar_x - 4.0).max(0.0), 4.0));
@@ -271,7 +292,7 @@ impl App {
                                     Col::Status => {
                                         row.col(|ui| {
                                             let gone = if it.status == Status::Done { self.files.gone(ctx, id, it.on_disk(), it.finished_at, now) } else { None };
-                                            let c = if gone.is_some() { p.warn } else { p.status_color(&it.status) };
+                                            let c = if gone.is_some() || it.status == Status::Done && it.program_said.is_some() { p.warn } else { p.status_color(&it.status) };
                                             let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                                             icons::dot(ui.painter(), dr, c);
                                             let n = it.connections;
@@ -371,6 +392,16 @@ impl App {
                                     (ctx_menu, menu_at) = (Some(id), Some(r.rect.left_bottom() + Vec2::new(28.0, 0.0)));
                                 }
                             }
+                            // Between two rows of the queue: before this one or after it.
+                            let whole = row.response();
+                            if by_place && places.contains_key(&id) && whole.dnd_hover_payload::<DraggedDownloads>().is_some() {
+                                let below = ctx.pointer_interact_pos().is_some_and(|at| at.y > whole.rect.center().y);
+                                drop_line = Some((if below { whole.rect.bottom() } else { whole.rect.top() }, whole.rect.x_range()));
+                                if let Some(d) = whole.dnd_release_payload::<DraggedDownloads>() {
+                                    // Upside down, what is below starts earlier.
+                                    dropped = Some((d.0.clone(), id, below != self.desc));
+                                }
+                            }
                             for resp in on_name.into_iter().chain(Some(row.response())) {
                                 if resp.clicked() {
                                     resp.surrender_focus();
@@ -416,10 +447,17 @@ impl App {
                 if let Some(id) = drag_from {
                     self.select_only(id);
                 }
+                if let Some((y, x)) = drop_line {
+                    ui.painter().hline(x, y, egui::Stroke::new(2.0, p.accent));
+                }
+                if let Some((ids, target, after)) = dropped {
+                    self.move_beside(ids, target, after);
+                }
                 // What is being dragged, beside the pointer, until it is let go.
                 if let (Some(d), Some(pos)) = (egui::DragAndDrop::payload::<DraggedDownloads>(ctx), ctx.pointer_interact_pos()) {
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged-downloads")));
-                    let text = if d.0.len() == 1 { "1 download — drop it on a queue".to_string() } else { format!("{} downloads — drop them on a queue", d.0.len()) };
+                    let what = if d.0.len() == 1 { "1 download: drop it on a queue".to_string() } else { format!("{} downloads: drop them on a queue", d.0.len()) };
+                    let text = if by_place { format!("{what}, or between two others") } else { format!("{what}. Sort by # to change the order") };
                     let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), p.text);
                     let at = pos + Vec2::new(14.0, 10.0);
                     painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, p.panel);

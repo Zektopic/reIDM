@@ -12,7 +12,10 @@ impl App {
         let mut scan = false;
         let mut export = false;
         let mut import = false;
-        let mut queue: Option<(Vec<String>, bool)> = None;
+        /// Addresses, each with its folder, and the queue they wait in if they do.
+        type Picked = (Vec<(String, String)>, Option<u32>);
+        let mut queue: Option<Picked> = None;
+        let (named, last) = (self.named_queues(), self.prefs.later_queue);
         let found = std::mem::take(&mut self.grab.found);
         let mut selected = std::mem::take(&mut self.grab.selected);
         let dir = self.grab.folder.dir.clone();
@@ -36,10 +39,12 @@ impl App {
                         ui.spinner();
                     }
                 });
+                ui.checkbox(&mut self.grab.whole, "The whole folder: every file in it and in its folders, saved in the same folders")
+                    .on_hover_text("For a server's list of a folder (a page called \u{201c}Index of \u{2026}\u{201d}), and for ftp:// folders. Nothing above the folder is looked at.");
                 label(ui, p, "For pages that build their links with script, or need you signed in, use the browser extension's Resource grabber instead.");
 
                 ui.add_space(6.0);
-                egui::CollapsingHeader::new("Filters").default_open(false).show(ui, |ui| {
+                ui.add_enabled_ui(!self.grab.whole, |ui| egui::CollapsingHeader::new("Filters").default_open(false).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         label(ui, p, "Follow links");
                         ui.add(egui::DragValue::new(&mut self.grab.depth).range(0..=3));
@@ -58,11 +63,15 @@ impl App {
                         label(ui, p, "Exclude");
                         ui.add_sized(Vec2::new(230.0, 22.0), egui::TextEdit::singleline(&mut self.grab.exclude).hint_text("sample"));
                     });
-                });
+                }));
 
                 if let Some(e) = &self.grab.error {
                     ui.add_space(6.0);
                     ui.label(RichText::new(e).color(p.err).size(12.0));
+                }
+                if let Some(n) = &self.grab.note {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(n).color(p.warn).size(12.0));
                 }
 
                 ui.add_space(8.0);
@@ -100,7 +109,8 @@ impl App {
                                 let cat = Category::of(&f.ext.to_ascii_uppercase());
                                 icons::file_card(ui.painter(), icon_rect, cat, self.prefs.dark);
                                 ui.add_space(20.0);
-                                pick.tick(ui, &shown, (i, selected[i]), RichText::new(&f.filename).size(12.0).color(p.text), &f.filename, |j, on| selected[j] = on)
+                                let name = if f.folder.is_empty() { f.filename.clone() } else { format!("{}/{}", f.folder, f.filename) };
+                                pick.tick(ui, &shown, (i, selected[i]), RichText::new(&name).size(12.0).color(p.text), &name, |j, on| selected[j] = on)
                                     .on_hover_text(if f.found_on.is_empty() { f.url.clone() } else { format!("{}\nfound on {}", f.url, f.found_on) });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(&f.ext).size(12.0).color(p.text_dim));
@@ -126,13 +136,15 @@ impl App {
                 ui.horizontal(|ui| {
                     // Counted each frame, collected only when used.
                     let n = selected.iter().filter(|s| **s).count();
-                    let chosen = || found.iter().zip(selected.iter()).filter(|(_, s)| **s).map(|(f, _)| f.url.clone()).collect::<Vec<String>>();
+                    let chosen = || found.iter().zip(selected.iter()).filter(|(_, s)| **s).map(|(f, _)| (f.url.clone(), f.folder.clone())).collect::<Vec<_>>();
                     if ui.add_enabled(n > 0, egui::Button::new(format!("Download {n} selected"))).clicked() {
-                        queue = Some((chosen(), false));
+                        queue = Some((chosen(), None));
                     }
-                    if ui.add_enabled(n > 0, egui::Button::new(tr("Download later"))).clicked() {
-                        queue = Some((chosen(), true));
-                    }
+                    ui.add_enabled_ui(n > 0, |ui| {
+                        if let Some(q) = later_buttons(ui, &named, last) {
+                            queue = Some((chosen(), Some(q)));
+                        }
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(tr("Close")).clicked() {
                             self.show_grabber = false;
@@ -150,8 +162,15 @@ impl App {
         if scan {
             self.start_grab();
         }
-        if let Some((urls, later)) = queue {
-            self.queue_urls(urls, later, self.grab.folder.chosen());
+        if let Some((files, into)) = queue {
+            let later = into.is_some();
+            self.remember_queue(into);
+            let dir = self.grab.folder.chosen();
+            if files.iter().any(|(_, folder)| !folder.is_empty()) {
+                self.queue_files(files, later, into, dir);
+            } else {
+                self.queue_urls(files.into_iter().map(|(url, _)| url).collect(), later, into, dir);
+            }
         }
         if import {
             self.import_from_file();

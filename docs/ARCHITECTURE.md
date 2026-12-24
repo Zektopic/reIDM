@@ -408,6 +408,9 @@ What this does and doesn't protect against:
   endpoints, which can't tell a local program from the extension, and so could add downloads to
   your list — but not pause, remove or delete any. On a personal machine it doesn't arise; on a
   shared one, bear it in mind.
+- **A program after each download** (off by default) is chosen with the token only: `/ext/*`, remote control,
+  aria2 RPC and a restored backup have no way to it. Once chosen, whoever can add a download decides what
+  it is started with: a finished file and its name, as one argument, without a shell.
 - **Cookies.** The extension reads cookies only for the address it is handing over, only when it
   hands it over. reIDM keeps them with the download so it can resume, never returns them from
   the API, and never writes them into exports.
@@ -438,8 +441,10 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/schedule.rs` | the scheduler's time windows |
 | `crates/reidm-core/src/lists.rs` | batch patterns |
 | `crates/reidm-core/src/torrent.rs` | torrents through [librqbit](https://github.com/ikatson/rqbit): one session for all, matched to the list by info hash; downloading, seeding to the share ratio, and the session's records in `torrents/` |
+| `crates/reidm-core/src/cut.rs` | a part of a video, from one time to another: read, checked, and named for yt-dlp |
 | `crates/reidm-core/src/media.rs` | video downloads through yt-dlp: fetching and checking yt-dlp, Deno and ffmpeg, running yt-dlp, its progress, stopping it |
 | `crates/reidm-core/src/grabber.rs` | the site grabber, URL-list parsing |
+| `crates/reidm-core/src/listing.rs` | a whole folder: "Index of" pages and FTP folders, and where their files go on disk |
 | `crates/reidm-core/src/update.rs` | the release check |
 | `crates/reidm/src/main.rs` | the CLI and service start-up |
 | `crates/reidm/src/web.rs` | the HTTP API, extension endpoints and web view |

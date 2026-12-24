@@ -137,6 +137,17 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   *Choose videos from the playlist…*. The same goes for lists you import, links you copy or right-click,
   and `reidm add`; never for a download the browser started. For a video on another site,
   use the button over it, or `reidm add --video`.
+- **A video's picture, and its chapters.** *Its picture only*, the last of the qualities, saves the picture that stands
+  for the video, in `Images`. *Each chapter as a file too*, under *Only a part of it, or its chapters*, puts the
+  chapters into a folder beside the video, each a file of its own (`01 Intro.mp4`): with *Sound only*, the tracks
+  of an album in one long video. It needs ffmpeg, and a site that gives chapters; a video without comes alone. Removing the video from the
+  list with its file leaves the folder.
+- **Only a part of a video**: under the address of one video, *Only a part of it, or its chapters* takes the times it begins and
+  ends at (`1:20`, `1:02:03`); an empty one is the video's own beginning or end. The part is taken as it is and may
+  begin some seconds early; *Exactly* cuts it right there by making it anew, which keeps the processor busy for a
+  while. ffmpeg fetches the part, which has consequences: stopped, it begins again; the speed limit doesn't hold it
+  back; with a SOCKS proxy it is refused, as ffmpeg would connect without it. The file's name ends with the times,
+  and subtitles, chapters and SponsorBlock are left out, since they go by the whole video's times.
 - **A link to a shared file** — on Google Drive, Dropbox, SharePoint (OneDrive for work or school), or a file's
   page on GitHub — is downloaded as the file, not as the page about it; a shared Dropbox folder comes as a ZIP
   file. In the same places, and only when the link opens without signing in: what is shared with your
@@ -202,16 +213,15 @@ a resolution and a codec per video, or for all of them at once — **1080p H.264
 anywhere), **720p H.264**, **4K**, **Best quality**, **Audio M4A**, **Audio MP3**, or any
 resolution and codec by hand. *You get* says what each video will really be: where a video lacks
 the codec at that height, it gets the nearest it has (*804p H.264*, *1080p VP9 (no H.264)*).
-Besides the resolutions there are **Video only** (the picture without sound), **Audio only** and
-**Subtitles only** (the subtitle files alone). Under the presets, for every video:
+Besides the resolutions there are **Video only** (the picture without sound), **Audio only**,
+**Subtitles only** (the subtitle files alone) and **Picture only**. Under the presets, for every video:
 
 - **Save as MKV**: MKV holds every codec and the subtitles, and avoids a re-encode.
 - **Subtitles**: languages to save with each video (`en, de`), instead of Options' own.
 - **Sound language**: for videos dubbed in several, the one to download (`de`, `pt-BR`). A video without it
   keeps the language it was made in, which is also what an empty box gives.
 - **Name files**: a template such as `{n} - {title}`. `{n}` is the video's number in the list,
-  padded to the same width; there are also `{title}`, `{channel}`, `{date}` (2026-12-21) and `{id}`.
-  A name another file has already gets the video's id and format added.
+  padded to the same width; the rest is as in *Names of videos* below, whose template is filled in here to begin with.
 
 **Download** or **Download later** queues the selected videos, by default in a folder named after
 the playlist inside `Video` (or `Music`, for sound only).
@@ -234,12 +244,22 @@ segments out of YouTube videos* (SponsorBlock's community-marked sponsor, self-p
 only also comes as **FLAC** — converted, so no better than what the site sends, but in a format
 some players and editors want.
 
+**Names of videos** (Options › Advanced, or `reidm options video_name`): how the file of every video is named that you
+gave no name yourself. Text with any of `{title}`, `{artist}` (else the channel), `{channel}`, `{track}` (else the title),
+`{album}`, `{date}` (2026-12-21), `{quality}` (1080p, or audio), `{site}` and `{id}` in it, such as `{artist} - {title}`; an example under
+the box shows what comes of it. Characters that some system refuses in names are replaced, long parts are cut to
+fit, and a name can't lead out of its folder. A name another file has already gets the video's id and format added. Empty, a
+video is named after its title, id and quality.
+
 **The programs behind it.** Options › Downloads › *Videos* lists what videos and galleries are fetched with —
 yt-dlp, Deno, ffmpeg, gallery-dl — with the version of each, and whether it is reIDM's own copy or this computer's.
 reIDM keeps its own up to date: yt-dlp and gallery-dl are looked at once a day, Deno and (on Windows) ffmpeg once a
 month, when a video is fetched and never over a metered connection. **Update now** looks at once, which is the thing to try
 when videos of a site stop working. Each new copy is checked against its published SHA-256 and takes the old one's
 place only once it runs here. One installed on this computer is updated with the computer.
+When the newest release doesn't help either, *Use yt-dlp's nightly builds* (Options › Advanced) takes the build of the
+day, where a site's change is often mended weeks before the next release, though it is tested less. It comes with the next
+video or with **Update now**, checked in the same way. Switched off again, the newest release comes back.
 
 **A site that wants you signed in** (members-only videos, age checks): the browser hands its
 cookies over with each video it sends. For a video added another way — a playlist, a pasted
@@ -251,6 +271,17 @@ more without your sign-in.
 
 **A stream that only says its bitrate** (many live recordings and HLS streams) gets a size worked
 out from the bitrate and its length from the start, so the list shows how much is left.
+
+### A file of that name is there already
+
+The new download gets a number: `report (1).pdf`. To decide each time instead, choose *Ask* under Options ›
+Advanced › **When a file of that name is there already**. The download goes on meanwhile, and the window
+asks: **Keep both**, **Replace** or **Skip**. For one download, *Add URL* › *More options* has the same choice.
+
+*Replace* deletes the old file only once the new one is whole, and its checksum right if it has one; until
+then both are there. If the old file was changed or another download is using it, both are kept. As a
+standing choice, *Replace the old one* also holds for what a web page offers under a name you have: *Ask* is
+the safer one. Videos and torrents are always numbered.
 
 ## While a download runs
 
@@ -346,7 +377,7 @@ is yours and its settings page shows the same fingerprint, **Allow this certific
 certificate is good for that server, and for nothing else. Should the server ever answer with
 another, it is refused again and reIDM says that it changed, since that is also what it looks like when
 somebody else answers in its place. Options › Network lists those you allowed, and forgets them; so does
-`reidm certificate`. Videos and FTPS servers aren't covered.
+`reidm certificate`. It holds for `ftps://` servers too, not for videos.
 
 **When a download finishes** reIDM shows a desktop notification (where there is a notification
 area) or the small *Download complete* window, with *Open*, *Open folder* and *Close* — Options
@@ -410,6 +441,20 @@ is used only if the file at the end of it is the same, by its size and its versi
 
 From a terminal: `reidm refresh <id> <new-url>`.
 
+### The headers a download is asked with
+
+Some sites give a file only to a request that says the right things: the page it came from, a cookie, a key.
+Properties › **Headers** › *See and change…* shows what reIDM says for this download, and lets you change it.
+To take over what your browser says, open its developer tools (F12) › *Network*, right-click the request,
+choose *Copy as cURL*, and paste that into the window. `Name: value` lines work too. Then resume the
+download; one that is running goes on with the new ones by itself.
+
+What may sign you in (cookies, `Authorization`, any name reIDM doesn't know) isn't shown again, only that it
+is there. These headers go to the address's own host and nowhere else, and are forgotten when the download
+gets an address on another host. Which part of the file is asked for, and how, stays reIDM's to say (`Range`,
+`Host`, `Accept-Encoding` and the like). A video takes *Referer*, *User-Agent* and *Cookie*; FTP and torrents
+have no headers.
+
 ## Torrents
 
 reIDM downloads torrents, and shares them back — *seeding* — the way a torrent client does.
@@ -419,7 +464,7 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - click a **magnet link** in the browser (reIDM's extension takes it; Alt+click leaves it to
   another program), or download a **`.torrent` file** — reIDM fetches it with your cookies, so a
   private tracker's work too, and adds the torrent it describes;
-- **Tasks › Add torrent…**: paste a magnet link or a `.torrent` address, or *Browse .torrent…*
+- **Tasks › Add torrent…**: paste a magnet link, a torrent's info hash or a `.torrent` address, or *Browse .torrent…*
   (one file or several; several are offered one after another, with *Skip this one*).
   **Show files** lists what is in it — tick only the files you want — then **Download** or
   **Download later**. For a magnet link, the list waits until a peer describes the torrent, which
@@ -429,6 +474,9 @@ reIDM downloads torrents, and shares them back — *seeding* — the way a torre
 - drop `.torrent` files on the window, or put them in the **watched folder** (Options ›
   Torrents): each one put there is added and starts, and is renamed `….torrent.added`;
 - `reidm add 'magnet:?xt=…'` or `reidm add file.torrent` in a terminal.
+- **An info hash alone**, as some sites give it (40 hex digits, or 32 letters and digits), counts as its magnet link in all of
+  these places, and so does a line of its own in **Add URL**, where magnet links can be pasted too. Peers are then found
+  through the DHT and your extra trackers only.
 
 A torrent sits in the list like any download: it takes a turn in *Downloads at the same time*,
 stops and resumes where it was (even across restarts), and is filed by what it holds (a film in
@@ -446,6 +494,9 @@ goes on looking, but no longer counts as one of the downloads running at once, s
 a torrent's files and **Apply**. A file ticked later is downloaded, even after the torrent has
 finished — it becomes a download again until that file is complete; one unticked stops and keeps
 what it has.
+
+While a torrent is downloaded or shared, the files you left out are there as empty ones. They go once it is
+finished and no longer shared. One that shares a piece with a file you chose holds that piece, and stays.
 
 **Files to leave out.** Options › Torrents › *Files to leave out* takes names, one a line, with `*`
 for any letters: `*.nfo`, `sample*`, `*.txt`. A torrent's files with those names come unticked in
@@ -515,7 +566,11 @@ started and stopped by its own schedule, with its own speed limit. Open **Queues
   *Downloads at the same time*, which always applies as well).
 - **Start now** / **Stop now** start or stop that queue alone.
 
-Put downloads in a queue with **Download later…** in Add URL (it lists your queues), or
+In the list, a small clock marks a download that waits for a queue: grey for *Download Later*, and in the
+queue's own colour, as in the sidebar, for the others. Point at it for the queue's name.
+
+Put downloads in a queue with **Download later…** in Add URL, *Add batch download* or the site grabber (it
+lists your queues; the one you chose last has a button of its own, *Download later: Night*), or
 right-click › **Move to** *a queue* (and **Move to Download Later**). Each queue has its own entry
 under QUEUES in the sidebar, with how many unfinished downloads it holds. A download that finishes
 leaves its queue.
@@ -523,6 +578,7 @@ leaves its queue.
 **Queue order.** Downloads waiting for a free slot start in the order of the queue, which you
 can change: right-click › **Move to the top**, **Move up**, **Move down**, **Move to the
 bottom**, or Ctrl+↑ / Ctrl+↓. Several selected downloads move together and keep their order.
+Or drag them: sorted by that place, a row dropped between two others goes there.
 View › *Show each download's place in the queue (#)* adds a column with it; click its header to
 sort by it.
 
@@ -626,6 +682,19 @@ The grabber reads the page's HTML as the server sends it. For pages that build t
 JavaScript, or that need you signed in, use the browser extension's **Resource grabber** instead —
 it sees the page as you do. reIDM says so when a page looks script-built rather than reporting
 "nothing found".
+
+### A whole folder
+
+Many servers show a folder as a page called *Index of …*. Tick **The whole folder** in the site
+grabber, and reIDM lists every file in it and in the folders below, whatever its type, and saves them
+in the same folders inside *Save to*. An `ftp://` or `ftps://` address is always taken like that. Untick
+what you don't want before you download.
+
+It looks at nothing above the address you give, nor on another site, whatever the page links to. It
+goes ten folders deep and stops at 10,000 files, 2,000 folders or two and a half minutes; when that cuts
+something off, or a folder can't be read or shows a page of its own, a line above the list says so. The
+sizes are the server's own, often rounded. Folder pages that scripts draw, and Google Drive or other
+cloud folders, are not lists of this kind.
 
 ## Links from the browser
 
@@ -781,14 +850,14 @@ adding the file; deleting it makes it an ordinary installation again (its `data/
 A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, named after it
 (`photos.zip` → `photos/`, or `photos (2)/` when that exists). The archive itself is kept, unless you say otherwise.
 
-- **By hand:** a finished archive's Properties has **Extract**, and shows how it went (*Extracted:
+- **By hand:** a finished archive's Properties and the *Download complete* window have **Extract**. Properties shows how it went (*Extracted:
   12 file(s) in …*, with *Open that folder*). `reidm extract <id>` does the same from a terminal.
 - **Every time:** Options › Advanced › *Extract archives when they finish* (off by default).
 - **ZIP and tar.gz** are extracted by reIDM itself. **7z, RAR** and the rest need **7-Zip**: on
   Windows its installer's (`7-Zip\7z.exe`) or PeaZip's, on macOS and Linux `7zz`, `7z` or `7za` on the PATH
   (the `7zip` or `p7zip` package). Without it, Properties says so.
-- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted from their first volume, once
-  the other volumes are there too.
+- Split archives (`film.part1.rar`, `backup.7z.001`) are extracted once, when the last of their volumes
+  in the list has finished, in whatever order they come. *Extract* on any of them extracts the whole archive.
 - **Passwords:** an archive that wants one is tried with those you saved (Options › Advanced ›
   *… and save this password for archives*, or `reidm archive-passwords add`), up to 20 of them. When none
   fits, Properties asks for this archive's own, and can save it for the next. This needs 7-Zip, for a ZIP
@@ -801,6 +870,26 @@ A finished ZIP, tar.gz, 7z or RAR can be **extracted** into a folder beside it, 
 - Nothing is written outside that folder: entries stored with their full path (`C:\Users\…`, `/home/…`)
   land in folders of those names inside it, and entries with `..` and links are skipped. An archive that says it holds more than the drive can spare is refused before anything is
   written.
+
+## A program after each download
+
+Options › Advanced › **A program after each download** starts a program of yours for every download that
+finishes: a virus scanner, a script that sorts files. Give its full path, and its arguments one a line;
+`{file}` stands for the file, which comes last if you don't say where. Nothing is set to begin with.
+
+- `/usr/bin/clamscan` with `--no-summary`, or on Windows
+  `C:\Program Files\Windows Defender\MpCmdRun.exe` with `-Scan`, `-ScanType`, `3`, `-File`, `{file}`.
+- A script needs its first line (`#!/bin/sh`) and to be executable; on Windows name the program that runs it
+  (`powershell.exe`, `-File`, the script, `{file}`), since `.bat` and `.cmd` files are refused.
+
+It gets the finished file under its final name, after its checksum was checked and before an archive is
+extracted. If it ends with another code than 0, the status says *Problem reported*, Properties say what about,
+the archive is left as it is, and what the program said is in reIDM's log. The file itself is not touched. It may
+take ten minutes, two run at once, and the computer isn't shut down in the middle of it.
+
+No shell is involved, so a file's name can't give orders. Still, choose only a program you trust with
+files from anywhere, and one that other users of the computer can't change. It can be set here or with
+`reidm options run_after`, never from a phone, a browser or a backup.
 
 ## FTP
 
@@ -818,7 +907,9 @@ Over several connections, one that breaks or is refused is tried again as often 
 
 To sign in, save the user name and password for the server in Options › Network › *Site logins*, or put them
 in the address: `ftp://me:password@ftp.example.org/file.iso` (they are kept with the download then, as part
-of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`); a server with a certificate of its
+own making is allowed as [a web server is](#while-a-download-runs). Of a server with several addresses the first that answers is
+taken, IPv4 ones first. FTP goes straight to the server: the
 proxy in Options is for web addresses.
 
 ## aria2 RPC and Click'n'Load
@@ -933,6 +1024,7 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | Retry a connection that sends nothing for | 60 s | |
 | Give up on a server that doesn't answer after | 30 s | |
 | Pause downloads when the disk has less free than | 200 MiB | the download waits, and resumes by itself when there is room |
+| When a file of that name is there already | number the new one | or ask, or replace the old one: see [below](#a-file-of-that-name-is-there-already) |
 | Take finished downloads off the list after | 0 (never) | days since they finished. Only the entries go, not the files; torrents still sharing and downloads that failed stay. An address added again afterwards is downloaded again |
 | Carry on with downloads when reIDM starts | on | what was running or waiting when it stopped; see [After a restart](#while-a-download-runs) |
 | Try downloads that failed again later | on | when the cause may pass; see [Retrying](#while-a-download-runs) |
@@ -953,6 +1045,8 @@ installed; see [Browser integration](BROWSER_INTEGRATION.md#other-download-manag
 | … and save this password for archives · … and forget the archive passwords saved so far | none | |
 | Save videos' subtitles in these languages · … and automatic subtitles where there are none · … inside the video, not beside it | none · off · off | see [Adding downloads](#adding-downloads), as for the next two rows |
 | Cookies file for video sites | none | |
+| Use yt-dlp's nightly builds | off | newer than its releases, and tested less; for when a site's videos stopped working |
+| Names of videos | title, id and quality | below the list, with an example; see [Adding downloads](#adding-downloads) |
 | Cut sponsor segments out of YouTube videos | off | needs ffmpeg |
 | Answer aria2 RPC calls · aria2 RPC port · Let web pages use aria2 RPC | off · 6800 · off | see [aria2 RPC and Click'n'Load](#aria2-rpc-and-clicknload), as for the next row |
 | Answer Click'n'Load (port 9666) | off | |

@@ -47,7 +47,10 @@ impl Http {
 /// `answer` gets the request, its number (from 0) and the connection, which is closed when it
 /// returns.
 pub fn http(answer: impl Fn(&Asked, usize, &mut TcpStream) + Send + Sync + 'static) -> Http {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    http_on(TcpListener::bind("127.0.0.1:0").unwrap(), answer)
+}
+
+pub fn http_on(l: TcpListener, answer: impl Fn(&Asked, usize, &mut TcpStream) + Send + Sync + 'static) -> Http {
     let port = l.local_addr().unwrap().port();
     let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
     let (seen, answer, count) = (asked.clone(), Arc::new(answer), Arc::new(AtomicUsize::new(0)));

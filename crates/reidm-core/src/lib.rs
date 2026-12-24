@@ -5,19 +5,23 @@
 //! connection is still working on — dynamic segmentation — so one slow connection does
 //! not decide how long the whole file takes.
 
+mod after;
 mod again;
 pub mod backup;
 mod carry_on;
 pub mod category;
 mod certs;
 pub mod checksum;
+pub mod cut;
 pub mod debrid;
 mod disk;
 mod encoding;
+pub mod existing;
 pub mod extract;
 pub mod feeds;
 mod follow;
 mod forget;
+pub mod headers;
 pub mod ftp;
 pub mod gallery;
 pub mod grabber;
@@ -25,6 +29,7 @@ pub mod hf;
 pub mod hosts;
 mod limiter;
 pub mod listfile;
+pub mod listing;
 pub mod lists;
 pub mod media;
 pub mod metalink;
@@ -56,6 +61,7 @@ pub use category::Category;
 pub use certs::{AllowedCertificate, RefusedCertificate};
 pub use checksum::Checksum;
 pub use disk::raise_open_files;
+pub use existing::{Existing, IfExists};
 pub use follow::SiteCookie;
 pub use power::WhenDone;
 pub use queue::Move;
@@ -158,6 +164,9 @@ pub struct Request {
     /// Other addresses of the same file, for when this one gives up: see [`mirrors`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrors: Vec<String>,
+    /// Any other header to ask with, for the address's own host only; see [`headers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<headers::Header>,
 }
 
 /// The address a link on a page had, before the server sent the browser on to one that may be
@@ -178,6 +187,7 @@ impl Request {
         self.authorization = None;
         self.site_cookies.clear();
         self.origin = None;
+        self.headers.clear();
     }
 }
 
@@ -206,6 +216,9 @@ pub struct AddOptions {
     /// two copies being fetched.
     #[serde(default)]
     pub within_ms: Option<u64>,
+    /// When a file of its name is there already; `None` does as [`Settings::if_exists`] says.
+    #[serde(default)]
+    pub if_exists: Option<IfExists>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -335,10 +348,25 @@ pub fn url_key(u: &url::Url) -> String {
     format!("{}{host}{port}{}{query}", u.scheme(), u.path())
 }
 
+/// Why a checked download wasn't added: its server answered 403, which some do to anybody but the browser.
+#[derive(Debug)]
+pub struct Forbidden(String);
+
+impl std::fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Forbidden {}
+
 /// Whether `i`, already known to have the right address, is the download `media` describes.
-/// The same page in two formats is two downloads.
+/// The same page in two formats, or two parts of its video, are two downloads.
 fn same_media(i: &Item, media: Option<&Media>) -> bool {
-    i.request.media.as_ref().map(|m| &m.format) == media.map(|m| &m.format)
+    match (&i.request.media, media) {
+        (Some(a), Some(b)) => a.same_as(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 fn url_key_of(raw: &str) -> Option<String> {
@@ -468,6 +496,16 @@ pub struct Item {
     /// was. Kept while it runs, to count; see [`Item::retry_at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+    /// What to do when a file of its name is there already: asked again when the server gives it
+    /// another name.
+    #[serde(default, skip_serializing_if = "IfExists::is_number")]
+    if_exists: IfExists,
+    /// The file that had the name it was to have, until that is settled: see [`existing`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub there: Option<Existing>,
+    /// What the user's program had against the finished file; see [`after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_said: Option<String>,
 }
 
 impl Item {
@@ -822,6 +860,8 @@ struct Inner {
     /// Built from the settings (proxy, time limits), and built again when they change. A
     /// running download takes the new one for its next connection.
     http: RwLock<reqwest::Client>,
+    /// The same over IPv4 only, once a server has refused over IPv6.
+    http4: Mutex<Option<reqwest::Client>>,
     /// What to do when every download is done, and its countdown.
     when_done: Mutex<power::Countdown>,
     /// The global speed limit, shared by every connection of every download.
@@ -832,6 +872,10 @@ struct Inner {
     /// Held while a torrent is given to the engine, which numbers them by what it has stored: two
     /// added in the same moment get one number, and the second takes the first one's place.
     adding_torrent: tokio::sync::Mutex<()>,
+    /// Turns for the user's program, which is run for each finished download.
+    programs: tokio::sync::Semaphore,
+    /// Held while a finished download takes another file's place.
+    replacing: Mutex<()>,
     /// The torrent limits last given to the engine. Setting the same value again rebuilds the
     /// engine's token buckets with a fresh burst, so the 500 ms share update must not repeat one
     /// (the sentinel is a value no limit can take).
@@ -853,6 +897,8 @@ struct Inner {
     /// yt-dlp met a certificate it doesn't know: it is told to trust the computer's own from
     /// then on.
     tools_trust_computer: AtomicBool,
+    /// ffmpeg refused [`media`]'s option for Apple's players, which an older one doesn't know.
+    ffmpeg_knows_no_timescale: AtomicBool,
     #[cfg(test)]
     faults: Arc<tests::Faults>,
 }
@@ -1264,6 +1310,9 @@ pub(crate) fn http_builder(s: &Settings) -> Result<reqwest::ClientBuilder> {
         // compressed response to a range request cannot be decoded at all.
         .no_gzip()
         .no_brotli();
+    // A name with both kinds of address, for the tests: nothing outside gives one.
+    #[cfg(test)]
+    let b = b.resolve_to_addrs("two.example", &[std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 0)), std::net::SocketAddr::from(([127, 0, 0, 1], 0))]);
     // Without any, TLS stays entirely the HTTP library's business.
     let b = if s.allowed_certificates.is_empty() { b } else { b.use_preconfigured_tls(certs::tls(&s.allowed_certificates, None)?) };
     s.proxy.configure(b)
@@ -1356,6 +1405,8 @@ struct Prepared {
     /// Names that are free on disk, best first (see [`free_names`]): chosen before the list is
     /// locked. The first one no other download has claimed is the one used.
     candidates: Vec<PathBuf>,
+    /// The file that has the name it was to have.
+    there: Option<Existing>,
 }
 
 /// What a change to the list leaves to do once the list is unlocked: file system work, which
@@ -1455,11 +1506,14 @@ impl Manager {
             extracting: Default::default(),
             moves: Mutex::default(),
             http: RwLock::new(http),
+            http4: Mutex::default(),
             when_done: Mutex::default(),
             limiter,
             refresh: Mutex::new(None),
             torrents: Default::default(),
             adding_torrent: Default::default(),
+            replacing: Mutex::default(),
+            programs: tokio::sync::Semaphore::new(after::AT_ONCE),
             torrent_down_bps: AtomicU64::new(u64::MAX),
             hosts: hosts::Hosts::load(data_dir),
             queue_limiters: Mutex::default(),
@@ -1469,6 +1523,7 @@ impl Manager {
             hold: Mutex::default(),
             torrent_up_bps: AtomicU64::new(u64::MAX),
             tools_trust_computer: AtomicBool::default(),
+            ffmpeg_knows_no_timescale: AtomicBool::default(),
             #[cfg(test)]
             faults: Arc::default(),
         })))
@@ -1516,6 +1571,8 @@ impl Manager {
         if let Some(p) = &given {
             settings::check_archive_password(p)?;
         }
+        // Whichever volume of a split archive was chosen, its first one is where it begins.
+        let id = self.volumes_of(id).and_then(|v| v.into_iter().find(|i| extract::kind_of(&i.path).is_some())).map_or(id, |i| i.id);
         let (path, url, referer) = {
             let mut db = self.0.db.lock().unwrap();
             let it = db.items.get(&id).ok_or_else(|| anyhow!("download #{id} is not in the list"))?;
@@ -1538,11 +1595,10 @@ impl Manager {
                 bail!("{} is no longer there", it.path.display());
             }
             let what = (it.path.clone(), it.request.url.clone(), it.request.referer.clone());
-            if let Some(it) = db.items.get_mut(&id) {
-                it.extracted = Some(extract::Extraction::Running);
-            }
+            Self::set_extracted(&mut db, id, extract::Extraction::Running);
             what
         };
+        let split = extract::volume_of(&path).is_some_and(|(_, n)| n > 0) || extract::volumes(&path).len() > 1;
         let me = self.clone();
         let under_way = Extracting::begin(self);
         tokio::task::spawn_blocking(move || {
@@ -1550,7 +1606,7 @@ impl Manager {
             let floor = me.settings().min_free_space_mib << 20;
             let free = path.parent().and_then(|d| disk::free_space(d).ok()).map(|f| f.saturating_sub(floor));
             let passwords: Vec<String> = given.iter().cloned().chain(me.settings().archive_passwords).collect();
-            let outcome = match extract::extract(&path, free, extract::find_seven_zip().as_deref(), &passwords) {
+            let outcome = match extract::extract_or(&path, free, extract::find_seven_zip().as_deref(), &passwords, !(auto && split)) {
                 Ok(extract::Extracted { folder, files, password, whole }) => {
                     if let Some(p) = given.filter(|_| remember && password == Some(0)) {
                         me.remember_archive_password(p);
@@ -1569,12 +1625,49 @@ impl Manager {
                     extract::Extraction::Failed { error: format!("{e:#}") }
                 }
             };
-            if let Some(it) = me.0.db.lock().unwrap().items.get_mut(&id) {
-                it.extracted = Some(outcome);
-            }
+            Self::set_extracted(&mut me.0.db.lock().unwrap(), id, outcome);
             me.save();
         });
         Ok(())
+    }
+
+    /// The downloads that are volumes of the same split archive as `id`, this one among them; `None`
+    /// when it is no volume, or the only one in the list.
+    fn volumes_of(&self, id: u64) -> Option<Vec<Item>> {
+        let db = self.0.db.lock().unwrap();
+        let ids = Self::set_of(&db, id);
+        (ids.len() > 1).then(|| ids.iter().filter_map(|i| db.items.get(i)).map(|i| (**i).clone()).collect())
+    }
+
+    fn set_of(db: &Db, id: u64) -> Vec<u64> {
+        let plain = |i: &Item| i.request.media.is_none() && i.request.torrent.is_none();
+        let set = |i: &Item| extract::volume_of(&i.path).filter(|_| plain(i)).map(|(set, _)| set);
+        let Some(own) = db.items.get(&id).and_then(|i| set(i)) else { return vec![id] };
+        db.items.values().filter(|i| i.id == id || set(i).as_ref() == Some(&own)).map(|i| i.id).collect()
+    }
+
+    /// How `id`'s extraction stands; every volume of the archive says so.
+    fn set_extracted(db: &mut Db, id: u64, now: extract::Extraction) {
+        for v in Self::set_of(db, id) {
+            if let Some(it) = db.items.get_mut(&v).filter(|i| i.id == id || i.status == Status::Done) {
+                it.extracted = Some(now.clone());
+            }
+        }
+    }
+
+    /// Download `id` has finished: whether an archive is to be extracted by itself now. A split one is
+    /// when the last of its volumes in the list is here, whichever that is.
+    fn whole_archive(&self, id: u64) -> bool {
+        match self.volumes_of(id) {
+            None => self.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some()),
+            Some(all) => {
+                let first = all.iter().find(|i| extract::kind_of(&i.path).is_some());
+                let ready = all.iter().all(|i| i.status == Status::Done && i.program_said.is_none() && !i.is_moving());
+                // Two that finish together both come here; and one downloaded again is no reason to
+                // extract what came out well.
+                ready && first.is_some_and(|f| !matches!(f.extracted, Some(extract::Extraction::Running | extract::Extraction::Done { .. })))
+            }
+        }
     }
 
     /// Everything in the archive at `path` came out into `folder`: move it to the Trash, all its
@@ -1666,6 +1759,7 @@ impl Manager {
         if patch.debrid.is_some() {
             self.0.debrid_hosts.clear();
         }
+        let nightly = patch.ytdlp_nightly;
         let limit = {
             let mut s = self.0.settings.lock().unwrap();
             // Applied to a copy first: a proxy the HTTP client can't use is refused with nothing
@@ -1673,6 +1767,10 @@ impl Manager {
             let mut next = s.clone();
             if next.apply(patch)?.client {
                 *self.0.http.write().unwrap() = http_client(&next)?;
+                *self.0.http4.lock().unwrap() = None;
+            }
+            if nightly.is_some_and(|n| n != s.ytdlp_nightly) {
+                media::ytdlp_switched(self.data_dir());
             }
             *s = next;
             s.effective_limit()
@@ -1708,6 +1806,7 @@ impl Manager {
             }
             s.browser_agent = agent.to_string();
             *self.0.http.write().unwrap() = http_client(&s)?;
+            *self.0.http4.lock().unwrap() = None;
         }
         self.save_settings()
     }
@@ -1715,6 +1814,43 @@ impl Manager {
     /// The HTTP client as the settings have it now. Cheap: clients share their insides.
     pub(crate) fn http(&self) -> reqwest::Client {
         self.0.http.read().unwrap().clone()
+    }
+
+    /// [`Manager::http`] for addresses of the old kind only.
+    fn http4(&self) -> Option<reqwest::Client> {
+        let mut made = self.0.http4.lock().unwrap();
+        if made.is_none() {
+            let s = self.settings();
+            *made = http_builder(&s).and_then(|b| Ok(b.local_address(std::net::IpAddr::from([0, 0, 0, 0])).build()?)).inspect_err(|e| tracing::warn!("no client for IPv4: {e:#}")).ok();
+        }
+        made.clone()
+    }
+
+    /// Ask through `ask`, and once more over IPv4 when the server refuses over IPv6. File hosts make a
+    /// link for the address that opened the page: the browser's may have been the other kind. A server
+    /// that then gives the file is asked that way for the rest of the download.
+    pub(crate) async fn ask_for(&self, ask: &follow::Asker, extra: &[(header::HeaderName, String)]) -> Result<reqwest::Response, Trouble> {
+        if let Some(http) = ask.over_v4().then(|| self.http4()).flatten() {
+            return ask.send(&http, extra).await;
+        }
+        // Taken for each request, so a new proxy applies from the next connection on.
+        let r = ask.send(&self.http(), extra).await?;
+        // Through a proxy, it is the proxy's address, and the proxy connects as it likes.
+        let direct = self.0.settings.lock().unwrap().proxy.mode != ProxyMode::Manual;
+        let over_v6 = r.remote_addr().is_some_and(|a| a.ip().to_canonical().is_ipv6());
+        if r.status() != reqwest::StatusCode::FORBIDDEN || !over_v6 || !direct || !ask.may_try_v4() {
+            return Ok(r);
+        }
+        let Some(http) = self.http4() else { return Ok(r) };
+        // Not all of the time the first answer has: without a way over IPv4 its refusal still counts.
+        match tokio::time::timeout(Duration::from_secs(8), ask.send(&http, extra)).await {
+            Ok(Ok(again)) if !(again.status().is_client_error() || again.status().is_server_error()) => {
+                tracing::info!("{} refused over IPv6; downloading over IPv4", hosts::host_of(&ask.url).unwrap_or_default());
+                ask.stay_over_v4();
+                Ok(again)
+            }
+            _ => Ok(r),
+        }
     }
 
     fn save_settings(&self) -> Result<()> {
@@ -1952,7 +2088,13 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await.map_err(|e| anyhow!(trouble::explain(&e, false, &self.settings().proxy)))?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| {
+            let why = trouble::explain(&e, false, &self.settings().proxy);
+            if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
+                return Forbidden(why).into();
+            }
+            anyhow!(why)
+        })?;
         self.persisted().await;
         Ok(out)
     }
@@ -2045,6 +2187,9 @@ impl Manager {
 
     /// Check a request and work out where it goes, before the list is locked.
     fn prepare(&self, mut req: Request, probe: Option<Probe>) -> Result<Prepared> {
+        if let Some(magnet) = torrent::magnet_of_hash(&req.url).filter(|_| req.media.is_none()) {
+            req.url = magnet;
+        }
         let u = url::Url::parse(req.url.trim()).context("invalid URL")?;
         // A magnet link, or a .torrent file's address, is a torrent to download — not the
         // .torrent file itself.
@@ -2063,11 +2208,16 @@ impl Manager {
             bail!("unsupported scheme {:?} (only http/https, ftp/ftps and magnet links)", u.scheme());
         }
         req.tidy_mirrors();
+        req.check_headers()?;
         if let Some(c) = req.checksum.take() {
             if req.media.is_some() || req.torrent.is_some() {
                 bail!("a checksum can only be checked for a single file downloaded from a web address, not a video or a torrent");
             }
             req.checksum = Some(c.checked()?);
+        }
+        // Now rather than when it starts: another name halfway through would leave its pieces behind.
+        if let Some(m) = req.media.as_mut().filter(|m| m.name.is_none() && req.filename.is_none()) {
+            m.name = Some(self.0.settings.lock().unwrap().video_name.clone()).filter(|n| !n.is_empty());
         }
         if let Some(m) = &req.media {
             if !valid_format(&m.format) {
@@ -2079,6 +2229,7 @@ impl Manager {
             if m.audio_lang.as_deref().is_some_and(|l| media::sound_language(l).is_none()) {
                 bail!("not a language code, such as de or pt-BR: {:?}", m.audio_lang);
             }
+            m.check()?;
         }
         let torrent_name = req.torrent.is_some().then(|| torrent::magnet_name(&req.url).unwrap_or_else(|| filename_from_url(&u).trim_end_matches(".torrent").to_string()));
         // The caller's name first (the browser's choice), then the server's, then the URL's.
@@ -2098,6 +2249,7 @@ impl Manager {
             let s = self.0.settings.lock().unwrap();
             let rule = s.rule_for(&req, &hint);
             let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
+                (Some(m), _) if m.picture_only && s.sort_by_category => s.folder(Category::Images),
                 // A video page has no telling extension; it is a video unless it is music.
                 (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
                 _ if req.torrent.is_some() => s.torrent_folder_for(&hint),
@@ -2107,16 +2259,18 @@ impl Manager {
         };
         // Checked here, before the list is locked (see `free_names`).
         let candidates = free_names(&dir, &hint, 8);
-        Ok(Prepared { key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
+        // yt-dlp names a video only later, and a torrent gets a folder of its own.
+        let there = (req.media.is_none() && req.torrent.is_none()).then(|| dir.join(&hint)).and_then(|p| Existing::at(&p));
+        Ok(Prepared { there, key: url_key(&u), req, dir, queue, hint, probe, listed: Listed::Unknown, candidates })
     }
 
     /// Put one prepared request into the list, or recognise it as one already there. The caller
     /// holds the list and the live set; `claimed` is every path the list's downloads use.
-    fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> AddOutcome {
+    fn place(&self, db: &mut Db, live: &BTreeMap<u64, Live>, p: Prepared, opts: AddOptions, claimed: &mut HashSet<PathBuf>, fx: &mut Effects) -> Result<AddOutcome> {
         // Into a named queue means waiting for that queue, as *Download Later* does.
         let opts = AddOptions { later: opts.later || opts.queue.is_some(), ..opts };
         let queue = opts.queue.filter(|q| *q != DEFAULT_QUEUE);
-        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates } = p;
+        let Prepared { mut req, key, dir, queue: by_rule, hint, probe, listed, candidates, there } = p;
         let existing = match listed {
             Listed::Unknown => db.with_key(&key).find(|i| same_media(i, req.media.as_ref())).map(|i| i.id),
             // Unless it was removed since.
@@ -2156,7 +2310,7 @@ impl Manager {
             }
             if it.status == Status::Done && running.is_none() {
                 if it.path.exists() {
-                    return AddOutcome { id, outcome: Outcome::AlreadyComplete };
+                    return Ok(AddOutcome { id, outcome: Outcome::AlreadyComplete });
                 }
                 // Finished, but the file has gone (deleted, moved): the browser would otherwise
                 // be told "already downloaded" and give up its copy, and nobody would have it.
@@ -2167,7 +2321,7 @@ impl Manager {
                     it.scheduled = true;
                     it.queue = queue;
                 }
-                return AddOutcome { id, outcome: Outcome::Existing };
+                return Ok(AddOutcome { id, outcome: Outcome::Existing });
             }
             if !opts.later {
                 match running {
@@ -2182,7 +2336,12 @@ impl Manager {
                     _ => {}
                 }
             }
-            return AddOutcome { id, outcome: Outcome::Existing };
+            return Ok(AddOutcome { id, outcome: Outcome::Existing });
+        }
+
+        let if_exists = opts.if_exists.unwrap_or_else(|| self.0.settings.lock().unwrap().if_exists);
+        if let Some(t) = there.as_ref().filter(|_| if_exists == IfExists::Skip) {
+            bail!("skipped: {} is there already", t.path.display());
         }
 
         let (opts, queue) = match by_rule.filter(|_| opts.queue.is_none()) {
@@ -2230,6 +2389,9 @@ impl Manager {
             checksum_ok: None,
             waiting_for_space: false,
             retry: None,
+            if_exists,
+            there: there.and_then(|t| t.under(if_exists)),
+            program_said: None,
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -2243,7 +2405,7 @@ impl Manager {
         }
         db.insert(item);
         fx.pump |= !opts.later;
-        AddOutcome { id, outcome: Outcome::New }
+        Ok(AddOutcome { id, outcome: Outcome::New })
     }
 
     fn add_inner(&self, mut req: Request, opts: AddOptions, probe: Option<Probe>, listed: Listed) -> Result<AddOutcome> {
@@ -2255,7 +2417,7 @@ impl Manager {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
             let mut claimed = Self::claimed_paths(&db);
-            self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)
+            self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)?
         };
         self.apply(fx);
         Ok(out)
@@ -2308,7 +2470,7 @@ impl Manager {
             let mut db = self.0.db.lock().unwrap();
             let live = self.0.live.lock().unwrap();
             let mut claimed = Self::claimed_paths(&db);
-            prepared.into_iter().map(|(url, p)| (url, p.map(|p| self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)))).collect()
+            prepared.into_iter().map(|(url, p)| (url, p.and_then(|p| self.place(&mut db, &live, p, opts, &mut claimed, &mut fx)))).collect()
         };
         self.apply(fx);
         out
@@ -2452,6 +2614,7 @@ impl Manager {
         it.retry = None;
         it.moving = None;
         it.extracted = None;
+        it.program_said = None;
         it.segments.clear();
         it.downloaded = 0;
         it.size = None;
@@ -3025,11 +3188,10 @@ impl Manager {
         let at = a + any.rotate_left(17) % (b - a);
         let samples = [(first, first_end.min(first + SAMPLE)), (last.max(last_end.saturating_sub(SAMPLE)), last_end), (at, b.min(at + SAMPLE))];
         let part = self.part_for(&item);
-        let http = self.http();
         for (from, to) in samples {
             let mut extra = vec![(header::RANGE, format!("bytes={from}-{}", to - 1))];
             extra.extend(p.etag.clone().map(|e| (header::IF_RANGE, e)));
-            let r = Self::answer(&ask.url, self.settings().connect_timeout(), ask.send(&http, &extra)).await?;
+            let r = Self::answer(&ask.url, self.settings().connect_timeout(), self.ask_for(&ask, &extra)).await?;
             let is = |k: header::HeaderName, want: &Option<String>| want.is_none() || r.headers().get(k).and_then(|v| v.to_str().ok()) == want.as_deref();
             let range = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range);
             if range.is_none_or(|(a, b, _)| (a, b) != (from, to - 1)) || !is(header::ETAG, &p.etag) || !is(header::LAST_MODIFIED, &p.last_modified) {
@@ -3203,6 +3365,9 @@ impl Manager {
                 Status::Failed(_) => me.0.stats.finished(false),
                 _ => {}
             }
+            // Counted before the download stops counting: there is no moment in between at which
+            // everything is done, and the computer may be shut down.
+            let under_way = Extracting::begin(&me);
             let removed = {
                 // Under both locks, so a Resume or Remove arriving now either sees the download
                 // still live (and leaves its request in `live`) or sees it stopped.
@@ -3251,15 +3416,22 @@ impl Manager {
                 let me = me.clone();
                 let _ = tokio::task::spawn_blocking(move || me.purge_files(&it, how)).await;
             }
+            if done {
+                // Its checksum was right, if it had one. An answer that comes later finds it done.
+                let me = me.clone();
+                let _ = tokio::task::spawn_blocking(move || me.take_the_place(id)).await;
+            }
+            if done && me.get(id).is_some_and(|i| i.torrent.is_some()) {
+                me.drop_empty_files(id).await;
+            }
             me.save_now();
             me.pump();
+            // Not one that a scanner has something against.
+            let fine = done && me.run_after(id, &under_way).await;
             // An archive is extracted when it is done, if the settings say so.
-            if done && me.settings().extract_archives {
-                let auto = me.get(id).is_some_and(|it| it.request.media.is_none() && it.torrent.is_none() && extract::kind_of(&it.path).is_some());
-                if auto {
-                    if let Err(e) = me.begin_extracting(id, None, false, true) {
-                        tracing::warn!("download {id}: not extracted: {e:#}");
-                    }
+            if fine && me.settings().extract_archives && me.whole_archive(id) {
+                if let Err(e) = me.begin_extracting(id, None, false, true) {
+                    tracing::warn!("download {id}: not extracted: {e:#}");
                 }
             }
         });
@@ -3308,6 +3480,12 @@ impl Manager {
     /// it is now, and kept nowhere else: with a new address it stays behind.
     fn headers(&self, req: &Request) -> HeaderMap {
         let mut h = HeaderMap::new();
+        for own in &req.headers {
+            if let (Ok(k), Ok(mut v)) = (header::HeaderName::from_bytes(own.name.as_bytes()), HeaderValue::from_bytes(own.value.as_bytes())) {
+                v.set_sensitive(true);
+                h.insert(k, v);
+            }
+        }
         if let Some(v) = signin::header(&self.0.settings.lock().unwrap().sign_ins, req) {
             h.insert(header::AUTHORIZATION, v);
         }
@@ -3370,9 +3548,9 @@ impl Manager {
 
     /// One 1-byte ranged GET tells us size, range support, name and validators in one request.
     async fn probe_once(&self, ask: &follow::Asker) -> Result<Probe> {
-        let (url, http) = (ask.url.as_str(), self.http());
+        let url = ask.url.as_str();
         let answer = self.0.settings.lock().unwrap().connect_timeout();
-        let r = Self::answer(url, answer, ask.send(&http, &[(header::RANGE, "bytes=0-0".into())])).await?;
+        let r = Self::answer(url, answer, self.ask_for(ask, &[(header::RANGE, "bytes=0-0".into())])).await?;
         // `416` is how a server reports "that range does not exist", which for `bytes=0-0`
         // means the resource is empty. Treating it as an error made zero-byte files
         // undownloadable. But only when it says that the file has 0 bytes: some servers answer so
@@ -3380,7 +3558,7 @@ impl Manager {
         let refused = r.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
         let empty = refused && r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split_once('/').is_some_and(|(_, total)| total.trim() == "0"));
         let r = match (refused, empty) {
-            (true, false) => accepted(Self::answer(url, answer, ask.send(&http, &[])).await?)?,
+            (true, false) => accepted(Self::answer(url, answer, self.ask_for(ask, &[])).await?)?,
             (_, true) => r,
             _ => accepted(r)?,
         };
@@ -3459,6 +3637,7 @@ impl Manager {
             // Those were for the machine that had the file before.
             (it.request.cookie, it.request.authorization) = (None, None);
             it.request.site_cookies.clear();
+            it.request.headers.clear();
         }
         db.set_url(id, new.url);
         drop(db);
@@ -3645,6 +3824,7 @@ impl Manager {
                 (Some(d), Some(name)) => free_names(d, name, 8),
                 _ => Vec::new(),
             };
+            let there = dir.as_ref().zip(server_name.as_ref()).and_then(|(d, n)| Existing::at(&d.join(n)));
             let n = self.0.settings.lock().unwrap().connections as u64;
             // The name is chosen and recorded under one lock: two downloads whose servers give
             // the same name must not both take it.
@@ -3654,8 +3834,16 @@ impl Manager {
                 // Update in place rather than inserting: the download may have been removed while
                 // the probe was in flight, and re-inserting would resurrect it.
                 let Some(slot) = db.items.get_mut(&id) else { return Ok(false) };
-                if let (Some(d), Some(name)) = (&dir, &server_name) {
+                // Downloaded again, and still called what its own earlier file is: that is its place.
+                let own = |d: &Path, name: &str| slot.replace && slot.path == d.join(name);
+                if let Some((d, name)) = dir.as_ref().zip(server_name.as_ref()).filter(|(d, name)| !own(d, name)) {
+                    if let Some(t) = there.as_ref().filter(|_| slot.if_exists == IfExists::Skip) {
+                        // Said once. Resume means that it is wanted all the same.
+                        slot.if_exists = IfExists::Number;
+                        bail!("skipped: {} is there already. Resume downloads it under another name", t.path.display());
+                    }
                     slot.path = candidates.into_iter().find(|c| !claimed.contains(c)).unwrap_or_else(|| unique_path(d, name, |p| claimed.contains(p)));
+                    slot.there = there.and_then(|t| t.under(slot.if_exists));
                 }
                 slot.size = p.size;
                 slot.resumable = p.resumable;
@@ -3899,8 +4087,8 @@ impl Manager {
     /// that didn't say how long it is has ended: that is how such a file ends, and also how it
     /// looks when the server or a proxy gives up half way. Only a clear yes counts.
     async fn has_more(&self, ctx: &RunCtx, have: u64) -> bool {
-        let (http, extra) = (self.http(), [(header::RANGE, format!("bytes={have}-"))]);
-        let Ok(r) = Self::answer(&ctx.url, ctx.opts.connect_timeout(), ctx.ask.send(&http, &extra)).await else { return false };
+        let extra = [(header::RANGE, format!("bytes={have}-"))];
+        let Ok(r) = Self::answer(&ctx.url, ctx.opts.connect_timeout(), self.ask_for(&ctx.ask, &extra)).await else { return false };
         match r.status() {
             reqwest::StatusCode::PARTIAL_CONTENT => r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range).is_some_and(|(from, to, _)| from == have && to >= have),
             reqwest::StatusCode::OK => r.content_length().is_some_and(|n| n > have),
@@ -4250,8 +4438,6 @@ impl Manager {
         if !ctx.resumable && from != 0 {
             bail!("this server sends the file only whole, and byte {from} was to be next; restart the download");
         }
-        // Taken for each request, so a new proxy applies from the next connection on.
-        let http = self.http();
         let mut extra = Vec::new();
         if ctx.resumable {
             extra.push((header::RANGE, format!("bytes={from}-{end}")));
@@ -4260,7 +4446,7 @@ impl Manager {
             }
         }
         let resp = tokio::select! {
-            r = Self::answer(&ctx.url, ctx.opts.connect_timeout(), ctx.ask.send(&http, &extra)) => r?,
+            r = Self::answer(&ctx.url, ctx.opts.connect_timeout(), self.ask_for(&ctx.ask, &extra)) => r?,
             _ = ctx.live.cancel.cancelled() => return Ok(()),
         };
         let resp = if ctx.resumable {
@@ -4815,6 +5001,37 @@ mod tests {
         let m = Manager::open(&dir.join("data"), dir.join("dl"), 2).unwrap();
         let it = m.get(id).unwrap();
         assert!(!matches!(it.extracted, Some(extract::Extraction::Running)), "nothing is extracting it any more: {:?}", it.extracted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_over_ipv6_is_tried_over_ipv4_once() {
+        use http_server::{http_on, ranged, reply};
+        let data: Vec<u8> = (0..3u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let l4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let Ok(l6) = std::net::TcpListener::bind(("::1", l4.local_addr().unwrap().port())) else {
+            eprintln!("SKIPPED: this computer has no IPv6, or its port is taken");
+            return;
+        };
+        let six = http_on(l6, |_, _, s| reply(s, "403 Forbidden", "", b""));
+        let four = http_on(l4, move |a, _, s| if a.path == "/f.bin" { ranged(a, s, &sent) } else { reply(s, "403 Forbidden", "", b"") });
+        let dir = std::env::temp_dir().join(format!("reidm-v4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 4).unwrap();
+        m.update_settings(SettingsPatch { proxy: Some(Proxy { mode: ProxyMode::None, ..Default::default() }), ..Default::default() }).unwrap();
+        let url = |p: &str| format!("http://two.example:{}{p}", four.port);
+        // As the browser hands it over: what the check learns, and then every connection of the download,
+        // which asks with nothing learnt.
+        let id = m.add_checked(Request { url: url("/f.bin"), ..Default::default() }, AddOptions::default()).await.unwrap().id;
+        wait_for("the download over IPv4", || m.get(id).unwrap().status == Status::Done);
+        assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data);
+        assert!(six.count() > 0, "IPv6 came first");
+        // Refused over both: said as before, after one more request and no more.
+        let (was6, was4) = (six.count(), four.count());
+        let e = m.add_checked(Request { url: url("/no.bin"), user_agent: Some("x".into()), ..Default::default() }, AddOptions::default()).await.unwrap_err().to_string();
+        assert!(e.contains("HTTP 403"), "{e}");
+        assert_eq!((six.count() - was6, four.count() - was4), (1, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

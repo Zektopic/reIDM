@@ -340,6 +340,9 @@ pub struct Settings {
     /// folder in the data folder.
     #[serde(default)]
     pub temp_dir: Option<PathBuf>,
+    /// When a file of a download's name is there already.
+    #[serde(default)]
+    pub if_exists: crate::IfExists,
     /// Seed a finished torrent until it has uploaded this many times its size: 0 not at all,
     /// below 0 for as long as reIDM runs.
     #[serde(default = "default_seed_ratio")]
@@ -482,6 +485,13 @@ pub struct Settings {
     /// Put the title, artist and chapters into videos and music, and the cover into music (needs ffmpeg).
     #[serde(default = "yes")]
     pub video_metadata: bool,
+    /// How the files of videos are named ([`crate::media::output_template`]), where nobody named one; empty for
+    /// the title, id and quality.
+    #[serde(default)]
+    pub video_name: String,
+    /// yt-dlp's nightly builds instead of its releases.
+    #[serde(default)]
+    pub ytdlp_nightly: bool,
     /// A cookies file (the Netscape `cookies.txt` a browser add-on exports) for video sites that
     /// want you signed in, used when the browser didn't hand over cookies of its own.
     #[serde(default)]
@@ -496,6 +506,12 @@ pub struct Settings {
     /// it never sent back over the API.
     #[serde(default)]
     pub archive_passwords: Vec<String>,
+    /// A program to run for each finished download, by its full path; see [`crate::after`].
+    #[serde(default)]
+    pub run_after: Option<PathBuf>,
+    /// Its arguments, with `{file}` for the file; without one, the file comes last.
+    #[serde(default)]
+    pub run_after_args: Vec<String>,
     /// Answer devices on the local network (a phone) on `remote_port`, after a password.
     #[serde(default)]
     pub remote_access: bool,
@@ -647,6 +663,7 @@ impl Settings {
             sort_by_category: true,
             category_dirs: BTreeMap::new(),
             temp_dir: None,
+            if_exists: Default::default(),
             seed_ratio: default_seed_ratio(),
             upload_limit: 0,
             torrent_port: default_torrent_port(),
@@ -690,10 +707,14 @@ impl Settings {
             video_sponsorblock: false,
             video_default: VideoDefault::default(),
             video_metadata: true,
+            video_name: String::new(),
+            ytdlp_nightly: false,
             video_cookie_file: None,
             extract_archives: false,
             extract_then_trash: false,
             archive_passwords: Vec::new(),
+            run_after: None,
+            run_after_args: Vec::new(),
             remote_access: false,
             remote_port: default_remote_port(),
             remote_password_hash: String::new(),
@@ -806,6 +827,9 @@ impl Settings {
         if let Some(p) = &patch.proxy {
             p.validate()?;
         }
+        if patch.if_exists == Some(crate::IfExists::Skip) {
+            bail!("skipping can only be asked for with a download: a setting would have the browser's downloads vanish. Use number, ask or replace");
+        }
         for t in patch.torrent_trackers.iter().flatten().map(|t| t.trim()).filter(|t| !t.is_empty()) {
             let ok = url::Url::parse(t).is_ok_and(|u| matches!(u.scheme(), "udp" | "http" | "https") && u.host_str().is_some());
             if !ok {
@@ -816,6 +840,10 @@ impl Settings {
             bail!("that is more than 100 trackers: every torrent would ask each of them");
         }
         patch.archive_passwords.iter().flatten().try_for_each(|p| check_archive_password(p))?;
+        if patch.run_after.is_some() || patch.run_after_args.is_some() {
+            let args = patch.run_after_args.as_ref().unwrap_or(&self.run_after_args);
+            crate::after::check(patch.run_after.as_deref().unwrap_or(std::path::Path::new("")), args)?;
+        }
         if let Some(s) = &patch.schedule {
             s.validate()?;
         }
@@ -862,6 +890,9 @@ impl Settings {
                 bail!("videos can be saved as {}, not {:?}", crate::media::CONTAINERS.join(", "), v.container);
             }
         }
+        if let Some(n) = patch.video_name.as_deref().filter(|n| !n.trim().is_empty()) {
+            crate::media::name_preview(n).map_err(|e| anyhow::anyhow!("the names of videos: {e}"))?;
+        }
         if let Some(rs) = &patch.rules {
             let queues = patch.queues.as_ref().unwrap_or(&self.queues);
             crate::rules::validate(rs, |q| q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q))?;
@@ -903,6 +934,9 @@ impl Settings {
         }
         if let Some(v) = patch.temp_dir {
             self.temp_dir = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.if_exists {
+            self.if_exists = v;
         }
         if let Some(v) = patch.seed_ratio.filter(|v| v.is_finite()) {
             self.seed_ratio = v;
@@ -1032,6 +1066,12 @@ impl Settings {
         if let Some(v) = patch.video_metadata {
             self.video_metadata = v;
         }
+        if let Some(v) = &patch.video_name {
+            self.video_name = v.trim().to_string();
+        }
+        if let Some(v) = patch.ytdlp_nightly {
+            self.ytdlp_nightly = v;
+        }
         if let Some(v) = patch.video_cookie_file {
             self.video_cookie_file = (!v.as_os_str().is_empty()).then_some(v);
         }
@@ -1048,6 +1088,12 @@ impl Settings {
                     self.archive_passwords.push(p);
                 }
             }
+        }
+        if let Some(v) = patch.run_after {
+            self.run_after = (!v.as_os_str().is_empty()).then_some(v);
+        }
+        if let Some(v) = patch.run_after_args {
+            self.run_after_args = v.into_iter().filter(|a| !a.is_empty()).collect();
         }
         if let Some(v) = patch.remote_access {
             self.remote_access = v;
@@ -1127,6 +1173,8 @@ pub struct SettingsPatch {
     /// The temporary folder; an empty path goes back to the default.
     #[serde(default)]
     pub temp_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub if_exists: Option<crate::IfExists>,
     #[serde(default)]
     pub seed_ratio: Option<f64>,
     #[serde(default)]
@@ -1220,6 +1268,11 @@ pub struct SettingsPatch {
     pub video_default: Option<VideoDefault>,
     #[serde(default)]
     pub video_metadata: Option<bool>,
+    /// An empty one for the usual name.
+    #[serde(default)]
+    pub video_name: Option<String>,
+    #[serde(default)]
+    pub ytdlp_nightly: Option<bool>,
     /// The cookies file for video sites; an empty path for none.
     #[serde(default)]
     pub video_cookie_file: Option<PathBuf>,
@@ -1230,6 +1283,11 @@ pub struct SettingsPatch {
     /// All of them: one left out is forgotten.
     #[serde(default)]
     pub archive_passwords: Option<Vec<String>>,
+    /// The program to run for each finished download; an empty path for none.
+    #[serde(default)]
+    pub run_after: Option<PathBuf>,
+    #[serde(default)]
+    pub run_after_args: Option<Vec<String>>,
     #[serde(default)]
     pub remote_access: Option<bool>,
     #[serde(default)]

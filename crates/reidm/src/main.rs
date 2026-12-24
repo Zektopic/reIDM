@@ -27,6 +27,61 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// What `reidm add` can want of a video besides its format. Any of these says that it is one.
+#[derive(clap::Args)]
+#[group(multiple = true, conflicts_with_all = ["no_video", "checksum", "mirror"])]
+struct VideoArgs {
+    /// Only the part of the video from here (`1:20`, `1:02:03`, or seconds). Needs ffmpeg.
+    #[arg(long, value_name = "TIME")]
+    from: Option<String>,
+    /// Only the part of the video up to here.
+    #[arg(long, value_name = "TIME")]
+    to: Option<String>,
+    /// Cut the part exactly there, which makes it anew: slow. Without it, the part can begin some
+    /// seconds early.
+    #[arg(long)]
+    exact: bool,
+    /// The video, and each of its chapters as a file, in a folder beside it. Needs ffmpeg.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact"])]
+    chapters: bool,
+    /// Not the video: only the picture that stands for it.
+    #[arg(long, conflicts_with_all = ["from", "to", "exact", "chapters", "video"])]
+    picture: bool,
+    /// How to name the file: text with {title}, {artist}, {channel}, {track}, {album}, {date},
+    /// {quality}, {site} and {id} in it. Without it, as set in Options (`reidm options video_name`).
+    #[arg(long, value_name = "TEMPLATE", conflicts_with = "output")]
+    name: Option<String>,
+}
+
+impl VideoArgs {
+    /// The fields of `media` that say so; none when nothing was asked for.
+    fn media(&self) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let mut m = serde_json::Map::new();
+        match reidm_core::cut::Part::typed(self.from.as_deref().unwrap_or(""), self.to.as_deref().unwrap_or(""), self.exact)? {
+            Some(p) => {
+                m.insert("part".into(), serde_json::to_value(p)?);
+            }
+            None if self.exact => bail!("--exact is about a part of the video: say which with --from and --to"),
+            None => {}
+        }
+        if self.chapters {
+            m.insert("chapters".into(), true.into());
+        }
+        if self.picture {
+            m.insert("quality".into(), "picture".into());
+        }
+        if let Some(n) = &self.name {
+            reidm_core::media::name_preview(n)?;
+            m.insert("name".into(), n.as_str().into());
+        }
+        Ok(m)
+    }
+
+    fn any(&self) -> bool {
+        self.from.is_some() || self.to.is_some() || self.exact || self.name.is_some() || self.chapters || self.picture
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the background service the browser extension talks to.
@@ -94,6 +149,13 @@ enum Cmd {
         /// `--checksum` it goes on where the first stopped, without it from the beginning.
         #[arg(long, value_name = "URL", conflicts_with = "video")]
         mirror: Vec<String>,
+        /// When a file of that name is there already: `number` the new one, `ask` in the window,
+        /// `replace` the old one once the new one is whole, or `skip` the download. Without it, as set
+        /// in Options.
+        #[arg(long, value_name = "HOW", conflicts_with = "video", value_parser = |s: &str| reidm_core::IfExists::from_name(s).ok_or("use number, ask, replace or skip"))]
+        if_exists: Option<reidm_core::IfExists>,
+        #[command(flatten)]
+        of_video: VideoArgs,
     },
     /// What to do once every download is done: `none`, `exit`, `sleep`, `hibernate` or
     /// `shutdown`. Without one, says what is set. Lasts until reIDM stops; there is a minute's
@@ -268,13 +330,14 @@ enum Cmd {
         /// `on` or `off`.
         action: Option<String>,
     },
-    /// The queues: list them, start or stop one now, make, change or delete one, or move a
-    /// download into one. Without a queue, `start` and `stop` mean *Download Later*.
+    /// The queues: list them, start or stop one now, make, change or delete one, move a download
+    /// into one, or change the order downloads start in. Without a queue, `start` and `stop` mean *Download Later*.
     Queue {
-        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete` or `move`.
+        /// `list` (the default), `start`, `stop`, `new`, `set`, `delete`, `move` or `order`.
         action: Option<String>,
         /// The queue's name or number (`new`: its name); `move`: the download's number, then
-        /// the queue (`none` for no queue).
+        /// the queue (`none` for no queue); `order`: the download's number, then `top`, `up`, `down`,
+        /// `bottom`, `before OTHER` or `after OTHER`.
         args: Vec<String>,
         /// `new`/`set`: start the queue at this time of day (HH:MM); `off` for no start time.
         #[arg(long)]
@@ -417,6 +480,18 @@ enum Cmd {
         #[arg(long)]
         on: bool,
     },
+    /// The headers a download is asked with: show them, `set` some from standard input (`Name: value`
+    /// lines, or a request copied as cURL from the browser's developer tools), or `remove` one. What
+    /// the secret ones say is not shown.
+    Headers {
+        /// The download's number, as `reidm list` shows it.
+        id: u64,
+        /// `list`, `set` or `remove`.
+        #[arg(default_value = "list")]
+        action: String,
+        /// For `remove`: the header's name.
+        name: Option<String>,
+    },
     /// Give an unfinished download a new address for the same file (an expired link, a mirror).
     Refresh {
         /// The download's number, as `reidm list` shows it.
@@ -458,6 +533,27 @@ enum Cmd {
         /// Queue everything that was found.
         #[arg(long)]
         add: bool,
+    },
+    /// A whole folder, from a server's "Index of" page or an ftp:// address: list the files in it and
+    /// in its folders, or download them into the same folders.
+    Folder {
+        /// The folder's address.
+        url: String,
+        /// How many folders further down to go; 0 for this folder's own files only.
+        #[arg(long, default_value_t = reidm_core::listing::DEPTH)]
+        depth: u32,
+        /// Download everything that was found.
+        #[arg(long)]
+        add: bool,
+        /// With `--add`: where to make the folder (default: reIDM's download folder).
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+        /// With `--add`: put them in the scheduled queue without starting.
+        #[arg(long)]
+        later: bool,
+        /// With `--add`: put them in this queue (its name or number) without starting.
+        #[arg(long, value_name = "QUEUE")]
+        queue: Option<String>,
     },
     /// List downloads known to the daemon.
     List,
@@ -687,8 +783,10 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
         return Ok(());
     };
     let now = all.get(name).with_context(|| format!("there is no option {name:?}; `reidm options` lists them"))?;
+    // A name template says more by an example.
+    let example = |v: &serde_json::Value| v.as_str().filter(|_| name == "video_name").and_then(|n| reidm_core::media::name_preview(n).ok()).map(|p| format!("   (such as: {p})")).unwrap_or_default();
     if words.is_empty() {
-        println!("{name} = {}", shown(now));
+        println!("{name} = {}{}", shown(now), example(now));
         return Ok(());
     }
     let value = option_value(now, words)?;
@@ -698,7 +796,7 @@ async fn options_command(name: Option<&str>, words: &[String]) -> Result<()> {
     if after.get(name) == Some(now) && value != *now {
         bail!("{name} can't be set like this; it is still {}", shown(now));
     }
-    println!("{name} = {}", shown(&after[name]));
+    println!("{name} = {}{}", shown(&after[name]), example(&after[name]));
     Ok(())
 }
 
@@ -1209,7 +1307,14 @@ async fn queue_command(action: &str, args: &[String], edit: QueueEdit) -> Result
                 None => println!("download #{id} is in no queue now"),
             }
         }
-        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete or move"),
+        "order" => {
+            let (Some(id), Some(to)) = (first, args.get(1)) else { bail!("`reidm queue order DOWNLOAD top|up|down|bottom`, or `before OTHER` or `after OTHER`") };
+            let number = |s: &str| s.parse::<u64>().map_err(|_| anyhow::anyhow!("{s:?} is not a download number"));
+            let target = args.get(2).map(|t| number(t)).transpose()?;
+            api_post_empty(&format!("/api/downloads/{}/move", number(id)?), serde_json::json!({ "to": to, "target": target })).await?;
+            println!("download #{id} moved {to}{}", target.map(|t| format!(" #{t}")).unwrap_or_default());
+        }
+        other => bail!("unknown `reidm queue {other}`: use list, start, stop, new, set, delete, move or order"),
     }
     Ok(())
 }
@@ -1629,11 +1734,11 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Add { checksum: Some(_), video: Some(_), .. } => bail!("--checksum is for files; a video's file is made by yt-dlp, and has no published checksum to check"),
-        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, .. } if checksum.is_some() || !mirror.is_empty() => {
+        Cmd::Add { urls, referer, output, later, queue, video: None, checksum, mirror, if_exists, .. } if checksum.is_some() || !mirror.is_empty() => {
             let queue = queue_number(queue.as_deref()).await?;
             let [url] = urls.as_slice() else { bail!("--checksum and --mirror make sense for a single address only") };
             let sum = checksum.map(|s| reidm_core::Checksum::parse(&s)).transpose()?;
-            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror });
+            let body = serde_json::json!({ "url": url, "referer": referer, "filename": output, "later": later, "queue": queue, "checksum": sum, "mirrors": mirror, "if_exists": if_exists });
             let v = api_post("/api/downloads", body).await?;
             report_batch(&serde_json::json!({ "results": [{ "url": url, "outcome": v["outcome"] }] }));
         }
@@ -1652,15 +1757,20 @@ async fn main() -> Result<()> {
                 None => println!("when everything is done: {action}"),
             }
         }
-        Cmd::Add { urls, referer, output, later, queue, video: Some(format), .. } => {
-            let (format, urls) = format_and_pages(format, urls)?;
+        Cmd::Add { urls, referer, output, later, queue, video, of_video, .. } if video.is_some() || of_video.any() => {
+            let (format, urls) = format_and_pages(video.unwrap_or_default(), urls)?;
+            let mut more = of_video.media()?;
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
             }
             let media = match format.as_str() {
-                "" => serde_json::json!(true),
-                f if reidm_core::valid_format(f) => serde_json::json!({ "format": f }),
+                "" if more.is_empty() => serde_json::json!(true),
+                "" => more.into(),
+                f if reidm_core::valid_format(f) => {
+                    more.insert("format".into(), f.into());
+                    more.into()
+                }
                 f => bail!("not a yt-dlp format selector: {f:?}"),
             };
             let mut results = Vec::new();
@@ -1674,7 +1784,7 @@ async fn main() -> Result<()> {
             }
             report_batch(&serde_json::json!({ "results": results }));
         }
-        Cmd::Add { urls, referer, output, later, queue, video: None, no_video, .. } => {
+        Cmd::Add { urls, referer, output, later, queue, no_video, if_exists, .. } => {
             let queue = queue_number(queue.as_deref()).await?;
             if output.is_some() && urls.len() > 1 {
                 bail!("--output only makes sense for a single URL");
@@ -1697,7 +1807,7 @@ async fn main() -> Result<()> {
             }
             // `referer` applies to the whole batch; `output` (a file name) is only meaningful
             // for one URL.
-            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue });
+            let mut body = serde_json::json!({ "urls": urls, "later": later, "queue": queue, "if_exists": if_exists });
             if let Some(r) = referer {
                 body["referer"] = serde_json::Value::String(r);
             }
@@ -2068,6 +2178,35 @@ async fn main() -> Result<()> {
             feed_command(action.as_deref().unwrap_or("list"), &args, FeedEdit { name, include, exclude, every, queue, dir, take_existing, off, on }).await?
         }
         Cmd::Queue { action, args, start, stop, days, limit, at_once } => queue_command(action.as_deref().unwrap_or("list"), &args, QueueEdit { start, stop, days, limit, at_once }).await?,
+        Cmd::Headers { id, action, name } => {
+            let path = format!("/api/downloads/{id}/headers");
+            let list = || async { anyhow::Ok(serde_json::from_str::<Vec<reidm_core::headers::Shown>>(&api_get(&path).await?)?) };
+            match action.as_str() {
+                "list" | "ls" => {
+                    for h in list().await? {
+                        println!("{}: {}", h.name, h.value.as_deref().unwrap_or("(secret)"));
+                    }
+                }
+                // Never as arguments: other users can read a command line.
+                "set" => {
+                    let text = read_input("-")?;
+                    api_post_empty(&path, serde_json::json!({ "paste": text })).await?;
+                    println!("#{id}: set");
+                }
+                "remove" | "rm" => {
+                    let name = name.context("which one? reidm headers ID remove NAME")?;
+                    let (mut all, had) = (list().await?, name.to_ascii_lowercase());
+                    let n = all.len();
+                    all.retain(|h| h.name.to_ascii_lowercase() != had);
+                    if all.len() == n {
+                        bail!("#{id} is not asked with {name}; `reidm headers {id}` lists what it is");
+                    }
+                    api_post_empty(&path, serde_json::json!({ "headers": all })).await?;
+                    println!("#{id}: {name} removed");
+                }
+                other => bail!("{other:?}: use list, set or remove"),
+            }
+        }
         Cmd::Refresh { id, url } => {
             api_post_empty(&format!("/api/downloads/{id}/refresh"), serde_json::json!({ "url": url })).await?;
             println!("download #{id} continues from {url}");
@@ -2152,6 +2291,28 @@ async fn main() -> Result<()> {
                 println!("queueing {} file(s)…", urls.len());
                 let v = api_post("/api/downloads/batch", serde_json::json!({ "urls": urls })).await?;
                 report_batch(&v);
+            }
+        }
+        Cmd::Folder { url, depth, add, dir, later, queue } => {
+            let queue = queue_number(queue.as_deref()).await?;
+            eprintln!("looking into {url} …");
+            let v = api_call(reqwest::Method::POST, "/api/folder", Some(serde_json::json!({ "url": url, "depth": depth })), Duration::from_secs(300)).await?;
+            let f: reidm_core::listing::FolderFiles = serde_json::from_str(&v).context("decoding the daemon's reply")?;
+            for x in &f.files {
+                println!("{:>12}  {}/{}", x.size.map_or("-".into(), human), x.folder, x.filename);
+            }
+            eprintln!("{} file(s) in {} folder(s)", f.files.len(), f.folders);
+            if f.skipped > 0 {
+                eprintln!("{} folder(s) could not be read, or show a page of their own", f.skipped);
+            }
+            if let Some(why) = &f.stopped {
+                eprintln!("these are not all of them: {why}");
+            }
+            if add && !f.files.is_empty() {
+                let items: Vec<serde_json::Value> = f.files.iter().map(|x| serde_json::json!({ "url": x.url, "folder": x.folder })).collect();
+                // Where this command was given, not where the service runs.
+                let dir = dir.map(std::path::absolute).transpose()?;
+                report_batch(&api_post("/api/downloads/batch", serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": queue })).await?);
             }
         }
         Cmd::List => {
@@ -2291,6 +2452,24 @@ mod tests {
         }
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done", "shutdown"]).unwrap().cmd, Cmd::WhenDone { action: Some(a) } if a == "shutdown"));
         assert!(matches!(Cli::try_parse_from(["reidm", "when-done"]).unwrap().cmd, Cmd::WhenDone { action: None }));
+    }
+
+    #[test]
+    fn a_part_of_a_video_is_asked_for_by_its_times() {
+        let read = |args: &[&str]| match Cli::try_parse_from(["reidm", "add", "https://youtu.be/x"].iter().chain(args)) {
+            Ok(Cli { cmd: Cmd::Add { of_video, .. }, .. }) => of_video.any().then(|| of_video.media().map(serde_json::Value::from)),
+            Ok(_) => panic!("not an add"),
+            Err(_) => None,
+        };
+        assert_eq!(read(&["--from", "80", "--to", "3:05"]).unwrap().unwrap(), serde_json::json!({ "part": { "from": "1:20", "to": "3:05" } }));
+        assert_eq!(read(&["--to", "5", "--exact"]).unwrap().unwrap(), serde_json::json!({ "part": { "to": "0:05", "exact": true } }));
+        assert_eq!(read(&["--chapters"]).unwrap().unwrap(), serde_json::json!({ "chapters": true }));
+        assert_eq!(read(&["--picture"]).unwrap().unwrap(), serde_json::json!({ "quality": "picture" }));
+        assert!(read(&["--chapters", "--picture"]).is_none() && read(&["--chapters", "--from", "1"]).is_none());
+        assert_eq!(read(&["--name", "{artist} - {title}"]).unwrap().unwrap(), serde_json::json!({ "name": "{artist} - {title}" }));
+        assert!(read(&["--name", "../{title}"]).unwrap().is_err() && read(&["--name", "{title}", "-o", "a.mp4"]).is_none());
+        assert!(read(&["--from", "3:05", "--to", "80"]).unwrap().is_err() && read(&["--exact"]).unwrap().is_err());
+        assert!(read(&[]).is_none() && read(&["--from", "1", "--no-video"]).is_none());
     }
 
     #[test]

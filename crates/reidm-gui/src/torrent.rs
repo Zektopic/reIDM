@@ -115,7 +115,7 @@ impl TorrentWindow {
                 });
             }
             ui.horizontal(|ui| {
-                let hint = "magnet:?xt=urn:btih:…  or the address of a .torrent file";
+                let hint = "magnet:?xt=urn:btih:…, an info hash, or the address of a .torrent file";
                 match &self.file {
                     Some((name, _)) => {
                         ui.label(RichText::new(format!("File: {name}")).strong());
@@ -143,7 +143,7 @@ impl TorrentWindow {
             if self.inspecting.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(if self.file.is_none() && self.url.trim_start().starts_with("magnet:") {
+                    ui.label(if self.file.is_none() && (self.url.trim_start().starts_with("magnet:") || reidm_core::torrent::magnet_of_hash(&self.url).is_some()) {
                         "Asking peers for the torrent's contents… (for a magnet link this can take a minute)"
                     } else {
                         "Reading the torrent…"

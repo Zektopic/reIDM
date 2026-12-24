@@ -142,7 +142,8 @@ Right-click it › **Open containing folder**. Options › Folders changes the f
 
 ### Why is the file called `name (1).zip`?
 
-There was already a `name.zip` that reIDM didn't make. It never replaces such a file.
+There was already a `name.zip` that reIDM didn't make. It doesn't replace such a file unless you say so:
+see [a file of that name is there already](USER_GUIDE.md#a-file-of-that-name-is-there-already).
 
 ### The site needs a name and password
 
@@ -184,7 +185,8 @@ macOS: `brew install ffmpeg`. On Debian and Ubuntu: `sudo apt install ffmpeg`.
 ### Videos worked yesterday and now fail
 
 YouTube changes often, and yt-dlp follows, usually within days. reIDM looks for a new yt-dlp once a day; to
-have it look now: Options › Downloads › *Videos* › **Update now**, where the versions are too.
+have it look now: Options › Downloads › *Videos* › **Update now**, where the versions are too. If that doesn't
+help, Options › Advanced › *Use yt-dlp's nightly builds* gets the fix sooner.
 [What the errors mean](TROUBLESHOOTING.md#downloads).
 
 ## Torrents
@@ -216,6 +218,8 @@ when you download from it, and gives them to reIDM on your computer.
 
 No. It marks each file as coming from the internet, as browsers do, so Windows and macOS warn you before
 a program runs. Your antivirus sees the files as usual.
+To have a scanner of your own look at each file, set it as
+[the program run after each download](USER_GUIDE.md#a-program-after-each-download).
 
 ## Looking after reIDM
 

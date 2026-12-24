@@ -135,6 +135,10 @@ pub struct Item {
     pub extracted: Option<reidm_core::extract::Extraction>,
     /// Its file is on its way to another folder, or didn't get there.
     pub moving: Option<reidm_core::Relocation>,
+    /// The file that had its name already, while nobody has said what to do about it.
+    pub there: Option<reidm_core::Existing>,
+    /// What the program run after each download had against this one.
+    pub program_said: Option<String>,
     // Worked out once when the row arrives, not on every frame: the list is filtered, sorted and
     // counted by these, and with tens of thousands of rows the allocations add up.
     name: String,
@@ -199,6 +203,10 @@ struct RowWire {
     extracted: Option<reidm_core::extract::Extraction>,
     #[serde(default)]
     moving: Option<reidm_core::Relocation>,
+    #[serde(default)]
+    there: Option<reidm_core::Existing>,
+    #[serde(default)]
+    program_said: Option<String>,
 }
 
 /// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`.
@@ -245,6 +253,8 @@ impl From<RowWire> for Item {
             retry_at: w.retry_at,
             extracted: w.extracted,
             moving: w.moving,
+            there: w.there,
+            program_said: w.program_said,
         }
     }
 }
@@ -344,6 +354,7 @@ impl Item {
                 (c.next().map(|f| format!("{}{}…", f.to_uppercase(), c.as_str())).unwrap_or_default(), String::new())
             }
             Status::Failed(e) => (self.status.label().to_string(), e.clone()),
+            Status::Done if self.program_said.is_some() => (tr("Problem reported").into(), self.program_said.clone().unwrap_or_default()),
             s => (s.label().to_string(), String::new()),
         }
     }
@@ -627,6 +638,13 @@ pub struct Settings {
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
+impl Settings {
+    /// How videos are named, as set in Options; empty for the usual.
+    pub fn video_name(&self) -> String {
+        self.rest.get("video_name").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+    }
+}
+
 /// The knobs one performance preset sets, as `GET /api/settings` lists them.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 pub struct Profile {
@@ -814,6 +832,9 @@ pub struct Found {
     pub size: Option<u64>,
     #[serde(default)]
     pub found_on: String,
+    /// Of a whole folder: the folder it goes into, under the one files are saved to.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// How long ago a unix timestamp was, for the "Last Try" column.

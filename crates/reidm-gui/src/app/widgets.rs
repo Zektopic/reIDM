@@ -35,6 +35,32 @@ pub(super) fn folder_row(ui: &mut egui::Ui, width: f32, to: &mut SaveTo, recent:
     browse
 }
 
+/// *Download later*: into *Download Later* when there are no other queues; else into the one chosen last,
+/// or any other from the menu. The number of the queue, once a button was pressed.
+pub(super) fn later_buttons(ui: &mut egui::Ui, named: &[(u32, String)], last: Option<u32>) -> Option<u32> {
+    let mut into = None;
+    if named.is_empty() {
+        if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new(tr("Download later"))).on_hover_text("Add to the scheduled queue without starting").clicked() {
+            into = Some(1);
+        }
+        return into;
+    }
+    // One deleted since is not offered.
+    let (id, name) = named.iter().find(|(id, _)| Some(*id) == last).map_or((1, tr("Download Later")), |(id, name)| (*id, name.as_str()));
+    if ui.button(crate::i18n::trf("Download later: {name}", &[("name", name)])).on_hover_text("Add to this queue without starting").clicked() {
+        into = Some(id);
+    }
+    ui.menu_button(tr("Download later…"), |ui| {
+        for (id, name) in std::iter::once((1, tr("Download Later"))).chain(named.iter().map(|(id, name)| (*id, name.as_str()))) {
+            if ui.button(name).clicked() {
+                into = Some(id);
+                ui.close();
+            }
+        }
+    });
+    into
+}
+
 /// Under a folder: how much room is there (`(free, kept free)`, once known), and in its place
 /// that `needs` bytes don't fit.
 pub(super) fn room_line(ui: &mut egui::Ui, p: &Palette, room: Option<(u64, u64)>, needs: u64) {

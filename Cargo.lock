@@ -4828,6 +4828,8 @@ version = "0.32.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "brotli",
+ "brotli-decompressor",
  "chrono",
  "directories",
  "flate2",

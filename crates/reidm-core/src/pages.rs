@@ -125,8 +125,8 @@ pub fn default_media(s: &Settings) -> Media {
     Media { format, container: Some(v.container.clone()).filter(|c| !c.is_empty()), ..Default::default() }
 }
 
-/// What to ask yt-dlp for, for a quality by its name: `best`, a height (`720` or `720p`), or the sound
-/// alone as `mp3` (also `audio`), `m4a`, `opus` or `flac`.
+/// What to ask yt-dlp for, for a quality by its name: `best`, a height (`720` or `720p`), the sound
+/// alone as `mp3` (also `audio`), `m4a`, `opus` or `flac`, or `picture`, the one that stands for the video.
 pub fn media_for(quality: &str, s: &Settings) -> Result<Media> {
     let q = quality.trim().to_ascii_lowercase();
     // The codec and container that are set count for a height too: they are what plays.
@@ -137,10 +137,11 @@ pub fn media_for(quality: &str, s: &Settings) -> Result<Media> {
         // The web's own sound is M4A nearly everywhere: taken as it is, not made again.
         "m4a" => sound(media::audio_selector("m4a")),
         "audio" => media_for("mp3", s)?,
+        "picture" => Media { picture_only: true, ..sound(media::BEST.into()) },
         a if media::AUDIO_FORMATS.contains(&a) => Media { audio: Some(q.clone()), ..sound(media::audio_selector(a)) },
         h => match h.trim_end_matches('p').parse::<u32>() {
             Ok(h) if (100..=8640).contains(&h) => video(media::selector(Some(h), s.video_default.codec)),
-            _ => bail!("a video's quality is \"best\", a height such as \"720\", or \"mp3\", \"m4a\", \"opus\" or \"flac\" for its sound alone, not {quality:?}"),
+            _ => bail!("a video's quality is \"best\", a height such as \"720\", or \"mp3\", \"m4a\", \"opus\" or \"flac\" for its sound alone, or \"picture\", not {quality:?}"),
         },
     })
 }

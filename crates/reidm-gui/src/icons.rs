@@ -130,6 +130,13 @@ pub fn clock(p: &Painter, r: Rect, color: Color32) {
     p.line_segment([c, Pos2::new(c.x + r.width() * 0.16, c.y + r.width() * 0.06)], s);
 }
 
+/// The colour of the clock of a named queue, by its number: *Download Later*'s is the plain one.
+/// Alike in light and dark, and apart for most eyes that see few colours; the name is on hover.
+pub fn queue_color(queue: u32) -> Color32 {
+    const C: [Color32; 6] = [Color32::from_rgb(230, 140, 0), Color32::from_rgb(40, 140, 220), Color32::from_rgb(200, 90, 160), Color32::from_rgb(0, 160, 120), Color32::from_rgb(150, 110, 220), Color32::from_rgb(200, 80, 50)];
+    C[queue as usize % C.len()]
+}
+
 /// List lines with a play triangle: "start the scheduled queue".
 pub fn queue_start(p: &Painter, r: Rect, color: Color32) {
     queue_lines(p, r, color);
