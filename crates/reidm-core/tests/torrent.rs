@@ -117,11 +117,42 @@ async fn a_torrent_downloads_from_a_peer_seeds_and_is_removed_with_its_files() {
     assert_eq!((t.files.len(), t.files[0].size, t.files[0].done), (1, 2_000_000, 2_000_000));
     assert!(t.seeding, "a finished torrent goes on sharing (share ratio 1.0 by default)");
 
+    #[cfg(target_os = "linux")]
+    assert!(open(&it.path), "shared from it");
     m.set_seeding(id, false).await.unwrap();
     assert!(!m.get(id).unwrap().torrent.unwrap().seeding);
+    #[cfg(target_os = "linux")]
+    wait_for("its file to be closed", || !open(&it.path)).await;
 
     m.remove(id, true);
     wait_for("its file to go", || !it.path.exists()).await;
+}
+
+/// Whether this process has `path` open.
+#[cfg(target_os = "linux")]
+fn open(path: &std::path::Path) -> bool {
+    std::fs::read_dir("/proc/self/fd").unwrap().flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|p| p == path))
+}
+
+/// A finished torrent that isn't shared is let go of: a program from it can be started, and it can still
+/// be shared after all.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_torrents_files_are_not_kept_open() {
+    let dir = tmp("closed");
+    std::fs::create_dir_all(dir.join("seeder")).unwrap();
+    std::fs::write(dir.join("seeder").join("tool.run"), [b"#!/bin/sh\nexit 7\n#".to_vec(), vec![b'x'; 300_000]].concat()).unwrap();
+    let (bytes, hash, peer, _seeder) = seed(&dir.join("seeder").join("tool.run")).await;
+    let m = quiet_manager(&dir);
+    let id = m.add(from_peer(&dir, "t", &bytes, &hash, &peer)).unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done);
+    wait_for("its file to be closed", || !open(&it.path)).await;
+    m.update_settings(SettingsPatch { seed_ratio: Some(-1.0), ..Default::default() }).unwrap();
+    m.set_seeding(id, true).await.unwrap();
+    wait_for("it to be shared again", || m.get(id).unwrap().torrent.unwrap().seeding && open(&it.path)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(m.get(id).unwrap().torrent.unwrap().seeding, "and it stays so");
 }
 
 #[test]

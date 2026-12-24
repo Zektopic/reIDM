@@ -496,6 +496,7 @@ impl Manager {
                         let _ = bounded(s.unpause(&h)).await;
                     }
                 }
+                Some((Status::Done, false)) => let_go(s, &h).await,
                 Some(_) => {
                     if !h.is_paused() {
                         let _ = bounded(s.pause(&h)).await;
@@ -713,7 +714,7 @@ impl Manager {
                 // 0: not at all; above 0: until that ratio; below 0: for as long as reIDM runs.
                 let seed = self.0.settings.lock().unwrap().seed_ratio != 0.0;
                 if !seed {
-                    let _ = bounded(s.pause(&handle)).await;
+                    let_go(&s, &handle).await;
                 }
                 if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
                     t.seeding = seed;
@@ -977,10 +978,10 @@ impl Manager {
             }
             None => return Ok(()),
         };
-        if on {
+        if !on {
+            let_go(&s, &h).await;
+        } else if h.is_paused() {
             unpause(&s, &h).await?;
-        } else {
-            pause(&s, &h).await?;
         }
         if let Some(t) = self.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
             t.seeding = on;
@@ -1409,7 +1410,7 @@ async fn watch_seeding(me: std::sync::Weak<Inner>, session: std::sync::Weak<Sess
             let st = h.stats();
             // Finished, says the list, and yet it downloads: its files changed under it.
             if !st.finished && matches!(st.state, librqbit::TorrentStatsState::Live) {
-                let _ = bounded(s.pause(&h)).await;
+                let_go(&s, &h).await;
                 m.stop_sharing(id, "its files are no longer what was downloaded");
                 continue;
             }
@@ -1432,7 +1433,7 @@ async fn watch_seeding(me: std::sync::Weak<Inner>, session: std::sync::Weak<Sess
                 changed = true;
             }
             if let Some(why) = enough {
-                let _ = bounded(s.pause(&h)).await;
+                let_go(&s, &h).await;
                 if let Some(t) = m.0.db.lock().unwrap().items.get_mut(&id).and_then(|i| i.torrent.as_mut()) {
                     t.seeding = false;
                     t.peers = 0;
@@ -1498,11 +1499,13 @@ async fn unpause(s: &Arc<Session>, h: &Arc<librqbit::ManagedTorrent>) -> Result<
     }
 }
 
-/// Pause torrent `h`; one that was paused in this very moment is.
-async fn pause(s: &Arc<Session>, h: &Arc<librqbit::ManagedTorrent>) -> Result<()> {
-    match bounded(s.pause(h)).await {
-        Err(e) if !h.is_paused() => Err(e),
-        _ => Ok(()),
+/// Take a finished torrent that is no longer shared out of the engine; its files stay. Paused there it
+/// would keep them open for writing: a program among them could then not be started, and others not be
+/// opened by programs that want them to themselves. Shared again, they are checked once more.
+async fn let_go(s: &Arc<Session>, h: &Arc<librqbit::ManagedTorrent>) {
+    if let Err(e) = bounded(s.delete(librqbit::api::TorrentIdOrHash::Id(h.id()), false)).await {
+        tracing::warn!("a finished torrent stays open: {e:#}");
+        let _ = bounded(s.pause(h)).await;
     }
 }
 
@@ -1589,8 +1592,11 @@ mod tests {
         let h = m.session().await.unwrap().add_torrent(AddTorrent::from_bytes(made.as_bytes().unwrap()), Some(opts)).await.unwrap().into_handle().unwrap();
         let id = m.add_with(crate::Request { url: format!("magnet:?xt=urn:btih:{hash}"), ..Default::default() }, crate::AddOptions { later: true, ..Default::default() }).unwrap().id;
         assert_eq!(id, 1);
+        let file = d.join("a.torrent");
+        std::fs::write(&file, made.as_bytes().unwrap()).unwrap();
         if let Some(it) = m.0.db.lock().unwrap().items.get_mut(&id) {
             it.status = Status::Done;
+            it.request.torrent = Some(crate::TorrentRequest { file: Some(file), ..Default::default() });
             it.torrent = Some(TorrentStatus { info_hash: hash, seeding: true, ..Default::default() });
         }
         (m, d, h)
@@ -1629,8 +1635,11 @@ mod tests {
             assert!(Instant::now() < end, "still shared: {:?}", m.get(1).unwrap().torrent);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(h.is_paused() && m.get(1).unwrap().torrent.unwrap().seeded_secs >= 7200);
+        assert!(m.get(1).unwrap().torrent.unwrap().seeded_secs >= 7200);
+        let there = async |m: &Manager| Manager::handle(&m.session().await.unwrap(), &hash_hex(&h.info_hash())).is_some();
+        assert!(!there(&m).await, "the engine has let go of it");
         m.set_seeding(1, true).await.unwrap();
+        assert!(there(&m).await);
         assert_eq!(m.get(1).unwrap().torrent.unwrap().seeded_secs, 0);
         let _ = std::fs::remove_dir_all(&d);
     }

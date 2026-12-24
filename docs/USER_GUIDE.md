@@ -489,6 +489,8 @@ file's path in the torrent (`Extras/*`). Names that would leave out every file l
 as much as its own size (a *ratio* of 1.0), then stops: *Seeding · ratio 0.45 · 12 peers*.
 Right-click › **Stop seeding** or **Seed again** for one torrent; Options › Torrents for all (the
 port and the DHT are under *Advanced settings*):
+A torrent that isn't shared any more is let go of, so programs from it start and others can open its files; *Seed again*
+checks them once more first.
 
 | Option | |
 |---|---|
