@@ -42,6 +42,7 @@
     }
   };
 
+  const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
   const isHttp = (u) => /^https?:/i.test(u || '');
   const absolute = (u) => {
     try {
@@ -135,14 +136,14 @@
   /** Whether reIDM may act in this window at all. */
   const allowedHere = () => cap.capture && (!chrome.extension.inIncognitoContext || cap.captureIncognito);
 
-  /** reIDM declined, or could not be reached: do what the click would have done. The click is
+  /** reIDM declined, could not be reached, or isn't wanted: do what the click would have done. The click is
    *  replayed on the link rather than the address opened from the worker, because the replay
    *  carries the page as referrer, which download sites often check. Our own replay is
    *  untrusted, so the listener below lets it through. */
-  function handBack(a, href) {
+  function handBack(a, href, byHand = false) {
     // An extension just being unloaded may take the message and never answer it.
     const moment = new Promise((resolve) => setTimeout(resolve, 2000));
-    Promise.race([tell({ type: 'bypass', url: href }), moment])
+    Promise.race([tell({ type: 'bypass', url: href, byHand }), moment])
       .catch(() => {})
       .finally(() => {
         const target = (a.getAttribute('target') || '').toLowerCase();
@@ -214,21 +215,29 @@
       // A magnet link is a torrent for reIDM — the browser has nothing to do with one but hand
       // it to some other program. Alt+click, or the switch in Options, leaves it to that program.
       if (/^magnet:/i.test(href)) {
-        if (!cap.captureMagnets || ev.altKey || !plain || !allowedHere()) return;
+        if (!cap.captureMagnets || !plain || !allowedHere()) return;
         ev.preventDefault();
+        if (ev.altKey) return handBack(a, href, true);
         offer({ type: 'capture-link', url: href }, a);
         return;
       }
       if (!isHttp(href)) return;
-      // Alt+click means "let the browser have this one".
+      const file = listed(href) || listed(promisedName(a));
+      // Alt+click means "let the browser have this one": as a plain click on the link would. Its own idea
+      // of Alt+click is another: Firefox does nothing, and Chrome saves whatever the address answers, which
+      // behind a check of the browser or a "your download starts soon" page is that page. What isn't known
+      // to be a file (a picture, a page) stays Chrome's to save.
       if (ev.altKey) {
-        tell({ type: 'bypass', url: href }).catch(() => {});
-        return;
+        if (!plain || !allowedHere() || !(file || FIREFOX)) return void tell({ type: 'bypass', url: href, byHand: true }).catch(() => {});
+        ev.preventDefault();
+        return handBack(a, href, true);
       }
       if (!plain) return;
+      // The page is to be left alone, and so are its links to other sites, one that hides where it comes
+      // from included.
+      if (skippedHost(location.href) && noReferrer(a)) tell({ type: 'bypass', url: href }).catch(() => {});
       if (!allowedHere() || !cap.interceptClicks || !reidmUp || skippedHost(href) || skippedHost(location.href)) return;
-      const name = promisedName(a);
-      if (!listed(href) && !listed(name)) return;
+      if (!file) return;
 
       ev.preventDefault();
       offer({ type: 'capture-link', url: href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a) }, a);

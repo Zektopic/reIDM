@@ -144,7 +144,7 @@ function onlyKnown(options, known) {
  * unable to start a download; `held` is a record an earlier run left. Returns what was asked of
  * the browser and of reIDM.
  */
-async function runBackground(extension, { item, partial = false, refuse = null, restart = true, held = null, until }) {
+async function runBackground(extension, { item, options = {}, partial = false, refuse = null, restart = true, held = null, until }) {
   const did = { resumed: 0, downloads: [], erased: [], added: [], notified: [], local: {}, session: {} };
   if (held) did.local[`reidm-pending:${item.id}`] = { url: item.url, paused: true, instance: 'an earlier one', at: 0, ...held };
   const listed = new Map([[item.id, item]]);
@@ -185,7 +185,7 @@ async function runBackground(extension, { item, partial = false, refuse = null, 
       sendNativeMessage: async () => ({ ok: false }),
       onMessage: event(), onConnect: event(), onInstalled: event(), onStartup: event(),
     },
-    storage: { sync: storageArea({ askBeforeDownload: false }), local: storageArea(did.local), session: storageArea(did.session), onChanged: event() },
+    storage: { sync: storageArea({ askBeforeDownload: false, ...options }), local: storageArea(did.local), session: storageArea(did.session), onChanged: event() },
     downloads,
     cookies: {
       getAllCookieStores: async () => [{ id: 'firefox-default', tabIds: [1] }, { id: 'firefox-container-2', tabIds: [2] }],
@@ -258,6 +258,13 @@ async function downloadsTest(extension = path.resolve(path.dirname(fileURLToPath
 
   did = await runBackground(extension, { item: { ...file(), state: 'complete' }, until: () => false });
   check('a file that has already arrived is not fetched a second time', !did.added.length && !did.erased.length && !did.pending, did);
+
+  // Firefox says -1 until the server has answered.
+  const unknown = (d) => ({ ...file(), get totalBytes() { return this.looked++ < 2 ? -1 : d; }, looked: 0 });
+  did = await runBackground(extension, { item: unknown(5000), options: { minSizeKB: 100 }, until: settled });
+  check('smaller than the setting, which Firefox knows a moment later: left alone', !did.added.length && did.recent.setting === 'minSizeKB' && did.item.state === 'in_progress', did);
+  did = await runBackground(extension, { item: unknown(500000), options: { minSizeKB: 100 }, until: settled });
+  check('larger than the setting, which Firefox knows a moment later: taken', did.added.length === 1 && did.added[0].expect_size === 500000, did);
 
   // The background page stopped while it held a download, and starts again.
   const held = (paused) => ({ ...file(), state: 'interrupted', paused });

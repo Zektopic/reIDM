@@ -67,7 +67,9 @@
 //      reIDM, one at once, several through the grabber; a cookie that the browser keeps apart per site
 //      reaches reIDM from the site it was set under, and from no other; the dialog's folders and queues,
 //      and the grabber's queues; with "Only what I Alt+click" nothing else is taken; a link given by hand
-//      that the site refuses reIDM, and not the browser, is downloaded by the browser.
+//      that the site refuses reIDM, and not the browser, is downloaded by the browser; what stays with the
+//      browser keeps the name another extension gives it, is the file and not the page before it after an
+//      Alt+click, and follows the page's rules when its link hides the page; thousands of links at once.
 //
 // REIDM_PROMPT=1 turns on the browser's "Ask where to save each file" and runs checks 1–2 and
 // the dialog checks that end with reIDM taking the download;
@@ -185,6 +187,10 @@ const FILES = {
 };
 // Check 18.
 FILES['/files/model.safetensors'] = body(72 << 10, 41);
+FILES['/files/soon.zip'] = body(74 << 10, 44);
+FILES['/files/sorted.zip'] = body(76 << 10, 45);
+FILES['/files/own.zip'] = body(78 << 10, 46);
+FILES['/dl/hidden'] = body(80 << 10, 47);
 FILES['/mirror/rfa.zip'] = FILES['/files/rfa.zip'];
 /** Served a little at a time, so a download the extension pauses is really still unfinished. */
 const SLOW = { '/slow/a': body(600 << 10, 21), '/slow/b': body(700 << 10, 22), '/slow/lost': body(400 << 10, 33) };
@@ -238,6 +244,10 @@ const LINKS = `<!doctype html><html><head><title>links</title><style>a{display:b
 <a id="long" href="/files/model.safetensors">model.safetensors (a type with a long name)</a>
 <a id="titled" href="/get/titled.zip">titled.zip (the server calls it something else)</a>
 <button id="scripted" onclick="location.href = '/dl/next?scripted'">a download by script</button>
+<a id="soon" href="/soon/x.zip">x.zip (a page that starts the download)</a>
+<a id="sorted" href="/files/sorted.zip">sorted.zip (another extension names it)</a>
+<a id="hidden" rel="noreferrer" href="${OTHER}/dl/hidden">hidden (another site, no referrer)</a>
+<a id="nolength" href="/nolength">a small file that doesn't say its size</a>
 <a id="hash" href="/dl/${HASH}">a file kept under its checksum</a>
 <p id="before">Ten links: <a href="/files/n0.zip">n0</a> <a href="/files/n1.zip">n1</a></p>
 <p id="some"><a href="/files/n2.zip">n2</a>, <a href="/about">a page</a>, and http://127.0.0.1:${SITE_PORT}/files/n4.zip as text.</p>
@@ -469,6 +479,24 @@ const site = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return res.end('<!doctype html><title>Please sign in</title><h1 id="signin">Please sign in</h1>');
   }
+  if (u.pathname === '/soon/x.zip') {
+    // "Your download starts soon."
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end(`<!doctype html><title>soon</title><script>setTimeout(() => { location.href = '/files/soon.zip'; }, 500)</script>`);
+  }
+  if (u.pathname === '/nolength') {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="nolength.bin"' });
+    res.write(body(5000, 48));
+    return res.end(body(5000, 49));
+  }
+  if (u.pathname === '/api/live.mpd') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end('{}');
+  }
+  if (u.pathname === '/sound/short') {
+    res.writeHead(200, { 'Content-Type': 'audio/ogg', 'Content-Length': 9000 });
+    return res.end(body(9000, 50));
+  }
   if (u.pathname === '/post/export' && req.method === 'POST') {
     req.resume();
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="export.csv"', 'Content-Length': 11 });
@@ -634,6 +662,15 @@ class Cdp {
   }
 }
 
+// Another extension, which sorts downloads into folders. The last one loaded has the last word on a name:
+// reIDM's is after it.
+const SORTER = path.join(WORK, 'sorter');
+fs.mkdirSync(SORTER);
+fs.writeFileSync(path.join(SORTER, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Sorter', version: '1', permissions: ['downloads'], background: { service_worker: 'w.js' } }));
+fs.writeFileSync(path.join(SORTER, 'w.js'), `chrome.downloads.onDeterminingFilename.addListener((d, suggest) => {
+  suggest(/sorted/.test(d.url) ? { filename: 'by-the-sorter/' + d.filename } : { filename: '..', conflictAction: 'uniquify' });
+});`);
+
 let chrome = null;
 let cdp = null;
 let page = null; // session id
@@ -658,8 +695,8 @@ async function launchChrome() {
     [
       `--user-data-dir=${PROFILE}`,
       `--remote-debugging-port=${CDP_PORT}`,
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
+      `--disable-extensions-except=${SORTER},${EXT}`,
+      `--load-extension=${SORTER},${EXT}`,
       // Chrome 137+ ignores --load-extension without this.
       '--disable-features=DisableLoadExtensionCommandLineSwitch',
       '--no-first-run',
@@ -1748,6 +1785,63 @@ async function linkChecks() {
   await choiceChecks();
   await keyChecks();
   await keptChecks();
+  await leftChecks();
+  await manyChecks();
+}
+
+/** What is left to the browser is left to it whole: its name, its folder, and the page it comes from. */
+async function leftChecks() {
+  const before = await ids();
+  const none = async () => [...(await ids())].every((i) => before.has(i));
+  const open = async () => (await closeTestPages(), openPage(`${onRoot()}/links`));
+  await open();
+  await click('#soon', 1);
+  check('Alt+click on a page that starts the file: the browser has the file, not the page', !!(await browserHas('soon.zip', FILES['/files/soon.zip'], 10000)) && (await none()));
+  await open();
+  await click('#sorted', 1);
+  const sorted = await browserHas('by-the-sorter/sorted.zip', FILES['/files/sorted.zip'], 8000);
+  check('left to the browser: another extension’s name and folder for it hold', !!sorted, JSON.stringify((await browserDownloads()).map((d) => d.filename)));
+  await inWorker(`chrome.downloads.download({ url: '${onRoot()}/files/own.zip', filename: 'folder/mine.zip' }).then(() => true)`);
+  check('an extension’s own download keeps its folder', !!(await browserHas('folder/mine.zip', FILES['/files/own.zip'], 8000)));
+
+  await inWorker("chrome.storage.session.set({ pausedSites: ['127.0.0.1'] }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)");
+  await open();
+  await click('#hidden');
+  check('site paused: so is its link to another site that hides where it comes from', !!(await browserHas('hidden.bin', FILES['/dl/hidden'], 8000)) && (await none()));
+  await inWorker("chrome.storage.session.remove('pausedSites').then(() => new Promise(r => setTimeout(r, 300))).then(() => true)");
+
+  const limit = (kb) => inWorker(`chrome.storage.sync.set({ minSizeKB: ${kb} }).then(() => new Promise(r => setTimeout(r, 300))).then(() => true)`);
+  await limit(100);
+  await open();
+  await click('#nolength');
+  check('smaller than the limit, and the server doesn’t say so: the browser’s', !!(await browserHas('nolength.bin', Buffer.concat([body(5000, 48), body(5000, 49)]), 10000)) && (await none()), JSON.stringify((await recent())[0]));
+  await limit(0);
+  for (const d of ['by-the-sorter', 'folder']) fs.rmSync(path.join(BROWSER_DL, d), { recursive: true, force: true });
+  await forgetBrowserDownloads(['soon', 'sorted', 'mine', 'hidden', 'nolength', 'x']);
+
+  const names = await inWorker(`[${['attachment; filename="r\u00c3\u00a9sum\u00c3\u00a9.pdf"', 'attachment; filename=a%20b.zip', 'attachment; filename="100% sure.txt"', 'attachment; filename="caf\u00e9.pdf"', "attachment; filename*=UTF-8''%e2%82%ac.txt"].map((s) => JSON.stringify(s)).join()}].map(reidm.dispositionName)`);
+  check('a server’s name for a file is read as reIDM reads it', JSON.stringify(names) === JSON.stringify(['r\u00e9sum\u00e9.pdf', 'a b.zip', '100% sure.txt', 'caf\u00e9.pdf', '\u20ac.txt']), JSON.stringify(names));
+  const kept = await inWorker(`['https://web.telegram.org/k/d/123/a.zip', 'https://web.telegram.org/a/progressive/doc1', 'https://wetransfer.com/download/local-bartender?x=1', 'https://web.telegram.org/k/', 'https://files.example/d/a.zip'].map((url) => (reidm.keepReason({ url, state: 'in_progress', filename: 'a.zip', totalBytes: 5 }) || {}).silent)`);
+  check('what only the page can fetch is left to it', JSON.stringify(kept) === '[true,true,true,null,null]', JSON.stringify(kept));
+
+  const tab = await inWorker(`chrome.tabs.query({}).then((t) => t.find((x) => x.url === '${onRoot()}/links').id)`);
+  await evalPage(`Promise.all(['/api/live.mpd', '/sound/short'].map((u) => fetch(u).then((r) => r.arrayBuffer()))).then(() => 1)`);
+  await sleep(700);
+  const e = await extensionPage('options.html');
+  const seen = await e.run(`chrome.runtime.sendMessage({ type: 'media-for-tab', tabId: ${tab} }).then((r) => r.items.map((i) => new URL(i.url).pathname))`);
+  await e.close();
+  check('a short sound is among the page’s media, and an answer in JSON isn’t', seen.includes('/sound/short') && !seen.includes('/api/live.mpd'), JSON.stringify(seen));
+}
+
+/** Two thousand links, each with 5 KB of cookies: more than reIDM reads in one request. */
+async function manyChecks() {
+  const n = 2000;
+  await inWorker(`Promise.all([1, 2, 3, 4, 5].map((i) => chrome.cookies.set({ url: '${onRoot()}/', name: 'big' + i, value: 'x'.repeat(1000) }))).then(() => true)`);
+  const r = await inWorker(`reidm.sendBatch(Array.from({ length: ${n} }, (_, i) => ({ url: '${onRoot()}/many/' + i + '.zip' })), '${onRoot()}/links', true).then((r) => ({ ok: r.ok, error: r.error, n: (r.results || []).filter((x) => x.outcome === 'new').length }))`);
+  check(`${n} links with their cookies are all taken`, r.ok && r.n === n, JSON.stringify(r));
+  const mine = (await reidmItems()).filter((i) => /\/many\//.test(i.request.url));
+  await fetch(`${API}/api/downloads/bulk`, { method: 'POST', headers: { 'X-Reidm-Token': token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: mine.map((i) => i.id), action: 'purge-for-good' }) });
+  for (const i of [1, 2, 3, 4, 5]) await inWorker(`chrome.cookies.remove({ url: '${onRoot()}/', name: 'big${i}' }).then(() => true)`);
 }
 
 /** The popup says which rule left a download to the browser, and leads to its setting. */

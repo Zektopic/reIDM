@@ -81,6 +81,9 @@ const DIALOG_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long reIDM may take to accept a link (it checks the first byte within 12 s). */
 const ADD_TIMEOUT_MS = 25000;
 const BATCH_TIMEOUT_MS = 60000;
+/** The most of a batch in one request, in links and in characters. */
+const BATCH_LINKS = 200;
+const BATCH_BYTES = 4 << 20;
 /** How long reIDM may look at a link before it is simply added. */
 const CHECK_MS = 5000;
 /** A submitted form's address is remembered this long: its server may take minutes to make the
@@ -337,14 +340,29 @@ function refreshFields(choice, armed) {
   return choice.refresh === 'yes' ? { refresh_id: armed.id } : { no_refresh: true };
 }
 
+/** Many links at once, in parts: with every link go its cookies, and reIDM reads 8 MiB of a request. What
+ *  became of each link is in `results`, also of those that a part which failed was to bring. */
 async function sendBatch(items, from, later, storeId, queue) {
-  const withCookies = await Promise.all(
-    items.map(async (it) => ({ ...it, referer: refererFor(from, it.url), ...(await cookiesFor(it.url, storeId, from)) })),
-  );
-  const body = { items: withCookies, user_agent: navigator.userAgent, later: !!later, queue };
-  let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
-  if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
-  return r;
+  const results = [];
+  for (let at = 0; at < items.length;) {
+    const some = await Promise.all(
+      items.slice(at, at + BATCH_LINKS).map(async (it) => ({ ...it, referer: refererFor(from, it.url), ...(await cookiesFor(it.url, storeId, from)) })),
+    );
+    let bytes = 0;
+    const over = some.findIndex((it) => (bytes += JSON.stringify(it).length) > BATCH_BYTES);
+    const part = over > 0 ? some.slice(0, over) : some;
+    const body = { items: part, user_agent: navigator.userAgent, later: !!later, queue };
+    let r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
+    if (!r.ok && r.unreachable && (await launchReidm())) r = await post('/ext/add-batch', body, BATCH_TIMEOUT_MS);
+    if (!r.ok) {
+      if (!at) return r;
+      results.push(...items.slice(at).map((it) => ({ url: it.url, error: r.error })));
+      break;
+    }
+    results.push(...(r.results || []));
+    at += part.length;
+  }
+  return { ok: true, results };
 }
 
 // ── cookies, from the right profile ─────────────────────────────────────
@@ -478,6 +496,8 @@ const tabsKnown = chrome.tabs.query({}).then((tabs) => {
 }, () => {});
 chrome.tabs.onCreated.addListener((t) => {
   if (t.incognito) incognitoTabs.add(t.id);
+  // The link that was Alt+clicked opens a tab of its own.
+  if (bypassTabs.has(t.openerTabId)) bypassTabs.set(t.id, bypassTabs.get(t.openerTabId));
 });
 
 // ── things the browser must keep ────────────────────────────────────────
@@ -497,6 +517,16 @@ const postsReady = chrome.storage.session
 /** URLs the user asked the browser to handle itself: Alt+click, or a hand-off reIDM refused
  *  that the content script then gave back to the browser. */
 const bypass = new Map(); // url -> expiry
+/** Tabs in which something was Alt+clicked: the file may come from another address than the link's. */
+const bypassTabs = new Map(); // tab -> expiry
+
+/** An address without the part after `#`, which a download's doesn't have. */
+const bare = (url) => String(url).split('#')[0];
+
+/** Which tab asked for a page or a frame, and which site had it do so. Asked when a download says
+ *  nothing of where it comes from, as one of a `noreferrer` link does; never sent on. */
+const asked = new Map(); // url -> { tab, from }
+const MAX_ASKED = 200;
 
 /** With *Only what I Alt+click*: downloads are taken until then. A click may lead to its file by way of a
  *  redirect, a script or a page that starts it, none of which says whose click it was. */
@@ -510,6 +540,9 @@ function prune(map, maxAgeMs) {
 
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
+    asked.delete(d.url);
+    asked.set(d.url, { tab: d.tabId, from: d.originUrl || d.initiator });
+    if (asked.size > MAX_ASKED) asked.delete(asked.keys().next().value);
     if (d.method && d.method !== 'GET') {
       recentPosts.set(d.url, Date.now());
       postsReady.then(() => {
@@ -524,15 +557,14 @@ chrome.webRequest.onBeforeRequest.addListener(
 
 function bypassed(...urls) {
   const now = Date.now();
-  for (const u of urls) {
-    if (!u) continue;
-    const until = bypass.get(u);
-    if (until && until > now) {
-      bypass.delete(u);
-      return true;
-    }
-  }
-  return false;
+  const fresh = (map, key) => map.get(key) > now;
+  const known = urls.filter(Boolean).map(bare);
+  const tab = known.map((u) => (asked.get(u) || {}).tab).find((t) => fresh(bypassTabs, t));
+  const url = known.find((u) => fresh(bypass, u));
+  // One click, one download.
+  bypass.delete(url);
+  bypassTabs.delete(tab);
+  return url !== undefined || tab !== undefined;
 }
 
 // ── 1. taking over browser downloads ────────────────────────────────────
@@ -558,27 +590,50 @@ async function pendingDelete(id) {
  *  the `setting` that decided it (its id on the options page), if one did. `silent`: not a download
  *  of the user's that reIDM could have had, so the popup doesn't list it. */
 function keepReason(item) {
+  const from = item.referrer || [item.url, item.finalUrl].map((u) => (asked.get(bare(u || '')) || {}).from).find(Boolean);
   if (item.byExtensionId) return { why: 'started by an extension', silent: true }; // including our own fall-backs
   if (item.state && item.state !== 'in_progress') return { why: 'not a new download', silent: true };
   const url = item.finalUrl || item.url;
   if (!isHttp(item.url) || !isHttp(url)) return { why: 'made by the page itself (blob/data), nothing to hand over', silent: true };
+  if (reidmPageOnly(item.url)) return { why: 'answered by the page itself, nothing to hand over', silent: true };
   // Said nowhere: what is done in such a window leaves no trace.
   if (item.incognito && !settings.captureIncognito) return { why: 'incognito', silent: true };
   if (!settings.capture) return { why: 'taking over downloads is off' };
   if (item.danger && !['safe', 'accepted'].includes(item.danger)) return { why: 'the browser warns about this file' };
   if (isIgnored(item.url) || isIgnored(url)) return { why: 'its address is on your list never to capture', setting: 'ignore' };
-  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(item.referrer)) return { why: 'the site is on your never-take list', setting: 'skipHosts' };
-  if (sitePaused(item.url) || sitePaused(url) || sitePaused(item.referrer)) return { why: 'paused on this site until the browser closes' };
+  if (hostSkipped(item.url) || hostSkipped(url) || hostSkipped(from)) return { why: 'the site is on your never-take list', setting: 'skipHosts' };
+  if (sitePaused(item.url) || sitePaused(url) || sitePaused(from)) return { why: 'paused on this site until the browser closes' };
   if (bypassed(item.url, item.finalUrl)) return { why: 'an Alt+click, or a link reIDM could not take' };
   const byKey = settings.captureMode === 'key';
   if (byKey && Date.now() > wantedUntil) return { why: 'only what you Alt+click is taken', setting: 'captureMode' };
   const posted = recentPosts.get(item.url) || recentPosts.get(item.finalUrl);
   if (posted && Date.now() - posted < POST_MEMORY_MS) return { why: 'sent with a form, which reIDM cannot repeat' };
   if (byKey) return null; // asked for by hand, whatever its size and type
-  const kb = Number(settings.minSizeKB) || 0;
-  if (kb > 0 && item.totalBytes > 0 && item.totalBytes < kb * 1024) return { why: `smaller than ${kb} KB`, setting: 'minSizeKB' };
+  if (item.totalBytes > 0 && item.totalBytes < smallest()) return tooSmall();
   if (!settings.captureAll && !typeListed(item.filename) && !typeListed(url)) return { why: 'its type is not on your list', setting: 'fileTypes' };
   return null;
+}
+
+/** The setting *Leave downloads smaller than*, in bytes; 0 for none. */
+const smallest = () => (Number(settings.minSizeKB) || 0) * 1024;
+const tooSmall = () => ({ why: `smaller than ${Number(settings.minSizeKB)} KB`, setting: 'minSizeKB' });
+
+/** Whether a download whose size the browser didn't say when it began turns out smaller than that. Firefox
+ *  begins one before the server has answered; some servers never say. Watched for up to three seconds:
+ *  the size arrives, or more than that does, or all there is has come. */
+async function provesSmall(item) {
+  for (let had = -1, still = 0, i = 0; i < 12; i++) {
+    const [d] = await chrome.downloads.search({ id: item.id }).catch(() => []);
+    if (!d) return false;
+    if (d.totalBytes > 0) return (item.totalBytes = d.totalBytes) < smallest();
+    if (d.bytesReceived >= smallest()) return false;
+    if (d.state === 'complete') return true;
+    still = d.bytesReceived > 0 && d.bytesReceived === had ? still + 1 : 0;
+    if (still >= 4) return true;
+    had = d.bytesReceived;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
 }
 
 const isHtml = (mime) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(mime || '');
@@ -630,6 +685,18 @@ function sayLost(item, error) {
   notify('nobody is downloading this file', `${name}: ${error}, and the browser could not go on with it. Click its link again.`);
 }
 
+/** Answer Chrome's question for a name without giving one. It takes an answer without a name for a name like
+ *  any other, and would put it in the place of what another extension said, the one that started the
+ *  download included. This one isn't a name that may be, so it drops it, and goes on as if nobody had
+ *  said anything. */
+function nothingToSay(suggest) {
+  try {
+    suggest({ filename: '..', conflictAction: 'uniquify' });
+  } catch {
+    /* the download is gone already */
+  }
+}
+
 /** The core hand-off. `suggest` releases Chrome's filename decision; it must be called exactly
  *  once, and — when reIDM took the download — only after the browser's copy is cancelled, or
  *  Chrome would carry on and open its "Save as" dialog. */
@@ -638,11 +705,7 @@ async function takeOver(item, suggest) {
   const release = () => {
     if (released) return;
     released = true;
-    try {
-      suggest();
-    } catch {
-      /* the download is gone already */
-    }
+    nothingToSay(suggest);
   };
   let paused = false;
   /** Decided that the browser's copy isn't wanted: nothing may bring it back. */
@@ -662,7 +725,8 @@ async function takeOver(item, suggest) {
     await settingsReady;
     await pausedReady;
     await postsReady;
-    const keep = keepReason(item);
+    let keep = keepReason(item);
+    if (!keep && smallest() && settings.captureMode !== 'key' && !(item.totalBytes > 0) && (await provesSmall(item))) keep = tooSmall();
     if (keep) {
       release();
       console.debug(`reIDM: leaving download ${item.id} to the browser: ${keep.why}`);
@@ -770,6 +834,7 @@ async function takeOver(item, suggest) {
 
 if (chrome.downloads.onDeterminingFilename) {
   chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    if (item.byExtensionId) return nothingToSay(suggest);
     takeOver(item, suggest);
     return true; // answered asynchronously, by `takeOver`
   });
@@ -994,7 +1059,16 @@ function dispositionName(cd) {
     }
   }
   const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/i.exec(cd || '');
-  return plain ? (plain[1] ?? plain[2]).trim() || null : null;
+  let name = plain ? (plain[1] ?? plain[2]).trim() : '';
+  // As reIDM reads it: UTF-8 written as it is, which a header is given here byte by byte, or encoded as in
+  // an address.
+  try {
+    if (/^[\0-\xff]*[\x80-\xff]/.test(name)) name = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(name, (c) => c.charCodeAt(0)));
+    if (!name.includes(' ')) name = decodeURIComponent(name);
+  } catch {
+    /* it is what it looks like */
+  }
+  return name || null;
 }
 
 /** The size and the server's file name for a link nobody has requested yet. A HEAD request,
@@ -1281,7 +1355,7 @@ async function captureLink(msg, sender) {
   const url = msg.url;
   if (/^magnet:/i.test(url || '')) return captureMagnet(msg, sender);
   await pausedReady;
-  if (!settings.capture || !isHttp(url) || isIgnored(url) || hostSkipped(url)) return { ok: false, error: 'not captured' };
+  if (!settings.capture || !isHttp(url) || isIgnored(url) || hostSkipped(url) || reidmPageOnly(url)) return { ok: false, error: 'not captured' };
   // The frame with the link, and the page around it, which is the one the popup's switches name.
   const pages = [sender.url, sender.tab && sender.tab.url].filter(Boolean);
   if (pages.some(hostSkipped)) return { ok: false, error: 'site is on the never-capture list' };
@@ -1298,6 +1372,10 @@ async function captureLink(msg, sender) {
   // the page hosting the link, and in an iframe that is `sender.url`.
   const from = sender.url || (sender.tab && sender.tab.url) || undefined;
   const store = await cookieStoreFor(sender.tab ? sender.tab.id : null, incognito);
+  if (smallest() && !msg.wanted && !incognito) {
+    const { size } = await probeSize(url, credentialsFor(url, from, store));
+    if (size && size < smallest()) return { ok: false, error: tooSmall().why };
+  }
   const armed = await refreshArmed(url);
   const choice = await maybeAsk({ url, from, filename, incognito, store, nameFromServer: !msg.filename, fallback: 'browser', program: isProgram(filename), refresh: armed });
   // Cancelled: the click is used up and nothing downloads. `ok` so the page doesn't hand the
@@ -1468,6 +1546,8 @@ function sniffed(d) {
 
 /** tabId -> Map(url -> {url, kind, at, mime?, size?, formats?}) */
 const mediaByTab = new Map();
+/** Addresses that end like a stream's and have answered with something else; the page tells of them too. */
+const noStream = new Set();
 /** tabId -> Map(manifest address without its query -> when it may be fetched again). A
  *  successful fetch never is; a failed one (an expired token, a network error) is retried after
  *  a pause, instead of being skipped for the tab's whole life. */
@@ -1713,7 +1793,7 @@ function readNextManifest() {
 }
 
 function record(tabId, url, kind, extra = {}) {
-  if (tabId === undefined || tabId < 0 || !okUrl(url) || isIgnored(url)) return;
+  if (tabId === undefined || tabId < 0 || !okUrl(url) || isIgnored(url) || noStream.has(url)) return;
   if (incognitoTabs.has(tabId) && !settings.captureIncognito) return;
   if (!mediaByTab.has(tabId)) mediaByTab.set(tabId, new Map());
   const tab = mediaByTab.get(tabId);
@@ -1819,10 +1899,20 @@ async function onMediaResponse(d) {
     } else if (n === 'content-length' && size == null && d.statusCode === 200) size = Number(h.value) || null;
   }
   // The extension counts in the path only: in the query (`/logout?x=.m3u8`) a page can put anything.
-  if (MANIFEST_MIME.test(mime) || MANIFEST_EXT.test(manifestKey(d.url))) noteManifest(d.tabId, d.url, { mime: mime || null }, { from: d.initiator || d.originUrl, store: d.cookieStoreId });
+  // Called like a stream and something else: its address was listed before it answered.
+  if (/\b(json|html)$/.test(mime) && MANIFEST_EXT.test(d.url)) {
+    noStream.add(d.url);
+    if (noStream.size > 200) noStream.delete(noStream.values().next().value);
+    if ((mediaByTab.get(d.tabId) || new Map()).delete(d.url)) {
+      showCount(d.tabId);
+      persistMedia(d.tabId);
+    }
+  }
+  if (MANIFEST_MIME.test(mime) || (MANIFEST_EXT.test(manifestKey(d.url)) && !/\b(json|html)$/.test(mime))) noteManifest(d.tabId, d.url, { mime: mime || null }, { from: d.initiator || d.originUrl, store: d.cookieStoreId });
   else if (MEDIA_MIME.test(mime) && mime !== 'video/mp2t') {
     // Tiny responses are a player's probes and preview sprites, not something to download.
-    if (size == null || size > 64 * 1024) record(d.tabId, d.url, mime.startsWith('audio/') ? 'audio' : 'video', { mime, size });
+    // A sound that is small is one all the same: a voice message, a signal.
+    if (size == null || size > (mime.startsWith('audio/') ? 4 : 64) * 1024) record(d.tabId, d.url, mime.startsWith('audio/') ? 'audio' : 'video', { mime, size });
   }
 }
 
@@ -2177,8 +2267,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return answer(reply, captureLink(msg, sender));
     case 'bypass':
       // The content script is about to let the browser have this URL.
-      if (okUrl(msg.url)) bypass.set(msg.url, Date.now() + BYPASS_MS);
+      if (okUrl(msg.url)) bypass.set(bare(msg.url), Date.now() + BYPASS_MS);
+      if (msg.byHand && sender.tab) bypassTabs.set(sender.tab.id, Date.now() + BYPASS_MS);
       prune(bypass, 60000);
+      prune(bypassTabs, 60000);
       reply({ ok: true });
       return false;
     case 'open-tab': {
@@ -2188,7 +2280,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         reply({ ok: false });
         return false;
       }
-      bypass.set(msg.url, Date.now() + BYPASS_MS);
+      bypass.set(bare(msg.url), Date.now() + BYPASS_MS);
       const t = sender.tab;
       chrome.tabs.create({ url: msg.url, windowId: t ? t.windowId : undefined, index: t ? t.index + 1 : undefined, openerTabId: t ? t.id : undefined }, () =>
         reply({ ok: !chrome.runtime.lastError }),
@@ -2356,4 +2448,4 @@ const reconciled = reconcilePending();
 statusSeeded.then(() => ping());
 
 // For DevTools and `tools/capture-test.mjs`: a module worker's functions are not globals.
-globalThis.reidm = { ping, launchReidm, send, idOnly, folderFor, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, downloadFormat, syncPageHook: () => syncPageHook() };
+globalThis.reidm = { ping, launchReidm, send, idOnly, folderFor, status: () => status, stats, ytdlpFormat, cookieStoreFor, incognitoTabs, noteManifest, onMenu, downloadFormat, sendBatch, dispositionName, keepReason, syncPageHook: () => syncPageHook() };
