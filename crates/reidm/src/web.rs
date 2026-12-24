@@ -543,6 +543,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         filename: b.filename.filter(|f| !f.trim().is_empty()),
         cookie: b.cookie,
         user_agent: b.user_agent,
+        agent_of_browser: false,
         dir,
         media: None,
         torrent: b.torrent.as_ref().map(|t| reidm_core::TorrentRequest { files: t.files.clone(), peers: t.peers.clone(), ..Default::default() }),
@@ -1668,6 +1669,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         referer: b.referer.filter(|r| !r.is_empty()),
         cookie: b.cookie.filter(|c| !c.is_empty()),
         user_agent: b.user_agent.filter(|u| !u.is_empty()),
+        agent_of_browser: true,
         dir,
         media: None,
         torrent: None,
@@ -1779,6 +1781,7 @@ async fn ext_add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<ExtBa
             cookie: i.cookie.filter(|c| !c.is_empty()),
             site_cookies: i.site_cookies,
             user_agent: b.user_agent.clone().filter(|u| !u.is_empty()),
+            agent_of_browser: true,
             ..Default::default()
         })
         .map(|r| app.mgr.pasted(r))
@@ -3150,6 +3153,27 @@ mod tests {
         // The browser is getting a file from there (an answer reIDM can check against): that file.
         let refused = post("/ext/add", serde_json::json!({ "url": "http://127.0.0.1:9/film/master.m3u8", "verify": true })).await;
         assert_eq!(refused["ok"], false, "checked as a file, not handed to yt-dlp: {refused}");
+    }
+
+    /// A server that gives nothing to a program calling itself a browser: the extension passes the browser's
+    /// name on, which nobody chose, so reIDM may say its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_from_the_browser_is_asked_for_under_reidms_own_name_when_the_browsers_is_refused() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut req = [0u8; 4096];
+                let n = s.read(&mut req).unwrap_or(0);
+                let ok = !String::from_utf8_lossy(&req[..n]).contains("Mozilla/");
+                let _ = write!(s, "HTTP/1.1 {}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile", if ok { "200 OK" } else { "403 Forbidden" });
+            }
+        });
+        let s = server("ext-agent", 0).await;
+        let r = reqwest::Client::new().post(format!("{}/ext/add", s.base)).json(&serde_json::json!({ "url": format!("http://{at}/a.pdf"), "verify": true, "user_agent": "Mozilla/5.0 (X11) Chrome/150" }));
+        let r: serde_json::Value = r.send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["ok"], true, "{r}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

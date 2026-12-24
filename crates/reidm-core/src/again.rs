@@ -113,10 +113,13 @@ impl Manager {
     pub(crate) fn next_try(&self, id: u64, e: &anyhow::Error) -> Option<(Retry, String)> {
         let s = self.settings();
         // Without the service's watch nobody would start it again.
-        if !s.retry_failed || !self.0.watching.load(Ordering::SeqCst) || !trouble::may_pass(e) {
+        if !s.retry_failed || !self.0.watching.load(Ordering::SeqCst) {
             return None;
         }
         let it = self.get(id)?;
+        if !trouble::may_pass(e) && !(it.downloaded > 0 && trouble::unheard_of(e)) {
+            return None;
+        }
         // Getting further starts the count again; a server that can't resume always gets "further".
         let before = it.retry.filter(|r| !it.resumable || it.downloaded <= r.had).map_or(0, |r| r.tries);
         let mins = WAITS.get(before as usize)?;

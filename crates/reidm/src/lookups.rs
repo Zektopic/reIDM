@@ -142,8 +142,8 @@ mod tests {
         let info = reidm_core::media::VideoInfo {
             title: "T".into(),
             heights: vec![
-                reidm_core::media::HeightInfo { height: 1080, codecs: vec![], size: Some(5) },
-                reidm_core::media::HeightInfo { height: 720, codecs: vec![], size: None },
+                reidm_core::media::HeightInfo { height: 1080, codecs: vec![], size: Some(5), sizes: vec![] },
+                reidm_core::media::HeightInfo { height: 720, codecs: vec![], size: None, sizes: vec![] },
             ],
         };
         let c = choices(&info);

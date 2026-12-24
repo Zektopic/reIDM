@@ -111,9 +111,10 @@ impl Asker {
         Asker { url: req.url.trim().to_string(), headers, jar, free_name: false, own_name: AtomicBool::new(false) }
     }
 
-    /// Nobody chose what reIDM calls itself for this: it may try another name.
-    pub(crate) fn with_free_name(mut self, free: bool) -> Self {
-        self.free_name = free && !self.headers.contains_key(header::USER_AGENT);
+    /// Nobody chose what reIDM calls itself for `req`: it may try another name.
+    pub(crate) fn with_free_name(mut self, free: bool, req: &Request) -> Self {
+        let own = self.headers.get(header::USER_AGENT).is_some_and(|a| a == OWN_NAME);
+        self.free_name = free && !own && (req.agent_of_browser || !self.headers.contains_key(header::USER_AGENT));
         self
     }
 

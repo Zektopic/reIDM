@@ -140,6 +140,10 @@ pub struct Request {
     pub referer: Option<String>,
     pub cookie: Option<String>,
     pub user_agent: Option<String>,
+    /// That is what the browser calls itself, as its extension said, and nobody's choice: a server that
+    /// doesn't believe it of reIDM may hear another name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_of_browser: bool,
     /// Suggested file name (e.g. from the browser). Sanitised before use.
     pub filename: Option<String>,
     pub dir: Option<PathBuf>,
@@ -957,6 +961,19 @@ impl Drop for Inner {
 
 #[derive(Clone)]
 pub struct Manager(Arc<Inner>);
+
+/// This program's own file. Linux says `… (deleted)` once a package has put a newer one in its place while
+/// this one runs: it is the newer one that is there to be started then.
+pub fn this_program() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(in_its_place)
+}
+
+fn in_its_place(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from) {
+        Some(new) if cfg!(target_os = "linux") && !exe.exists() && new.exists() => new,
+        _ => exe,
+    }
+}
 
 /// The folder of a **portable** copy: the one its programs are in, when a file named `portable`
 /// (or `portable.txt`) is there. Such a copy keeps its list, settings and downloads in that
@@ -3455,7 +3472,7 @@ impl Manager {
     /// How `req` is asked for: see [`follow::Asker`].
     fn asker(&self, req: &Request) -> follow::Asker {
         let free = self.0.settings.lock().unwrap().user_agent.is_empty();
-        follow::Asker::new(req, self.headers(req)).with_free_name(free)
+        follow::Asker::new(req, self.headers(req)).with_free_name(free, req)
     }
 
     /// Wait for the head of the answer to a request to `url`.
@@ -3480,7 +3497,7 @@ impl Manager {
                 Err(e) if e.downcast_ref::<Trouble>().is_some_and(Trouble::hung_up) => {}
                 r => return r,
             },
-            Some(Trouble::Refused { status, challenge: false, .. }) if *status == reqwest::StatusCode::FORBIDDEN => {}
+            Some(Trouble::Refused { status, .. }) if *status == reqwest::StatusCode::FORBIDDEN => {}
             _ => return r,
         }
         ask.use_own_name(true);
@@ -4709,6 +4726,20 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_was_replaced_is_the_new_one() {
+        let d = std::env::temp_dir().join(format!("reidm-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let gone = d.join("reidm (deleted)");
+        assert_eq!(in_its_place(gone.clone()), gone, "removed, and nothing in its place");
+        std::fs::write(d.join("reidm"), "").unwrap();
+        assert_eq!(in_its_place(gone.clone()), d.join("reidm"));
+        std::fs::write(&gone, "").unwrap();
+        assert_eq!(in_its_place(gone.clone()), gone, "a file of that very name");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_portable_copy_is_known_by_its_marker_file() {
         let d = std::env::temp_dir().join(format!("reidm-portable-{}", std::process::id()));

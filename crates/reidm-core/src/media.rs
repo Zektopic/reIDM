@@ -369,6 +369,11 @@ pub(crate) fn tool_command(exe: &Path, data_dir: &Path) -> tokio::process::Comma
     if exe.is_absolute() && tools.is_absolute() && tools.is_dir() {
         cmd.current_dir(tools);
     }
+    if crate::sysproxy::settings_come_first() {
+        for v in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            cmd.env_remove(v);
+        }
+    }
     #[cfg(unix)]
     if let Some(v) = std::env::var("LD_PRELOAD").ok().filter(|v| v.contains("libffmpeg")) {
         cmd.env("LD_PRELOAD", without_browser_ffmpeg(&v));

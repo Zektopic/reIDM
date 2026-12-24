@@ -47,7 +47,6 @@ impl Set {
 }
 
 /// `server:port` as an address the HTTP library takes; it may say its kind itself.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn address(server: &str, kind: &str) -> Option<String> {
     let s = server.trim().trim_end_matches('/');
     let full = if s.contains("://") { s.to_string() } else { format!("{kind}://{s}") };
@@ -58,9 +57,9 @@ fn address(server: &str, kind: &str) -> Option<String> {
 pub(crate) fn follow(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     #[cfg(windows)]
     {
-        // As everywhere, what the environment says comes first.
-        let said = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-        if let (false, Some(set)) = (said, win::settings()) {
+        // The settings before the environment, where other systems have it the other way round: the browser
+        // follows those, and a variable that some program left behind is the last place anybody looks.
+        if let Some(set) = win::settings() {
             if let Some(s) = &set.script {
                 tracing::info!("the computer's proxy script is followed: {s}");
             }
@@ -72,6 +71,40 @@ pub(crate) fn follow(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         }
     }
     b
+}
+
+/// Whether a tool, which would look at the environment first, is to see Windows' settings instead: when they
+/// name a server. It couldn't follow a script.
+pub(crate) fn settings_come_first() -> bool {
+    #[cfg(windows)]
+    return win::settings().is_some_and(|s| !s.server.is_empty());
+    #[cfg(not(windows))]
+    false
+}
+
+/// The proxy that an environment variable names for `url`, and the variable: for saying whose it is when it
+/// doesn't answer. Without the user name and password in it.
+pub(crate) fn of_environment(url: &str) -> Option<(String, String)> {
+    #[cfg(windows)]
+    if win::settings().is_some() {
+        return None;
+    }
+    named_in(|v| std::env::var(v).ok(), url)
+}
+
+fn named_in(var: impl Fn(&str) -> Option<String>, url: &str) -> Option<(String, String)> {
+    let u = url::Url::parse(url).ok()?;
+    let get = |name: String| [name.clone(), name.to_ascii_lowercase()].into_iter().find_map(|n| var(&n).filter(|v| !v.trim().is_empty()).map(|v| (n, v)));
+    let host = u.host_str()?.trim_matches(['[', ']']);
+    let but = get("NO_PROXY".into()).map(|(_, v)| v).unwrap_or_default();
+    let direct = crate::Proxy { bypass: but.split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect(), ..Default::default() };
+    if but.trim() == "*" || direct.passes_by(host) {
+        return None;
+    }
+    let (name, at) = get(format!("{}_PROXY", u.scheme().to_ascii_uppercase())).or_else(|| get("ALL_PROXY".into()))?;
+    let at = url::Url::parse(&address(&at, "http")?).ok()?;
+    let port = at.port_or_known_default().map(|p| format!(":{p}")).unwrap_or_default();
+    Some((name, format!("{}{port}", at.host_str()?)))
 }
 
 #[cfg(windows)]
@@ -202,6 +235,18 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_of_the_environment_is_known_by_its_variable_and_without_its_password() {
+        let ask = |vars: &[(&str, &str)], url: &str| named_in(|v| vars.iter().find(|(n, _)| *n == v).map(|(_, v)| v.to_string()), url);
+        let some = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let both = [("HTTPS_PROXY", "http://me:secret@127.0.0.1:7890"), ("all_proxy", "socks5://10.0.0.1:1080"), ("NO_PROXY", "lan, .corp.example")];
+        assert_eq!(ask(&both, "https://a.example/x"), some("HTTPS_PROXY", "127.0.0.1:7890"));
+        assert_eq!(ask(&both, "http://a.example/x"), some("all_proxy", "10.0.0.1:1080"));
+        assert_eq!((ask(&both, "https://files.corp.example/x"), ask(&both, "https://nas.lan/")), (None, None));
+        assert_eq!(ask(&[("HTTPS_PROXY", "")], "https://a.example/x"), None);
+        assert_eq!(ask(&[("ALL_PROXY", "p:1"), ("no_proxy", "*")], "https://a.example/x"), None);
+    }
 
     #[test]
     fn the_systems_proxy_is_read_as_windows_writes_it() {
