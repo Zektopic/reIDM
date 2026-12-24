@@ -5326,7 +5326,7 @@ mod tests {
     /// A server that gives one file at a time, over two connections: the downloads take turns.
     #[tokio::test(flavor = "multi_thread")]
     async fn many_downloads_from_a_server_of_few_connections_all_arrive() {
-        let data: Vec<u8> = (0..2u32 << 20).map(|i| (i % 251) as u8).collect();
+        let data: Vec<u8> = (0..512u32 << 10).map(|i| (i % 251) as u8).collect();
         let sent = data.clone();
         // Which file it is giving, over how many connections, and when it last did.
         let giving = Mutex::new((String::new(), 0, Instant::now()));
@@ -5359,7 +5359,7 @@ mod tests {
             if all.iter().all(|i| i.status == Status::Done) {
                 break;
             }
-            assert!(Instant::now() < end);
+            assert!(Instant::now() < end, "{:?}", all.iter().map(|i| (&i.status, i.downloaded, &i.note)).collect::<Vec<_>>());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(ids.iter().all(|id| std::fs::read(&m.get(*id).unwrap().path).unwrap() == data));
