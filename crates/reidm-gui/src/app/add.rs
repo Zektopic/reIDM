@@ -16,6 +16,9 @@ const QUALITIES: [(&str, Option<&str>); 9] = [
     ("Its picture only", Some("picture")),
 ];
 
+/// What to do about a file of the same name, and the service's word for it.
+const EXISTS: [(&str, Option<&str>); 4] = [("As set in Options", None), ("Keep both", Some("number")), ("Replace it when this one is whole", Some("replace")), ("Skip this one", Some("skip"))];
+
 /// What the dialog knows of the videos among its addresses.
 #[derive(Clone, Default)]
 struct Videos {
@@ -131,6 +134,7 @@ impl App {
         let mut submit: Option<bool> = None; // Some(later)
         // With named queues, Download later offers each of them.
         let named = self.named_queues();
+        let last = self.prefs.later_queue;
         let mut into: Option<u32> = None;
         // Kept with the window's other state between frames, and forgotten with the addresses.
         let videos_id = egui::Id::unique("add-videos");
@@ -182,6 +186,16 @@ impl App {
                         Ok(Some(c)) => label(ui, p, &format!("The finished file is checked against this {} checksum; a mismatch marks the download failed and keeps the file.", c.algo.label())),
                         Ok(None) => label(ui, p, "From the download page, if it gives one (MD5, SHA-1, SHA-256 or SHA-512)."),
                     }
+                    if self.snap.service.settings.as_ref().is_some_and(|s| s.rest.contains_key("if_exists")) {
+                        ui.horizontal(|ui| {
+                            label(ui, p, "When a file of that name is there already");
+                            egui::ComboBox::from_id_salt("add-exists").selected_text(EXISTS[self.add.if_exists].0).show_ui(ui, |ui| {
+                                for (i, (name, _)) in EXISTS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.add.if_exists, i, *name);
+                                }
+                            });
+                        });
+                    }
                 });
             }
             ui.add_space(6.0);
@@ -204,24 +218,8 @@ impl App {
                 if ui.add_sized(Vec2::new(150.0, 28.0), egui::Button::new(RichText::new(if count > 1 { tr("Start all") } else { tr("Start download") }).strong())).clicked() {
                     submit = Some(false);
                 }
-                if named.is_empty() {
-                    if ui.add_sized(Vec2::new(130.0, 28.0), egui::Button::new(tr("Download later"))).on_hover_text("Add to the scheduled queue without starting").clicked() {
-                        submit = Some(true);
-                    }
-                } else {
-                    ui.menu_button(tr("Download later…"), |ui| {
-                        if ui.button(tr("Download Later")).clicked() {
-                            submit = Some(true);
-                            ui.close();
-                        }
-                        for (q, name) in &named {
-                            if ui.button(name).clicked() {
-                                submit = Some(true);
-                                into = Some(*q);
-                                ui.close();
-                            }
-                        }
-                    });
+                if let Some(q) = later_buttons(ui, &named, last) {
+                    (submit, into) = (Some(true), Some(q));
                 }
                 if ui.add_sized(Vec2::new(80.0, 28.0), egui::Button::new(tr("Cancel"))).clicked() {
                     self.add.open = false;
@@ -236,6 +234,7 @@ impl App {
             self.add = AddState::default();
         }
         ctx.data_mut(|d| d.insert_temp(videos_id, videos));
+        self.remember_queue(into);
         let media = match (media, submit) {
             (Ok(m), _) => m,
             (Err(e), Some(_)) => return self.toast(format!("The part of the video: {e}")),
@@ -252,7 +251,7 @@ impl App {
                     Ok(c) => c.map(|c| c.json()),
                     Err(e) => return self.toast(format!("The expected checksum: {e}")),
                 };
-                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into, "media": media, "mirrors": urls[1..] });
+                let mut body = serde_json::json!({ "url": urls[0], "filename": name, "dir": dir, "later": later, "queue": into, "media": media, "mirrors": urls[1..], "if_exists": EXISTS[self.add.if_exists].1 });
                 if let Some(c) = checksum {
                     body["checksum"] = c;
                 }
@@ -272,7 +271,7 @@ impl App {
                 });
             } else {
                 let typed = std::mem::take(&mut self.add);
-                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into, "media": media }), later, Some(typed));
+                self.queue_batch(serde_json::json!({ "urls": urls, "dir": dir, "later": later, "queue": into, "media": media, "if_exists": EXISTS[typed.if_exists].1 }), later, Some(typed));
             }
         }
         if !open {
@@ -296,6 +295,8 @@ impl App {
         let room = self.room_in(ctx, Some(&dir));
         let mut open = true;
         let mut submit: Option<bool> = None;
+        let (named, last) = (self.named_queues(), self.prefs.later_queue);
+        let mut into = None;
         window("Add batch download").open(&mut open).show(ctx, |ui| {
             ui.set_min_width(560.0);
             label(ui, p, "Address with an asterisk (*) where the number or letter goes");
@@ -341,16 +342,19 @@ impl App {
                 if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Start all")).strong())).clicked() {
                     submit = Some(false);
                 }
-                if ui.add_enabled(ok, egui::Button::new(tr("Download later"))).clicked() {
-                    submit = Some(true);
-                }
+                ui.add_enabled_ui(ok, |ui| {
+                    if let Some(q) = later_buttons(ui, &named, last) {
+                        (submit, into) = (Some(true), Some(q));
+                    }
+                });
                 if ui.button(tr("Cancel")).clicked() {
                     self.batch.open = false;
                 }
             });
         });
         if let (Some(later), Ok(urls)) = (submit, preview) {
-            self.queue_urls(urls, later, self.batch.folder.chosen());
+            self.remember_queue(into);
+            self.queue_urls(urls, later, into, self.batch.folder.chosen());
             self.batch = BatchState::default();
         }
         if !open {

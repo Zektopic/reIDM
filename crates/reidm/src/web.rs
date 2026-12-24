@@ -433,6 +433,12 @@ struct AddBody {
     /// Other addresses of the same file, for when `url` gives up.
     #[serde(default)]
     mirrors: Vec<String>,
+    /// When a file of its name is there already: `number`, `ask`, `replace` or `skip`.
+    #[serde(default)]
+    if_exists: Option<reidm_core::IfExists>,
+    /// Any other headers to ask with, for the address's own host only.
+    #[serde(default)]
+    headers: Vec<reidm_core::headers::Header>,
 }
 
 /// `media` in a request to add links: how to fetch the video at an address through yt-dlp, or whether
@@ -517,7 +523,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    let (mgr, opts) = (app.mgr.clone(), AddOptions { later: b.later, queue: b.queue, ..Default::default() });
+    let (mgr, opts) = (app.mgr.clone(), AddOptions { later: b.later, queue: b.queue, if_exists: b.if_exists, ..Default::default() });
     if let Some(q) = opts.queue.filter(|q| *q != reidm_core::DEFAULT_QUEUE) {
         if !app.mgr.settings().queues.iter().any(|d| d.id == q) {
             return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
@@ -552,6 +558,7 @@ async fn add(State(app): State<App>, h: HeaderMap, Json(b): Json<AddBody>) -> Re
         site_cookies: Vec::new(),
         origin: None,
         mirrors: b.mirrors,
+        headers: b.headers,
     };
     let req = match with_video(&app.mgr, req, b.media) {
         Ok(r) => r,
@@ -651,12 +658,32 @@ async fn act_on(mgr: &Manager, id: u64, what: &str) -> Result<(), String> {
 
 #[derive(Deserialize)]
 struct MoveBody {
-    /// `top`, `up`, `down` or `bottom`.
+    /// `top`, `up`, `down` or `bottom`; `before` or `after` the download `target`.
     to: String,
+    #[serde(default)]
+    target: Option<u64>,
 }
 
-fn parse_move(to: &str) -> Result<Move, String> {
-    Move::from_name(to).ok_or_else(|| format!("cannot move a download {to:?}: use top, up, down or bottom"))
+/// Where to, in the queue.
+#[derive(Clone, Copy)]
+enum Place {
+    To(Move),
+    Beside(u64, bool),
+}
+
+fn parse_move(to: &str, target: Option<u64>) -> Result<Place, String> {
+    match (to, target) {
+        ("before" | "after", Some(t)) => Ok(Place::Beside(t, to == "after")),
+        ("before" | "after", None) => Err(format!("move {to} which one? Give its number as \"target\"")),
+        _ => Move::from_name(to).map(Place::To).ok_or_else(|| format!("cannot move a download {to:?}: use top, up, down, bottom, before or after")),
+    }
+}
+
+fn move_to(mgr: &Manager, ids: &[u64], to: Place) -> anyhow::Result<()> {
+    match to {
+        Place::To(m) => mgr.move_in_queue(ids, m),
+        Place::Beside(target, after) => mgr.move_beside(ids, target, after),
+    }
 }
 
 /// Move a download in the queue.
@@ -664,7 +691,7 @@ async fn move_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Jso
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    let to = match parse_move(&b.to) {
+    let to = match parse_move(&b.to, b.target) {
         Ok(t) => t,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
@@ -672,7 +699,7 @@ async fn move_one(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Jso
         return not_found(id);
     }
     let mgr = app.mgr.clone();
-    match blocking(move || mgr.move_in_queue(&[id], to)).await {
+    match blocking(move || move_to(&mgr, &[id], to)).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -710,6 +737,8 @@ struct BulkBody {
     /// For `move`: where to.
     #[serde(default)]
     to: Option<String>,
+    #[serde(default)]
+    target: Option<u64>,
     /// For `relocate`: the folder, as a full path.
     #[serde(default)]
     dir: Option<std::path::PathBuf>,
@@ -733,13 +762,13 @@ async fn bulk(State(app): State<App>, h: HeaderMap, Json(b): Json<BulkBody>) -> 
     let known: std::collections::HashSet<u64> = blocking(move || mgr.get_many(&ids).into_iter().filter(|(_, it)| it.is_some()).map(|(id, _)| id).collect()).await;
     if action == "move" {
         // One move of the whole selection, so a block keeps its order.
-        let to = match parse_move(b.to.as_deref().unwrap_or("")) {
+        let to = match parse_move(b.to.as_deref().unwrap_or(""), b.target) {
             Ok(t) => t,
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
         let present: Vec<u64> = b.ids.iter().copied().filter(|id| known.contains(id)).collect();
         let mgr = app.mgr.clone();
-        let moved = blocking(move || mgr.move_in_queue(&present, to)).await.map_err(|e| format!("{e:#}"));
+        let moved = blocking(move || move_to(&mgr, &present, to)).await.map_err(|e| format!("{e:#}"));
         let results: Vec<serde_json::Value> = b
             .ids
             .iter()
@@ -885,6 +914,72 @@ async fn set_connections(State(app): State<App>, h: HeaderMap, Path(id): Path<u6
     }
     let mgr = app.mgr.clone();
     match blocking(move || mgr.set_connections(id, b.connections)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+/// The headers a download is asked with; what a secret one says is left out.
+async fn headers_of(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.headers_of(id)).await {
+        Ok(l) => Json(l).into_response(),
+        Err(_) => not_found(id),
+    }
+}
+
+#[derive(Deserialize)]
+struct HeadersBody {
+    /// All of them; a secret one without a value stays as it is.
+    #[serde(default)]
+    headers: Option<Vec<reidm_core::headers::Shown>>,
+    /// Instead: `Name: value` lines or a cURL command, in place of the headers they name.
+    #[serde(default)]
+    paste: Option<String>,
+}
+
+async fn set_headers(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, body: axum::body::Bytes) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    // What was wrong with it is not repeated: it holds secrets.
+    let b: HeadersBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::BAD_REQUEST, "give \"headers\", a list of {\"name\", \"value\"}, or \"paste\", a text").into_response(),
+    };
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    let r = blocking(move || match (b.headers, b.paste) {
+        (Some(l), None) => mgr.set_headers(id, l),
+        (None, Some(t)) => mgr.paste_headers(id, &t).map(|_| ()),
+        _ => Err(anyhow::anyhow!("give either \"headers\" or \"paste\"")),
+    });
+    match r.await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExistingBody {
+    answer: reidm_core::existing::Answer,
+}
+
+/// What to do about the file that had the name of this download: keep both, replace it, or skip this.
+async fn answer_existing(State(app): State<App>, h: HeaderMap, Path(id): Path<u64>, Json(b): Json<ExistingBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    if !exists(&app.mgr, id).await {
+        return not_found(id);
+    }
+    let mgr = app.mgr.clone();
+    match blocking(move || mgr.answer_existing(id, b.answer)).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
@@ -1720,7 +1815,7 @@ async fn ext_add_answer(app: &App, b: ExtAdd) -> (StatusCode, serde_json::Value)
         }
     }
 
-    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)) };
+    let opts = AddOptions { later: b.later, queue: chosen_queue(app, b.queue), refuse_html: b.refuse_html, expect_size: b.expect_size, within_ms: b.within_ms.map(|ms| ms.clamp(500, 120_000)), if_exists: None };
     let r = if b.verify || b.check {
         app.mgr.add_checked(req, opts).await
     } else {
@@ -1856,6 +1951,19 @@ struct BatchBody {
     /// files either way.
     #[serde(default)]
     media: Option<AskMedia>,
+    /// Files of a whole folder instead of `urls`: each goes into its own folder under `dir`.
+    #[serde(default)]
+    items: Vec<BatchItem>,
+    #[serde(default)]
+    if_exists: Option<reidm_core::IfExists>,
+}
+
+#[derive(Deserialize)]
+struct BatchItem {
+    url: String,
+    /// As `POST /api/folder` gives it: `pub/iso`, always inside the folder they are saved to.
+    #[serde(default)]
+    folder: String,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -1863,8 +1971,11 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    if b.urls.len() > MAX_BATCH {
-        return (StatusCode::BAD_REQUEST, format!("{} addresses is more than one batch may hold ({MAX_BATCH}); add them in parts", b.urls.len())).into_response();
+    if b.urls.len() + b.items.len() > MAX_BATCH {
+        return (StatusCode::BAD_REQUEST, format!("{} addresses is more than one batch may hold ({MAX_BATCH}); add them in parts", b.urls.len() + b.items.len())).into_response();
+    }
+    if !b.items.is_empty() && !b.urls.is_empty() {
+        return (StatusCode::BAD_REQUEST, "a batch has either urls or items").into_response();
     }
     let dir = b.dir.filter(|d| !d.trim().is_empty()).map(std::path::PathBuf::from);
     let single = b.urls.len() == 1;
@@ -1899,15 +2010,38 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
             return (StatusCode::BAD_REQUEST, format!("there is no queue {q}")).into_response();
         }
     }
-    let results: Vec<serde_json::Value> = blocking(move || mgr.add_many_with(reqs, AddOptions { later, queue, ..Default::default() }))
-        .await
-        .into_iter()
-        .map(|(url, r)| match r {
-            Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
-            Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
-        })
-        .collect();
+    let opts = AddOptions { later, queue, if_exists: b.if_exists, ..Default::default() };
+    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder)).collect(), dir, opts) }).await;
+    let results: Vec<serde_json::Value> = match added {
+        Ok(l) => l
+            .into_iter()
+            .map(|(url, r)| match r {
+                Ok(o) => serde_json::json!({ "url": url, "id": o.id, "outcome": o.outcome }),
+                Err(e) => serde_json::json!({ "url": url, "error": format!("{e:#}") }),
+            })
+            .collect(),
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    };
     Json(serde_json::json!({ "results": results })).into_response()
+}
+
+#[derive(Deserialize)]
+struct FolderBody {
+    url: String,
+    /// How many folders further down; 0 for this folder's own files only.
+    #[serde(default)]
+    depth: Option<u32>,
+}
+
+/// The files of a whole folder: an "Index of" page, or an FTP folder. Nothing is queued by this call.
+async fn list_folder(State(app): State<App>, h: HeaderMap, Json(b): Json<FolderBody>) -> Response {
+    if let Err(c) = guard(&app, &h, true) {
+        return c.into_response();
+    }
+    match app.mgr.list_folder(&b.url, b.depth).await {
+        Ok(f) => Json(f).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
 }
 
 /// A page to scan, and how.
@@ -2045,6 +2179,9 @@ struct SettingsBody {
     /// The temporary folder; empty is the default.
     #[serde(default)]
     temp_dir: Option<String>,
+    /// `number`, `ask` or `replace`.
+    #[serde(default)]
+    if_exists: Option<reidm_core::IfExists>,
     #[serde(default)]
     seed_ratio: Option<f64>,
     #[serde(default)]
@@ -2151,6 +2288,11 @@ struct SettingsBody {
     /// Forget the ones there are (before adding).
     #[serde(default)]
     archive_passwords_forget: bool,
+    /// The program run for each finished download, by its full path; empty for none.
+    #[serde(default)]
+    run_after: Option<String>,
+    #[serde(default)]
+    run_after_args: Option<Vec<String>>,
     #[serde(default)]
     remote_access: Option<bool>,
     #[serde(default)]
@@ -2385,6 +2527,9 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
     out["browser_cookies"] = serde_json::to_value(&s.browser_cookies).unwrap_or_default();
     out["torrent_watch_dir"] = s.torrent_watch_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
     out["torrent_leave_out"] = serde_json::json!(s.torrent_leave_out);
+    out["run_after"] = s.run_after.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into();
+    out["run_after_args"] = serde_json::json!(s.run_after_args);
+    out["if_exists"] = serde_json::json!(s.if_exists);
     out["keep_server_date"] = s.keep_server_date.into();
     out["mark_downloads"] = s.mark_downloads.into();
     out["user_agent"] = s.user_agent.clone().into();
@@ -2457,6 +2602,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
     });
     let patch = SettingsPatch {
         archive_passwords,
+        run_after: b.run_after.map(|p| std::path::PathBuf::from(p.trim())),
+        run_after_args: b.run_after_args,
         default_dir: dir,
         connections: b.connections,
         max_concurrent: b.max_concurrent,
@@ -2466,6 +2613,7 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         sort_by_category: b.sort_by_category,
         category_dirs: b.category_dirs.map(|m| m.into_iter().filter(|(_, d)| !d.trim().is_empty()).map(|(c, d)| (c, std::path::PathBuf::from(d.trim()))).collect()),
         temp_dir: b.temp_dir.map(|d| std::path::PathBuf::from(d.trim())),
+        if_exists: b.if_exists,
         seed_ratio: b.seed_ratio,
         upload_limit: b.upload_limit,
         torrent_port: b.torrent_port,
@@ -2944,6 +3092,8 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/:id/limit", post(set_limit))
         .route("/api/downloads/:id/extract", post(extract))
         .route("/api/downloads/:id/files", post(set_files))
+        .route("/api/downloads/:id/existing", post(answer_existing))
+        .route("/api/downloads/:id/headers", get(headers_of).post(set_headers))
         .route("/api/downloads/:id/connections", post(set_connections))
         .route("/api/downloads/:id/:what", post(act))
         .route("/api/queue/:what", post(queue))
@@ -2977,6 +3127,7 @@ pub fn router(app: App) -> Router {
         .route("/api/certificate", post(certificate))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
+        .route("/api/folder", post(list_folder))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
         .route("/api/offers/:id", axum::routing::delete(drop_offer))
         .route("/api/offers/:id/take", post(take_offer))

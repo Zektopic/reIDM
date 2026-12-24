@@ -328,8 +328,8 @@ downloaded is kept. On Linux, reIDM reserves a download's full size when it star
 that is too small says so straight away rather than part way through.
 
 **A finished download is called `name (1).ext`.** Something else was saved under its name while
-it downloaded — often the browser's own copy. reIDM never replaces a file it did not create, so
-both are kept.
+it downloaded — often the browser's own copy. reIDM doesn't replace a file it did not create
+unless you [tell it to](USER_GUIDE.md#a-file-of-that-name-is-there-already), so both are kept.
 
 **The window says it can't reach the service, but it's running.** The window authenticates with
 the token in the data folder's `api-token`, written when the service starts. If the service runs

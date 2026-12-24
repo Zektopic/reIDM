@@ -1,5 +1,76 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **A whole folder.** Site Grabber's *The whole folder* (always on for `ftp://`), `reidm folder` and `POST /api/folder` take a server's "Index of" page or an FTP folder with the folders in it, saved in the same folders. Nothing above the address, or on another site, is asked for.
+* **A file of that name is there already:** Options › Advanced lets you choose between numbering the new one (as before), being asked (*Keep both*, *Replace*, *Skip*) and replacing. The old file goes only when the new one is whole. Also in *Add URL*, `reidm add --if-exists` and the API's `if_exists`.
+* **The headers a download is asked with**, to see, change, and paste from the browser (`Name: value` lines or *Copy as cURL*): Properties › Headers, `reidm headers`, `GET`/`POST /api/downloads/{id}/headers`. They go to the address's own host alone.
+* **A program after each download** (Options › Advanced, off by default): a virus scanner or a script of yours, started without a shell with the file as an argument. When it ends with another code than 0 the download says *Problem reported*, and its archive isn't extracted.
+* **Reorder the queue by dragging**: sorted by #, a row dropped between two others goes there. Also `reidm queue order`, and `before`/`after` in the API.
+* Each queue has its own colour in the list and the sidebar, with its name on hover, and *Download later* offers the queue chosen last (Add URL, batch, site grabber).
+* **Extract** in the *Download complete* window, which stays and says how it goes. With *Extract archives when they finish* on, a split archive is extracted by itself once the last of its volumes is here, whichever that is; before, it was tried with the first, and failed.
+* **IPv4 when a server refuses over IPv6**: after a 403 over IPv6 the same is asked once over IPv4, and the download stays there if that works (file hosts tie a link to the address that opened the page). FTP tries a server's next address when one doesn't answer, and works over IPv6.
+* **A self-signed certificate can be allowed for an `ftps://` server too.**
+* **Files of a torrent that weren't chosen no longer stay behind as empty files** once the torrent is finished and not shared.
+* **Only a part of a video**: from one time to another, under a video's address in *Add URL*, or
+  `reidm add ADDRESS --from 1:20 --to 3:05`. It may begin some seconds early; *Exactly* (`--exact`) cuts it right
+  there, slowly. Needs ffmpeg.
+* **Names of videos** (Options › Advanced, `reidm options video_name`): a template such as `{artist} - {title}` for every
+  video you give no name yourself, with an example of what comes of it. Also for one download: `--name`.
+* **A video's picture alone** (*Its picture only*, `--picture`), and **its chapters as files** in a folder beside it
+  (`--chapters`): the tracks of an album in one long video, say.
+* **yt-dlp's nightly builds** as a choice (Options › Advanced), for when a site's videos stopped working and the
+  newest release doesn't help. Checked against their published checksums like the releases; switched off, the
+  release comes back.
+* **A file that a site gives only to the browser is downloaded there**: a link given to reIDM by hand is looked at
+  first, and where reIDM is refused (403) the browser takes it, and says so.
+* **A torrent's info hash alone** counts as its magnet link, in *Add torrent*, *Add URL* and `reidm add`. *Add URL* takes
+  magnet links too.
+
+### Fixed
+* **A live stream's recording is never written over.** Pause, a restart, an error or a new speed limit used to begin the same file
+  again. What was recorded so far is now put into the download folder as *title (part 1).ts*, and a new speed limit waits.
+* **Behind a proxy set in Options**, the video tools are fetched, new versions of reIDM are found and fetched, and `reidm grab` works.
+* **A connection that has come nearly to a standstill is replaced**, at most three times in a run: the last piece of a download no
+  longer takes minutes. The old one stays when the server refuses a new one.
+* **reIDM no longer ends at its start** where the environment variable `OPENSSL_ia32cap` asks for something the processor lacks, nor at
+  its first torrent connection on processors whose clock fails a self-test: the C library that did so (AWS-LC) is gone.
+* **A finished torrent that isn't shared is let go of**: programs in it start, and 7-Zip can open its archives, while reIDM runs.
+* **Several downloads from a server that allows few connections** take turns instead of failing one after another.
+* **A right file isn't replaced by a wrong one**: downloaded again and not matching its checksum, the new one is kept beside it as
+  *name.wrong-checksum*.
+* **The clipboard** is read on one thread of its own: a program that is slow to give out what it copied no longer holds the window up,
+  and on Windows two threads can't have it open at once.
+* **A list that a site cut short** says how many of its videos came and why, with *Try again*.
+* **A damaged ffmpeg** of reIDM's own is fetched again; somebody else's is named in the message.
+* Looking a video up no longer waits 20 seconds for each server that a network drops; sizes beside the heights are those of what is
+  downloaded, with its sound; a video ends when yt-dlp does, whoever still holds its output.
+* The update check works for people who share an address with many (GitHub's 60 questions an hour) and with an old token in the
+  environment. Only `REIDM_GH_TOKEN` counts now.
+* A page the grabber can't read is an error with its reason, not a page without files.
+* The proxy of an environment variable is named when it doesn't answer; on Windows the computer's own proxy setting comes before it.
+* A server that gives a file to anything but a browser is asked under reIDM's own name for links from the browser too.
+* A 403 of Akamai's is explained as what it is: the file is for browsers only. An unheard-of 4xx in the middle is tried again later.
+* *Start at sign-in* and the entry for magnet links survive an update of the package and a move of the program.
+* Windows: bringing the window forward no longer presses Alt for every program; the tray's tooltip is set every five seconds at most;
+  the policy not to mark downloads is followed; run from inside a ZIP, reIDM doesn't register itself with the browsers.
+* The window's preferences are written on a thread, whole or not at all; a list is imported without stopping the window, and one
+  larger than 64 MB is refused. A dropped `.url` in UTF-16 is read.
+* Trackers in the local network are left out of magnet links. A torrent one piece short after a pause is looked at again.
+* aria2's `addTorrent`, `addMetalink` and GET form take base64 without `=` and with `-` and `_`.
+* **Alt+click** gives the browser what a plain click would have: in Firefox it did nothing, in Chrome it saved the page before the file.
+* What stays with the browser keeps the name and the folder that another extension, or the page, gives it.
+* *Download all links* takes thousands of links: they go to reIDM in parts.
+* *Never on this site* and *Pause here* hold for links that hide where they come from.
+* *Smaller than … KB* also holds where the browser doesn't know the size when a download begins, as in Firefox, and for clicked links.
+* Files only the page itself can fetch (Telegram Web, some of WeTransfer's) are left alone. A server's name for a file is read as reIDM
+  reads it. Short sounds are among a page's media; an answer in JSON at an address ending in `.mpd` isn't.
+* *Restart* of a finished download whose name came from the server left the old file where it was and saved the new one as `name (1)`. It takes the old one's place, as other restarts do.
+* A file that a server sends packed with Brotli, though it wasn't asked to, is unpacked, as with gzip.
+* Long MP4s joined by ffmpeg 9.1 or later should no longer go silent after some minutes on Apple's players (not tried on one).
+* Subtitles fetched alone showed 0 B once they were done.
+
 ## 0.32.0
 
 ### Added

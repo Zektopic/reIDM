@@ -129,6 +129,25 @@ pub fn volumes(archive: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// The split archive the file at `path` is a volume of, as a path that all its volumes share, and which
+/// one it is; their first volume is the one [`kind_of`] knows. An `x.rar` may be a whole archive as well.
+pub fn volume_of(path: &Path) -> Option<(PathBuf, u32)> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let digits = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
+    let (stem, last) = name.rsplit_once('.')?;
+    let (set, n) = match last {
+        n if n.len() == 3 && digits(n) => ([".7z", ".zip", ".rar"].iter().any(|e| stem.ends_with(e)).then(|| format!("{stem}.*"))?, n.parse().ok()?),
+        "rar" => match stem.rsplit_once(".part").filter(|(_, n)| digits(n)) {
+            Some((s, n)) => (format!("{s}.part*.rar"), n.parse().ok()?),
+            None => (name.clone(), 0),
+        },
+        // x.rar, x.r00, x.r01, …
+        r if r.len() == 3 && r.starts_with('r') && digits(&r[1..]) => (format!("{stem}.rar"), r[1..].parse::<u32>().ok()? + 1),
+        _ => return None,
+    };
+    Some((path.with_file_name(set), n))
+}
+
 /// Where an entry called `name` goes under `root`, if it stays under it. One stored with its full
 /// path (`/home/me/a.txt`, `C:\Users\me\a.txt`) keeps the path's folders, as in other archivers; one
 /// that climbs out (`..`) goes nowhere.
@@ -198,6 +217,12 @@ fn some_or_say(files: usize, outside: usize, left_out: usize) -> Result<Out> {
 /// (what is free less what reIDM keeps free); `seven_zip` is 7-Zip's program, when there is one;
 /// `passwords` are tried in turn on an archive that wants one.
 pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>, passwords: &[String]) -> Result<Extracted> {
+    extract_or(archive, free, seven_zip, passwords, true)
+}
+
+/// [`extract`]; without `keep_half`, what came out before it failed is taken away again. For a split
+/// archive that may only lack a volume still to come, and is then tried again.
+pub(crate) fn extract_or(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>, passwords: &[String], keep_half: bool) -> Result<Extracted> {
     let kind = kind_of(archive).context("not an archive reIDM extracts")?;
     let dest = folder_for(archive);
     let mut password = None;
@@ -220,7 +245,9 @@ pub fn extract(archive: &Path, free: Option<u64>, seven_zip: Option<&Path>, pass
         Ok((files, whole)) => Ok(Extracted { folder: dest, files, whole, password }),
         Err(e) => {
             // Half an archive in a folder named after it would look like all of it.
-            if dest.exists() {
+            if dest.exists() && !keep_half {
+                let _ = std::fs::remove_dir_all(&dest);
+            } else if dest.exists() {
                 let _ = std::fs::rename(&dest, dest.with_file_name(format!("{} (incomplete)", dest.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))));
             }
             Err(e)
@@ -810,6 +837,19 @@ mod tests {
         assert_eq!(of("c.rar"), ["c.rar", "c.r00", "c.r01"]);
         assert_eq!((of("d.zip"), of("a.rar")), (vec!["d.zip".to_string()], vec!["a.rar".to_string()]));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_volume_knows_its_set_and_its_number() {
+        let of = |n: &str| volume_of(&Path::new("/d").join(n)).map(|(p, n)| (p.file_name().unwrap().to_str().unwrap().to_string(), n));
+        let set = |s: &str, n| Some((s.to_string(), n));
+        assert_eq!((of("A.part01.rar"), of("a.part12.RAR")), (set("a.part*.rar", 1), set("a.part*.rar", 12)));
+        assert_eq!((of("b.7z.001"), of("b.7z.002"), of("b.zip.010")), (set("b.7z.*", 1), set("b.7z.*", 2), set("b.zip.*", 10)));
+        assert_eq!((of("c.rar"), of("c.r00"), of("c.r41")), (set("c.rar", 0), set("c.rar", 1), set("c.rar", 42)));
+        for n in ["a.zip", "a.7z", "photo.001", "a.part.rar.txt", "rar", "notes.r1", "x.r+1", "a.partx.rar.gz"] {
+            assert_eq!(of(n), None, "{n}");
+        }
+        assert_ne!(volume_of(Path::new("/d/a.r00")).unwrap().0, volume_of(Path::new("/e/a.r00")).unwrap().0, "another folder's is another's");
     }
 
     /// With the real 7-Zip, where there is one: `REIDM_TEST_7Z=/path/to/7zz cargo test …`.

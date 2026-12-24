@@ -73,6 +73,18 @@ impl App {
                     if let Some(ua) = detail.as_ref().and_then(|d| d.request.user_agent.clone()) {
                         row(ui, "Sent as", ua);
                     }
+                    if it.torrent.is_none() && self.snap.service.settings.as_ref().is_some_and(|s| s.rest.contains_key("if_exists")) && !reidm_core::ftp::is_ftp(&it.request.url) {
+                        label(ui, p, "Headers");
+                        ui.horizontal(|ui| {
+                            if ui.button("See and change…").on_hover_text("What the site is told: the page it came from, cookies, keys. They can be pasted from the browser's developer tools.").clicked() {
+                                cmd = Some("headers");
+                            }
+                            if matches!(&it.status, Status::Failed(e) if e.contains("HTTP 401") || e.contains("HTTP 403")) {
+                                label(ui, p, "The site refused it: those the browser sends may help.");
+                            }
+                        });
+                        ui.end_row();
+                    }
                     if let Some(m) = &it.request.media {
                         row(ui, "Fetched with", format!("yt-dlp, format {}", m.format));
                     }
@@ -88,6 +100,9 @@ impl App {
                     row(ui, "Status", status);
                     if let Some(g) = gone {
                         row(ui, "", g.why().to_string());
+                    }
+                    if let Some(said) = it.program_said.clone().filter(|_| it.status == Status::Done) {
+                        row(ui, "Your program", said);
                     }
                     // The service says "the certificate of nas.lan …" where that is what stopped it.
                     if matches!(&it.status, Status::Failed(e) if e.contains("the certificate of ")) {
@@ -147,7 +162,7 @@ impl App {
                         row(ui, "Time taken", t);
                     }
                     // *Archive*: a finished archive's extraction, or the offer to extract it.
-                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && reidm_core::extract::kind_of(&it.path).is_some();
+                    let archive = it.status == Status::Done && it.torrent.is_none() && it.request.media.is_none() && (reidm_core::extract::kind_of(&it.path).is_some() || reidm_core::extract::volume_of(&it.path).is_some());
                     if archive || it.extracted.is_some() {
                         label(ui, p, "Archive");
                         ui.vertical(|ui| match &it.extracted {
@@ -183,7 +198,7 @@ impl App {
                                 }
                             }
                             None => {
-                                if ui.button("Extract").on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
+                                if ui.button(tr("Extract")).on_hover_text("Into a folder beside it, named after it. The archive is kept.").clicked() {
                                     cmd = Some("extract");
                                 }
                             }
@@ -460,7 +475,9 @@ impl App {
             });
         }
         if let Some(c) = cmd {
-            if c == "again" {
+            if c == "headers" {
+                self.open_headers(id);
+            } else if c == "again" {
                 self.download_again(id);
             } else if c == "play" {
                 self.play(id);

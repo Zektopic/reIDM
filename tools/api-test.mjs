@@ -67,6 +67,18 @@ const site = http.createServer((req, res) => {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="nas"' });
     return res.end();
   }
+  if (u.pathname === '/keyed.bin') {
+    if (req.headers['x-key'] === 'k3y') return serve(F, req, res, false);
+    res.writeHead(403);
+    return res.end();
+  }
+  if (u.pathname.startsWith('/pub/')) {
+    const lists = { '/pub/': ['../', 'f.bin', 'in%20here/', '/slow.bin'], '/pub/in%20here/': ['../', 'f.bin'] };
+    if (u.pathname.endsWith('/f.bin')) return serve(F, req, res, false);
+    const l = lists[u.pathname];
+    res.writeHead(l ? 200 : 404, { 'Content-Type': 'text/html' });
+    return res.end(l && `<title>Index of /pub/</title>${l.map((h) => `<a href="${h}">${h}</a>\n`).join('')}`);
+  }
   if (u.pathname === '/long.bin') return serve(LONG, req, res, true);
   res.writeHead(404); res.end();
 });
@@ -208,6 +220,17 @@ try {
   await api('POST', `/api/downloads/${rs}/pause`);
   await api('DELETE', `/api/downloads/${rs}?purge=true`);
 
+  // Beside another one in the queue, a selection as a block.
+  const line = [];
+  for (const n of [1, 2, 3, 4]) line.push(await add({ url: `http://127.0.0.1:${SITE}/f.bin?line${n}`, later: true }));
+  const inLine = async () => { const all = (await api('GET', '/api/downloads')).body.filter((x) => line.includes(x.id)); return all.sort((a, b) => a.order - b.order).map((x) => line.indexOf(x.id) + 1).join(''); };
+  await api('POST', '/api/downloads/bulk', { ids: [line[3], line[0]], action: 'move', to: 'before', target: line[2] });
+  check('two are put before a third', (await inLine()) === '2143', await inLine());
+  const ordered = await cli(['queue', 'order', String(line[1]), 'after', String(line[2])]);
+  check('cli queue order', ordered.code === 0 && (await inLine()) === '1432', `${ordered.out} ${await inLine()}`);
+  check('beside nobody is refused', (await api('POST', `/api/downloads/${line[0]}/move`, { to: 'after' })).status === 400);
+  await api('POST', '/api/downloads/bulk', { ids: line, action: 'remove' });
+
   // 7. Remove with and without the file.
   const pu = await add({ url: `http://127.0.0.1:${SITE}/f.bin?purge` });
   const ipu = await done(pu);
@@ -285,6 +308,60 @@ try {
 
   // 11. Killed, as by a power cut, and started again: the download goes on by itself, from where
   // it was, and the paused one stays paused.
+  // 0.33: a whole folder, into the same folders.
+  const folder = await cli(['folder', `http://127.0.0.1:${SITE}/pub/`, '--add', '--dir', path.join(run, 'whole')]);
+  check('cli folder finds the files and adds them', folder.code === 0 && folder.out.includes('pub/in here/f.bin') && folder.out.includes('2 queued') && !folder.out.includes('slow'), folder.out);
+  const inside = path.join(run, 'whole', 'pub', 'in here', 'f.bin');
+  await until('the file in its folder', () => fs.existsSync(inside) && fs.existsSync(path.join(run, 'whole', 'pub', 'f.bin')));
+  check('each file is in its folder', fs.readFileSync(inside).equals(F));
+  const out = await api('POST', '/api/downloads/batch', { items: [{ url: `http://127.0.0.1:${SITE}/f.bin?up`, folder: '../up' }] });
+  check('a folder that leads out is refused', out.status === 400, `${out.status}`);
+
+  // A file of that name is there already.
+  const same = path.join(run, 'same');
+  fs.mkdirSync(same);
+  fs.writeFileSync(path.join(same, 'f.bin'), 'mine');
+  const numbered = await done(await add({ url: `http://127.0.0.1:${SITE}/f.bin?n`, dir: same, if_exists: 'ask' }));
+  const row = (await api('GET', '/api/downloads/rows')).body.rows.find((r) => r.id === numbered.id);
+  check('both are kept while it is asked', path.basename(numbered.path) === 'f (1).bin' && row.there?.size === 4 && fs.readFileSync(path.join(same, 'f.bin'), 'utf8') === 'mine', JSON.stringify(row));
+  const answered = await api('POST', `/api/downloads/${numbered.id}/existing`, { answer: 'replace' });
+  check('replaced when told to', answered.status === 204 && fs.readFileSync(path.join(same, 'f.bin')).equals(F) && !fs.existsSync(path.join(same, 'f (1).bin')), `${answered.status}`);
+  const skipped = await api('POST', '/api/downloads', { url: `http://127.0.0.1:${SITE}/f.bin?s`, dir: same, if_exists: 'skip' });
+  check('skipped when asked to', skipped.status === 400 && /skipped/.test(JSON.stringify(skipped.body ?? skipped.text)), JSON.stringify(skipped));
+  const opt = await cli(['options', 'if_exists', 'ask']);
+  check('cli options sets what to do', opt.code === 0 && (await api('GET', '/api/settings')).body.if_exists === 'ask', opt.out);
+  await cli(['options', 'if_exists', 'number']);
+
+  // The headers of one download.
+  const keyed = await add({ url: `http://127.0.0.1:${SITE}/keyed.bin`, cookie: 'sid=s3cret' });
+  check('refused without the key', (await done(keyed)).status.state === 'Failed');
+  const pasted = await cli(['headers', String(keyed), 'set'], 'X-Key: k3y\nRange: bytes=5-\n');
+  const heads = await cli(['headers', String(keyed)]);
+  check('cli headers sets and lists them, the secret ones unsaid', pasted.code === 0 && heads.out.includes('X-Key: (secret)') && heads.out.includes('Cookie: (secret)') && !/s3cret|k3y/.test(heads.out), pasted.out + heads.out);
+  const seenBy = JSON.stringify([(await api('GET', '/api/downloads')).body, (await api('GET', `/api/downloads/${keyed}`)).body, (await api('GET', '/api/downloads/rows')).body]);
+  check('nor told in the list', !/s3cret|k3y/.test(seenBy));
+  await api('POST', `/api/downloads/${keyed}/resume`);
+  check('and it goes through', (await done(keyed)).status.state === 'Done');
+  const leftOut = await cli(['headers', String(keyed), 'remove', 'x-key']);
+  check('cli headers remove', leftOut.code === 0 && !(await cli(['headers', String(keyed)])).out.includes('X-Key'), leftOut.out);
+
+  // A program after each download, which only whoever has the token may choose.
+  const program = path.join(run, 'after.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho "$1|$2" > '${run}/after.out'\nexit 3\n`, { mode: 0o755 });
+  for (const [who, headers, want] of [['without the token', {}, 401], ['an extension', { Origin: 'chrome-extension://abcdefgh', 'X-Reidm-Token': token }, 403], ['a web page', { Origin: 'https://evil.example', 'X-Reidm-Token': token }, 403]]) {
+    const r = await fetch(`http://127.0.0.1:${UI}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ run_after: program }) });
+    check(`${who} cannot choose a program`, r.status === want, `${r.status}`);
+  }
+  check('nor is one by its name alone', (await api('POST', '/api/settings', { run_after: 'sh' })).status === 400);
+  const chosenProgram = await cli(['options', 'run_after', program]);
+  const chosenArgs = await cli(['options', 'run_after_args', '--', '--scan']);
+  check('cli options chooses it', chosenProgram.code === 0 && chosenArgs.code === 0, chosenProgram.out + chosenArgs.out);
+  const scanned = await done(await add({ url: `http://127.0.0.1:${SITE}/f.bin?scan`, filename: 'a b;c.bin' }));
+  const saidNo = await until('the program', async () => (await api('GET', '/api/downloads/rows')).body.rows.find((r) => r.id === scanned.id && r.program_said));
+  check('it is run with the file, and heard', fs.readFileSync(path.join(run, 'after.out'), 'utf8') === `--scan|${scanned.path}\n` && /exit code 3/.test(saidNo.program_said), JSON.stringify(saidNo));
+  await cli(['options', 'run_after', '']);
+  check('and off again', (await api('GET', '/api/settings')).body.run_after === '');
+
   const cut = await add({ url: `http://127.0.0.1:${SITE}/long.bin` });
   const held = await add({ url: `http://127.0.0.1:${SITE}/slow.bin?held` });
   await api('POST', `/api/downloads/${held}/pause`);

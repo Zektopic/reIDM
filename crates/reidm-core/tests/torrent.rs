@@ -756,6 +756,55 @@ async fn files_not_chosen_go_with_the_rest() {
     wait_for("the folder to go", || !folder.exists()).await;
 }
 
+/// Files that weren't chosen are there only while the engine holds the torrent, and choosing one later, or
+/// sharing it again, works as if they had never gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_files_go_once_the_torrent_is_finished_and_not_shared() {
+    let dir = tmp("empties");
+    let pack = dir.join("seeder").join("pack");
+    std::fs::create_dir_all(pack.join("extra/deep")).unwrap();
+    // Whole pieces each, so that no file has a part of another's piece.
+    let size = 4 * 16384;
+    for (i, n) in ["a.bin", "b.bin", "extra/deep/c.bin"].iter().enumerate() {
+        std::fs::write(pack.join(n), vec![i as u8 + 1; size]).unwrap();
+    }
+    let (bytes, hash, peer, _seeder) = seed(&pack).await;
+    let m = quiet_manager(&dir);
+    let index = |files: &[reidm_core::TorrentFile], n: &str| files.iter().position(|f| f.path.ends_with(n)).unwrap();
+    let info = m.inspect_torrent(None, Some(bytes.clone())).await.unwrap();
+    let (a, b) = (index(&info.files, "a.bin"), index(&info.files, "b.bin"));
+    let mut req = from_peer(&dir, "t", &bytes, &hash, &peer);
+    req.torrent.as_mut().unwrap().files = Some(vec![a]);
+    let id = m.add(req).unwrap();
+    let it = finished(&m, id).await;
+    assert_eq!(it.status, Status::Done);
+    let folder = it.path.clone();
+    let gone = |n: &str| !folder.join(n).exists();
+    wait_for("the empty files to go", || gone("b.bin") && gone("extra")).await;
+    assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), vec![1u8; size]);
+
+    // One of them after all.
+    m.set_torrent_files(id, vec![a, b]).await.unwrap();
+    assert_eq!(finished(&m, id).await.status, Status::Done);
+    assert_eq!(std::fs::read(folder.join("b.bin")).unwrap(), vec![2u8; size], "it went into the file, not into one that is gone");
+    assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), vec![1u8; size]);
+    wait_for("the other empty one to go", || gone("extra")).await;
+
+    // Shared, the engine needs its files; and then no more.
+    m.set_seeding(id, true).await.unwrap();
+    assert!(m.get(id).unwrap().torrent.unwrap().seeding);
+    m.set_seeding(id, false).await.unwrap();
+    assert!(gone("extra") && !gone("a.bin") && !gone("b.bin"));
+    // A file of the user's that turned up under such a name isn't touched.
+    std::fs::create_dir_all(folder.join("extra/deep")).unwrap();
+    std::fs::write(folder.join("extra/deep/c.bin"), b"mine").unwrap();
+    m.set_seeding(id, true).await.unwrap();
+    m.set_seeding(id, false).await.unwrap();
+    assert_eq!(std::fs::read(folder.join("extra/deep/c.bin")).unwrap(), b"mine");
+    m.remove(id, true);
+    wait_for("the folder to go", || !folder.exists()).await;
+}
+
 /// The same torrent, marked as private.
 fn made_private(bytes: &[u8]) -> (Vec<u8>, String) {
     // `private` sorts last in the description, which is itself last in the file.

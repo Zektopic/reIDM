@@ -78,7 +78,7 @@ fn state(m: &Manager, id: u64) -> Status {
     m.get(id).unwrap().status
 }
 
-const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None, expect_size: None, within_ms: None };
+const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None, expect_size: None, within_ms: None, if_exists: None };
 
 #[test]
 fn what_was_running_or_waiting_carries_on_and_what_was_paused_does_not() {

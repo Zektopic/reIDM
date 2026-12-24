@@ -48,6 +48,8 @@ pub(super) enum PickFor {
     /// A rule's, by its place in the list.
     RuleDir(usize),
     TempDir,
+    /// Options › Advanced: the program run after each download.
+    Program,
     /// Where to move these downloads.
     MoveTo(Vec<u64>),
     /// Options › Torrents' own folder.
@@ -107,6 +109,8 @@ pub(super) struct AddState {
     pub(super) checksum: String,
     /// The addresses are one file on several servers, not several files.
     pub(super) same_file: bool,
+    /// When a file of that name is there already: which of the dialog's choices.
+    pub(super) if_exists: usize,
 }
 
 /// The addresses in `text`, one a line: files and pages, magnet links, and torrents by their info hash.
@@ -324,6 +328,10 @@ pub(super) struct GrabState {
     pub(super) include: String,
     pub(super) exclude: String,
     pub(super) sizes: bool,
+    /// All the files of a folder, in the folders they are in there.
+    pub(super) whole: bool,
+    /// What was left out of the folder, and why.
+    pub(super) note: Option<String>,
     pub(super) folder: SaveTo,
     pub(super) scanning: bool,
     pub(super) error: Option<String>,
@@ -332,5 +340,5 @@ pub(super) struct GrabState {
     pub(super) selected: Vec<bool>,
     pub(super) pick: crate::ticks::Ticks,
     /// A scan runs on its own thread because it is network-bound and can take a while.
-    pub(super) rx: Option<Receiver<Result<Vec<Found>, String>>>,
+    pub(super) rx: Option<Receiver<crate::api::Grabbed>>,
 }

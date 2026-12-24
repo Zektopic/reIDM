@@ -26,6 +26,10 @@ pub struct Server {
     pub no_retr: AtomicBool,
     /// Send the file, but never the `226` that says it was sent.
     pub no_226: AtomicBool,
+    /// Folders' lists for `MLSD`, by path; without one it is "not implemented".
+    pub mlsd: Mutex<std::collections::HashMap<String, String>>,
+    /// The same for `LIST`.
+    pub list: Mutex<std::collections::HashMap<String, String>>,
 }
 
 struct Open<'a>(&'a AtomicUsize);
@@ -36,7 +40,10 @@ impl Drop for Open<'_> {
 }
 
 pub fn serve(s: Arc<Server>) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(TcpListener::bind("127.0.0.1:0").unwrap(), s)
+}
+
+pub fn serve_on(l: TcpListener, s: Arc<Server>) -> u16 {
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
@@ -63,6 +70,7 @@ fn session(s: Arc<Server>, c: TcpStream) {
     say(&mut w, "220 test server");
     let mut data: Option<TcpListener> = None;
     let mut rest = 0usize;
+    let mut cwd = String::from("/");
     let mut line = String::new();
     loop {
         line.clear();
@@ -99,7 +107,7 @@ fn session(s: Arc<Server>, c: TcpStream) {
                 say(&mut w, &format!("227 Entering Passive Mode (127,0,0,1,{},{})", p >> 8, p & 255));
             }
             "EPSV" => {
-                let d = TcpListener::bind("127.0.0.1:0").unwrap();
+                let d = TcpListener::bind((w.local_addr().unwrap().ip(), 0)).unwrap();
                 let p = d.local_addr().unwrap().port();
                 data = Some(d);
                 say(&mut w, &format!("229 Entering Extended Passive Mode (|||{p}|)"));
@@ -133,6 +141,24 @@ fn session(s: Arc<Server>, c: TcpStream) {
                     say(&mut w, "226 done");
                 }
             }
+            "CWD" if s.mlsd.lock().unwrap().contains_key(&arg) || s.list.lock().unwrap().contains_key(&arg) => {
+                cwd = arg;
+                say(&mut w, "250 there");
+            }
+            "CWD" => say(&mut w, "550 no such folder"),
+            "MLSD" | "LIST" => {
+                let lists = if verb == "MLSD" { &s.mlsd } else { &s.list };
+                let text = lists.lock().unwrap().get(&cwd).cloned();
+                let (Some(text), Some(d)) = (text, data.take()) else {
+                    say(&mut w, "502 not implemented");
+                    continue;
+                };
+                say(&mut w, "150 sending");
+                let (mut dc, _) = d.accept().unwrap();
+                let _ = dc.write_all(text.as_bytes());
+                drop(dc);
+                say(&mut w, "226 done");
+            }
             "QUIT" => {
                 say(&mut w, "221 bye");
                 return;
@@ -142,6 +168,7 @@ fn session(s: Arc<Server>, c: TcpStream) {
     }
 }
 
+#[allow(dead_code)]
 pub fn body(n: usize, seed: u8) -> Vec<u8> {
     (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
 }

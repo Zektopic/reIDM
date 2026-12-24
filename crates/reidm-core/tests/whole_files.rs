@@ -46,7 +46,7 @@ async fn ended(m: &Manager, id: u64) -> Item {
     }
 }
 
-const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None, expect_size: None, within_ms: None };
+const LATER: AddOptions = AddOptions { later: true, refuse_html: false, queue: None, expect_size: None, within_ms: None, if_exists: None };
 
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_an_unfinished_download_leaves_another_file_at_its_path() {

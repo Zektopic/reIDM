@@ -9,6 +9,7 @@
 //! - the request's own cookies and its password go to the very host and port they are for;
 //! - cookies known to be a domain's, and those set on the way, go where their domain, path and
 //!   `Secure` say, and nowhere else;
+//! - headers given by hand go no further than the password does;
 //! - of the page's address, another site is told only the origin, and an unsafe one nothing.
 
 use crate::{Request, Trouble};
@@ -73,10 +74,15 @@ pub(crate) fn policy() -> redirect::Policy {
 pub(crate) struct Asker {
     pub(crate) url: String,
     headers: HeaderMap,
+    /// Those of the headers that were given by hand: for the address's own host.
+    by_hand: Vec<header::HeaderName>,
     jar: Jar,
     /// Whether reIDM's name was left to it, and whether it says its own now.
     free_name: bool,
     own_name: AtomicBool,
+    /// Asked over IPv4 from now on, after a refusal over IPv6; and whether that was tried.
+    over_v4: AtomicBool,
+    tried_v4: AtomicBool,
 }
 
 /// What reIDM calls itself to a server that doesn't believe it to be a browser.
@@ -108,7 +114,8 @@ impl Asker {
                 jar.add_cookie_str(&format!("{}={}; Domain={}; Path={path}{}", c.name, c.value, c.domain, if c.secure { "; Secure" } else { "" }), &u);
             }
         }
-        Asker { url: req.url.trim().to_string(), headers, jar, free_name: false, own_name: AtomicBool::new(false) }
+        let by_hand = req.headers.iter().filter_map(|h| header::HeaderName::from_bytes(h.name.as_bytes()).ok()).collect();
+        Asker { url: req.url.trim().to_string(), headers, by_hand, jar, free_name: false, own_name: AtomicBool::new(false), over_v4: AtomicBool::new(false), tried_v4: AtomicBool::new(false) }
     }
 
     /// Nobody chose what reIDM calls itself for `req`: it may try another name.
@@ -124,6 +131,19 @@ impl Asker {
 
     pub(crate) fn use_own_name(&self, yes: bool) {
         self.own_name.store(yes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn over_v4(&self) -> bool {
+        self.over_v4.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn stay_over_v4(&self) {
+        self.over_v4.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether IPv4 is still to be tried; once for all of a download's connections.
+    pub(crate) fn may_try_v4(&self) -> bool {
+        !self.tried_v4.swap(true, Ordering::Relaxed)
     }
 
     /// The `Cookie` header for `to`, when `first` was asked first.
@@ -155,6 +175,7 @@ impl Asker {
         if steps > 0 {
             if !home {
                 h.remove(header::AUTHORIZATION);
+                self.by_hand.iter().for_each(|k| _ = h.remove(k));
             }
             let page = h.get(header::REFERER).and_then(|r| r.to_str().ok()).and_then(|r| Url::parse(r).ok());
             if let Some(page) = page.filter(|p| p.origin() != to.origin()) {

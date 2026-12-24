@@ -811,6 +811,18 @@ impl App {
                         let r = ui.add_enabled(on, egui::Checkbox::without_text(&mut b));
                         r.changed().then_some(AdvValue::Flag(b))
                     }
+                    (AdvValue::Text(mut t), Kind::Choice(of)) => {
+                        let was = t.clone();
+                        let shown = of.iter().find(|(k, _)| *k == t).map_or(t.as_str(), |(_, name)| name).to_string();
+                        ui.add_enabled_ui(on, |ui| {
+                            egui::ComboBox::from_id_salt(a.key).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                                for (k, name) in of {
+                                    ui.selectable_value(&mut t, k.to_string(), *name);
+                                }
+                            })
+                        });
+                        (t != was).then_some(AdvValue::Text(t))
+                    }
                     (AdvValue::Text(mut t), Kind::Text { hint, .. }) => {
                         let r = ui.add_enabled(on, egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(140.0));
                         r.changed().then_some(AdvValue::Text(t))
@@ -822,6 +834,10 @@ impl App {
                 }
                 ui.label(RichText::new(a.unit).color(p.text_dim));
                 let default = match a.default() {
+                    AdvValue::Text(t) if matches!(a.kind, Kind::Choice(_)) => match a.kind {
+                        Kind::Choice(of) => of[0].1.to_string(),
+                        _ => t,
+                    },
                     AdvValue::Num(n) => n.to_string(),
                     AdvValue::Flag(b) => if b { "on" } else { "off" }.to_string(),
                     AdvValue::Text(t) if t.is_empty() => "none".to_string(),
@@ -867,6 +883,20 @@ impl App {
             });
         }
         ui.checkbox(&mut self.prefs.notify_failures, "Say so when a download fails, as when one finishes");
+        let mut pick_program = false;
+        if f.more("run_after").is_some() {
+            section(ui, "A program after each download");
+            ui.horizontal(|ui| {
+                if let Some(t) = f.more_text("run_after") {
+                    ui.add(egui::TextEdit::singleline(t).hint_text("none").desired_width(400.0));
+                }
+                pick_program = ui.button(tr("Browse…")).clicked();
+            });
+            if let Some(t) = f.more_text("run_after_args") {
+                ui.add(egui::TextEdit::multiline(t).hint_text("arguments, one a line; {file} stands for the file").desired_rows(2).desired_width(400.0));
+            }
+            label(ui, p, "Started for every finished download, a virus scanner for example, with the file as its last argument or where {file} stands. No shell is involved. It may take ten minutes; when it ends with another code than 0, the download says Problem reported and is not extracted by itself, and what the program said is in the log. Choose only a program you trust: it gets files from anywhere, with names their sites chose.");
+        }
         section(ui, "Temporary folder");
         let mut pick_temp = None;
         let temp_default = reidm_core::default_data_dir().join("parts").to_string_lossy().into_owned();
@@ -881,6 +911,9 @@ impl App {
             }
         });
         label(ui, p, "Unfinished downloads wait here and move to their folder when complete, so the download folder only ever holds finished files. With none chosen, they wait in reIDM's data folder, or for another drive in a hidden folder there, and are never copied. From a folder chosen here to another drive, the move is a copy.");
+        if pick_program {
+            self.picker.open(&self.ctx, PickFor::Program, Ask::Any { title: "The program to run after each download" });
+        }
         if let Some(start) = pick_temp {
             self.picker.open(&self.ctx, PickFor::TempDir, Ask::Folder { start });
         }

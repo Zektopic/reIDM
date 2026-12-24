@@ -228,6 +228,7 @@ fn every_window_opens_in_both_themes_and_escape_closes_it() {
         ("scheduler", |a| a.open_scheduler(), |a| a.sched.open),
         ("limiter", |a| a.open_limiter(), |a| a.limiter.open),
         ("Properties", |a| a.open_props(2), |a| a.props.is_some()),
+        ("headers", |a| a.open_headers(2), |a| a.headers.is_some()),
         ("refresh", |a| a.open_refresh(2), |a| a.refresh.is_some()),
         ("feeds", |a| a.open_feeds(), |a| a.feeds.open),
         ("gallery", |a| a.open_gallery(), |a| a.gallery.open),
@@ -462,7 +463,7 @@ fn the_menus_and_statuses_follow_the_language() {
 fn a_long_list_is_ticked_by_the_range_and_filtered() {
     let mut w = Window::new(four());
     w.app.open_grabber();
-    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new() };
+    let file = |i: usize| crate::model::Found { url: format!("https://h/{i}"), filename: format!("song {i}.{}", if [0, 2, 4, 6].contains(&i) { "flac" } else { "jpg" }), ext: String::new(), size: None, found_on: String::new(), folder: String::new() };
     (w.app.grab.found, w.app.grab.selected) = ((0..8).map(file).collect(), vec![true; 8]);
     w.settle();
     w.click(w.at("song 1.jpg"));
@@ -478,6 +479,122 @@ fn a_long_list_is_ticked_by_the_range_and_filtered() {
 }
 
 #[test]
+fn a_whole_folder_shows_where_each_file_goes_and_what_was_left_out() {
+    let mut w = Window::new(four());
+    w.app.open_grabber();
+    let file = |folder: &str| crate::model::Found { url: "https://h/pub/a.zip".into(), filename: "a.zip".into(), ext: "zip".into(), size: Some(5), found_on: String::new(), folder: folder.into() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok((vec![file("pub"), file("pub/old")], Some("2 folder(s) could not be read".to_string())))).unwrap();
+    (w.app.grab.rx, w.app.grab.whole) = (Some(rx), true);
+    w.settle();
+    assert!(w.shows("pub/a.zip") && w.shows("pub/old/a.zip") && w.shows("2 folder(s) could not be read"));
+    assert_eq!(w.app.grab.selected, [true, true]);
+}
+
+#[test]
+fn a_file_of_the_same_name_is_asked_about_once_and_answered_for_all() {
+    let there = |id: u64, name: &str| {
+        let mut it = row(id, &name.replace('.', " (1)."), "Running", 10);
+        it.there = Some(reidm_core::Existing { path: format!("/dl/{name}").into(), size: 3 << 20, modified: 1, replace: false });
+        it
+    };
+    let items = || vec![there(1, "a.zip"), there(2, "b.zip"), row(3, "c.zip", "Paused", 0)];
+    let mut w = Window::new(items());
+    assert!(w.shows("A file of that name is there already") && w.shows("a.zip") && w.shows("Keep both"));
+    // Answered, and not in the list any more: the next one.
+    w.show(items().split_off(1));
+    assert!(w.shows("The new one is saved as b (1).zip until you decide."));
+    // No service here takes the answer, so it is asked again, for both.
+    w.show(items());
+    w.app.there_all = true;
+    w.click(w.at("Replace"));
+    w.wait_for("Both files are kept");
+    assert!(w.shows("Keep both") && w.app.there_answered.is_empty() && !w.app.there_all);
+    w.app.there_answered = HashSet::from([1, 2]);
+    w.settle();
+    assert!(!w.shows("Keep both"), "not while the service works on it");
+    w.show(vec![row(3, "c.zip", "Paused", 0)]);
+    assert!(w.app.there_answered.is_empty());
+}
+
+#[test]
+fn a_row_dropped_between_two_others_asks_for_that_place_when_sorted_by_the_queue() {
+    let mut items = vec![row(1, "a.zip", "Paused", 0), row(2, "b.zip", "Paused", 0), row(3, "c.zip", "Paused", 0), row(4, "d.zip", "Done", 1000)];
+    for (it, o) in items.iter_mut().zip([10, 20, 30, 5]) {
+        it.order = Some(o);
+    }
+    let mut w = Window::new(items);
+    let drag = |w: &mut Window, from: &str, to: &str, dy: f32| {
+        let (a, b) = (w.at(from), w.at(to) + Vec2::new(0.0, dy));
+        w.frame(vec![Event::PointerMoved(a), Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        for i in 1..=4 {
+            w.frame(vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))]);
+        }
+        let hint = w.texts.iter().find(|(t, _)| t.contains("drop it")).map(|(t, _)| t.clone()).unwrap_or_default();
+        w.app.toast = None;
+        w.frame(vec![Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        hint
+    };
+    // By name, a place in the list says nothing of the queue: nothing is asked of the service.
+    let hint = drag(&mut w, "a.zip", "c.zip", 20.0);
+    assert!(hint.contains("Sort by #"), "{hint}");
+    assert!(w.app.moved_beside.is_none());
+    (w.app.sort, w.app.desc) = (SortKey::Queue, false);
+    w.settle();
+    let hint = drag(&mut w, "a.zip", "c.zip", 20.0);
+    assert!(hint.contains("between two others"), "{hint}");
+    assert_eq!(w.app.moved_beside.take(), Some((vec![1], 3, true)));
+    drag(&mut w, "c.zip", "a.zip", -4.0);
+    assert_eq!(w.app.moved_beside.take(), Some((vec![3], 1, false)));
+    // Upside down, below means earlier.
+    w.app.desc = true;
+    w.settle();
+    drag(&mut w, "c.zip", "a.zip", 20.0);
+    assert_eq!(w.app.moved_beside.take(), Some((vec![3], 1, false)));
+}
+
+#[test]
+fn download_later_offers_the_queue_chosen_last() {
+    let mut w = Window::new(four());
+    w.app.prefs.later_queue = Some(7);
+    let with = |w: &mut Window, queues: serde_json::Value| {
+        let mut s = w.app.snap.clone();
+        let mut service = crate::api::Service { version: "0".into(), settings: s.service.settings.clone(), ..Default::default() };
+        service.settings.as_mut().unwrap().queues = serde_json::from_value(queues).unwrap();
+        s.service = Arc::new(service);
+        w.app.snap = s;
+        w.settle();
+    };
+    w.app.add.open = true;
+    w.settle();
+    assert!(w.shows("Download later") && !w.shows("Download later: "), "no queues, one button");
+    with(&mut w, serde_json::json!([{ "id": 2, "name": "Night" }, { "id": 7, "name": "Weekend" }]));
+    assert!(w.shows("Download later: Weekend"));
+    with(&mut w, serde_json::json!([{ "id": 2, "name": "Night" }]));
+    assert!(w.shows("Download later: Download Later"), "that queue is gone");
+}
+
+#[test]
+fn download_complete_offers_to_extract_and_says_how_it_went() {
+    let mut it = row(1, "a.part2.rar", "Done", 1000);
+    let mut w = Window::new(vec![it.clone(), row(2, "b.pdf", "Done", 1000)]);
+    w.app.completed = vec![2];
+    w.settle();
+    assert!(w.shows("Download complete") && !w.shows("Extract"), "a document");
+    w.app.completed = vec![1];
+    w.settle();
+    w.click(w.at("Extract"));
+    assert_eq!(w.app.completed, [1], "it stays to say how it goes");
+    it.extracted = Some(reidm_core::extract::Extraction::Done { folder: "/dl/a".into(), files: 7, trashed: false });
+    w.show(vec![it.clone()]);
+    assert!(w.shows("Extracted: 7 file(s) in /dl/a"));
+    it.extracted = Some(reidm_core::extract::Extraction::Failed { error: "the archive is protected by a password".into() });
+    w.show(vec![it]);
+    w.click(w.at("Properties…"));
+    assert!(w.app.props.is_some() && w.app.completed.is_empty());
+}
+
+#[test]
 fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     let mut w = Window::new(four());
     w.app.open_add();
@@ -486,7 +603,7 @@ fn the_dialogs_say_how_much_room_there_is_and_what_does_not_fit() {
     w.key(Key::Escape);
     w.app.open_grabber();
     w.app.grab.folder.dir = std::env::temp_dir().to_string_lossy().into_owned();
-    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new() };
+    let file = |size| crate::model::Found { url: "https://h/a.iso".into(), filename: "a.iso".into(), ext: "iso".into(), size, found_on: String::new(), folder: String::new() };
     (w.app.grab.found, w.app.grab.selected) = (vec![file(Some(u64::MAX / 4)), file(None)], vec![true, true]);
     w.wait_for("Doesn't fit");
     w.app.grab.selected[0] = false;

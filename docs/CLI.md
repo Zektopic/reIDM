@@ -20,6 +20,7 @@ reidm <command> [options]
 | [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
+| [`headers`](#headers) | yes | see, change or paste the headers a download is asked with |
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
@@ -31,6 +32,7 @@ reidm <command> [options]
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
+| [`folder`](#folder) | yes | a whole "Index of" page or FTP folder, with the folders in it |
 | [`extension`](#extension) | no | print the browser extension's folder |
 | [`ui`](#ui) | starts it | open the web view |
 | [`model`](#model) | yes | download an AI model from Hugging Face |
@@ -115,7 +117,7 @@ reidm get 'https://example.com/report?id=7' -o report.pdf --cookie 'session=abc'
 ```text
 reidm add URL... [--referer URL] [-o NAME] [--later | --queue QUEUE]
                  [--video [FORMAT] | --no-video] [--checksum ALGO:HEX]
-                 [--mirror URL]... [--from TIME] [--to TIME] [--exact]
+                 [--mirror URL]... [--if-exists HOW] [--from TIME] [--to TIME] [--exact]
                  [--chapters] [--picture] [--name TEMPLATE]
 ```
 
@@ -201,6 +203,10 @@ reidm batch 'https://example.com/v*.mp4' --to 5 --dry-run                       
 `--mirror` names another web address of the same file, as often as there are any. When the first
 gives up, the next takes over: with `--checksum` it goes on where the first stopped, without one it
 starts again, since nothing would show that the two servers have the same file.
+
+`--if-exists` says what to do when a file of that name is there already: `number` the new one, `ask` in
+the window, `replace` the old one once the new one is whole, or `skip` the download. Without it,
+`reidm options if_exists` holds.
 
 ### `import`
 
@@ -344,6 +350,23 @@ $ reidm refresh 7 'https://cdn.example.com/file.bin?expires=…&sig=…'
 download #7 continues from https://cdn.example.com/file.bin?expires=…&sig=…
 $ reidm refresh 7 https://example.com/something-else.bin
 Error: the new address is a different file: it is 123 bytes, the download is 50000000 bytes
+```
+
+### `headers`
+
+```text
+reidm headers ID [list | set | remove NAME]
+```
+
+What a download is asked with. `set` reads standard input, so that no key is on a command line: `Name: value`
+lines, or a request copied as cURL from the browser's developer tools; those of the same names are replaced
+and the others stay. Secret ones are listed without what they say. See
+[the user guide](USER_GUIDE.md#the-headers-a-download-is-asked-with).
+
+```sh
+echo 'Referer: https://example.com/files' | reidm headers 12 set
+reidm headers 12 set < copied-as-curl.txt
+reidm headers 12 remove X-Api-Key
 ```
 
 ### `limit`
@@ -514,6 +537,7 @@ reidm queue new NAME [--start HH:MM] [--stop HH:MM] [--days DAYS] [--limit KIB_S
 reidm queue set QUEUE [the same options]
 reidm queue delete QUEUE                       # its downloads move to Download Later
 reidm queue move DOWNLOAD QUEUE                # QUEUE `none` takes it out of every queue
+reidm queue order DOWNLOAD top|up|down|bottom  # which starts first; or `before OTHER`, `after OTHER`
 ```
 
 `QUEUE` is a queue's name (any case) or its number, as `reidm queue` lists them; *Download Later*
@@ -601,6 +625,8 @@ always; 7z and RAR with 7-Zip installed. See [Archives](USER_GUIDE.md#archives).
 `--password` asks for the archive's password, or takes it from `REIDM_ARCHIVE_PASSWORD`; `--remember`
 saves it for other archives if it fits.
 
+A split archive is extracted whole, whichever of its volumes the number is of.
+
 ### `certificate`
 
 ```text
@@ -635,6 +661,8 @@ Lists every option of the service, shows one, or sets it. The names are those of
 
 ```sh
 reidm options extract_then_trash on
+reidm options run_after /usr/bin/clamscan
+reidm options run_after_args -- --no-summary '{file}'
 reidm options torrent_leave_out '*.nfo' 'sample*'
 ```
 
@@ -714,6 +742,28 @@ reidm grab https://example.com/gallery/ -d 1 -t jpg,png --export images.txt
 
 It reads the HTML as the server sends it, so pages that build their links with JavaScript, or
 that need you signed in, show little; the browser extension's *Resource grabber* sees those.
+
+### `folder`
+
+```text
+reidm folder URL [--depth N] [--add] [--dir DIR] [--later] [--queue QUEUE]
+```
+
+A whole folder: a server's "Index of" page, or an `ftp://` or `ftps://` address. Lists every file in it and
+in the folders below, and with `--add` downloads them into the same folders inside `--dir` (or reIDM's
+download folder). It never looks above the address or on another site.
+
+| Option | |
+|---|---|
+| `--depth N` | how many folders further down to go (10; 0 for this folder's own files, 20 at most) |
+| `--add` | download everything that was found |
+| `-d`, `--dir DIR` | with `--add`: where to make the folder |
+| `--later`, `--queue QUEUE` | with `--add`: wait in the scheduled queue, or in this one |
+
+```sh
+reidm folder https://mirror.example.org/pub/tool/
+reidm folder ftp://files.lan/photos/ --add --dir /data
+```
 
 ## Browser integration
 

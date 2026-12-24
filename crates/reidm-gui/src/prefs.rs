@@ -186,6 +186,9 @@ pub struct Prefs {
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
+    /// The queue *Download later* last put something into; 1 is *Download Later*.
+    #[serde(default)]
+    pub later_queue: Option<u32>,
     /// The folders last saved into, newest first, for the *Recent* button beside a folder.
     #[serde(default)]
     pub recent_dirs: Vec<String>,
@@ -245,6 +248,7 @@ impl Default for Prefs {
             speed_in_bits: false,
             software_drawing: false,
             queue_column: false,
+            later_queue: None,
             recent_dirs: Vec::new(),
             // Only when there is no gui.json at all: a first run.
             welcomed: false,

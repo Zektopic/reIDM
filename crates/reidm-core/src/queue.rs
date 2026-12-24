@@ -45,7 +45,41 @@ fn step(seq: &mut [u64], chosen: &HashSet<u64>, up: bool) {
     }
 }
 
+/// The new order of `seq` with the `chosen` ones, in their own order, right before or after `target`.
+fn beside(seq: &[u64], chosen: &HashSet<u64>, target: u64, after: bool) -> Vec<u64> {
+    let (block, mut rest): (Vec<u64>, Vec<u64>) = seq.iter().partition(|id| chosen.contains(id));
+    // Beside one of their own, they are where they are to be.
+    let Some(at) = rest.iter().position(|id| *id == target) else { return seq.to_vec() };
+    let at = at + usize::from(after);
+    rest.splice(at..at, block);
+    rest
+}
+
 impl Manager {
+    /// Move downloads in the queue to right before or after download `target`, as a block in their
+    /// own order.
+    pub fn move_beside(&self, ids: &[u64], target: u64, after: bool) -> Result<()> {
+        let chosen: HashSet<u64> = ids.iter().copied().collect();
+        {
+            let mut db = self.0.db.lock().unwrap();
+            if let Some(id) = ids.iter().chain([&target]).find(|id| !db.items.contains_key(id)) {
+                return Err(anyhow!("there is no download #{id}"));
+            }
+            let mut part: Vec<(u64, u64)> = db.items.values().filter(|i| i.status != Status::Done || chosen.contains(&i.id) || i.id == target).map(|i| (i.order, i.id)).collect();
+            part.sort_unstable();
+            let seq: Vec<u64> = part.iter().map(|(_, id)| *id).collect();
+            // Each position keeps its number, as when moving one up or down: only those between the
+            // old place and the new one change.
+            for (id, (order, _)) in beside(&seq, &chosen, target, after).iter().zip(&part) {
+                if let Some(it) = db.items.get_mut(id).filter(|it| it.order != *order) {
+                    it.order = *order;
+                }
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
     /// Move downloads in the queue. Up and down move each past the next download still to do
     /// (finished ones, which never wait in the queue, are stepped over); top and bottom put
     /// them before or after every other. Several move as a block, in their own order.
@@ -111,6 +145,17 @@ mod tests {
         let mut s = seq.to_vec();
         step(&mut s, &chosen.iter().copied().collect(), up);
         s
+    }
+
+    #[test]
+    fn a_block_goes_beside_the_one_it_is_dropped_on() {
+        let to = |chosen: &[u64], target, after| beside(&[1, 2, 3, 4, 5], &chosen.iter().copied().collect(), target, after);
+        assert_eq!(to(&[1], 4, false), [2, 3, 1, 4, 5]);
+        assert_eq!(to(&[1], 4, true), [2, 3, 4, 1, 5]);
+        assert_eq!(to(&[5], 1, false), [5, 1, 2, 3, 4]);
+        assert_eq!(to(&[5, 2], 3, true), [1, 3, 2, 5, 4], "in their own order, from wherever they were");
+        assert_eq!(to(&[2, 3], 3, true), [1, 2, 3, 4, 5], "onto itself");
+        assert_eq!(to(&[2], 1, true), [1, 2, 3, 4, 5]);
     }
 
     #[test]

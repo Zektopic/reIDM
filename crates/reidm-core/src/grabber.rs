@@ -71,6 +71,9 @@ pub struct Found {
     pub size: Option<u64>,
     /// The page the link was found on.
     pub found_on: String,
+    /// For a file of a whole folder: the folder it goes into, with `/` between the names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 /// The default extension vocabulary, matching the categories the GUI shows.
@@ -217,7 +220,7 @@ pub fn extract_links(html: &str) -> (Vec<String>, bool) {
 /// Without this, an inline JSON blob or a stylesheet full of `url(...)` produces a flood of
 /// "links" that were never clickable. URLs that only ever exist inside a script are the browser
 /// extension's job, since it can watch the requests the player actually makes.
-fn blank_non_markup(html: &str) -> String {
+pub(crate) fn blank_non_markup(html: &str) -> String {
     // `to_ascii_lowercase` only rewrites ASCII bytes, so offsets stay aligned with `html`.
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
@@ -372,6 +375,7 @@ pub async fn grab(client: &reqwest::Client, start: &str, opts: &Options) -> Resu
                         size: None,
                         url: u.as_str().to_string(),
                         found_on: page.as_str().to_string(),
+                        folder: String::new(),
                     });
                 }
             } else if depth < opts.depth && !seen_pages.contains(u.as_str()) {
@@ -401,7 +405,7 @@ fn strip_fragment(mut u: Url) -> Url {
 }
 
 /// The largest page the grabber reads.
-const MAX_PAGE: usize = 8 << 20;
+pub(crate) const MAX_PAGE: usize = 8 << 20;
 
 struct Fetched {
     body: String,

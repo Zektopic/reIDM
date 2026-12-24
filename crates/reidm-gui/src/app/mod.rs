@@ -14,6 +14,7 @@ mod commands;
 mod complete;
 mod confirm;
 mod debrid;
+mod existing;
 mod feeds;
 mod galleries;
 mod look;
@@ -21,6 +22,7 @@ mod stats;
 mod grabber;
 #[cfg(test)]
 mod headless;
+mod headers;
 mod intake;
 mod integration;
 mod lifecycle;
@@ -56,7 +58,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use crate::picker::{Ask, Picker};
 use state::*;
-use widgets::{accessible, folder_row, list_height, room_line, label, segment_map, window};
+use widgets::{later_buttons, accessible, folder_row, list_height, room_line, label, segment_map, window};
 
 /// A reply from the command thread: what to do in the window with a command's result.
 fn reply(f: impl FnOnce(&mut App) + Send + 'static) -> Option<Reply<App>> {
@@ -128,6 +130,7 @@ pub struct App {
     sched: SchedEdit,
     limiter: LimiterEdit,
     props: Option<PropsState>,
+    headers: Option<headers::HeadersState>,
     show_integration: bool,
 
     ctx: egui::Context,
@@ -191,6 +194,14 @@ pub struct App {
     clip_seen: crate::dropped::ClipboardSeen,
     /// Copied links waiting for *Download this link?*, oldest first.
     clip_offers: std::collections::VecDeque<String>,
+    /// Questions about files of the same name that were just answered, until the list shows it;
+    /// whether the answer is for all of them; and how many were open last.
+    there_answered: HashSet<u64>,
+    there_all: bool,
+    there_seen: usize,
+    /// What dropping rows in the list last asked of the service.
+    #[cfg(test)]
+    moved_beside: Option<(Vec<u64>, u64, bool)>,
 
     /// Links and files another program asked reIDM to open, waiting for their dialog.
     outside: std::collections::VecDeque<crate::opened::Opened>,
@@ -297,6 +308,7 @@ impl App {
             sched: SchedEdit::default(),
             limiter: LimiterEdit::default(),
             props: None,
+            headers: None,
             show_integration: false,
             ctx: ctx.clone(),
             completed: Vec::new(),
@@ -330,6 +342,11 @@ impl App {
             clip_priming: false,
             clip_seen: Default::default(),
             clip_offers: Default::default(),
+            there_answered: Default::default(),
+            there_all: false,
+            there_seen: 0,
+            #[cfg(test)]
+            moved_beside: None,
             outside: Default::default(),
             outside_seen: None,
             update: None,
@@ -468,6 +485,8 @@ impl App {
             self.cancel_options();
         } else if self.add.open {
             self.add.open = false;
+        } else if self.headers.is_some() {
+            self.headers = None;
         } else if self.props.is_some() {
             self.props = None;
         } else if self.show_integration {
@@ -746,11 +765,13 @@ impl eframe::App for App {
         self.look_window(&ctx, &p);
         self.mini_window(&ctx, &p);
         self.props_window(&ctx, &p);
+        self.headers_window(&ctx, &p);
         self.refresh_window(&ctx, &p);
         self.scheduler_window(&ctx, &p);
         self.limiter_window(&ctx, &p);
         self.integration_window(&ctx, &p);
         self.complete_window(&ctx, &p);
+        self.existing_window(&ctx, &p);
         self.countdown_window(&ctx, &p);
         self.welcome_window(&ctx, &p);
         self.clipboard_prompt(&ctx, &p);

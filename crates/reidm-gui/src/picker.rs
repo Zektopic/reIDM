@@ -12,6 +12,8 @@ use std::sync::mpsc::Receiver;
 pub enum Ask {
     Folder { start: String },
     Open { title: &'static str, filter: (&'static str, &'static [&'static str]) },
+    /// A file of any kind.
+    Any { title: &'static str },
     /// Several files at once.
     OpenMany { title: &'static str, filter: (&'static str, &'static [&'static str]) },
     Save { title: &'static str, name: String, filter: (&'static str, &'static [&'static str]) },
@@ -48,6 +50,7 @@ impl<T> Picker<T> {
                 let chosen = match ask {
                     Ask::Folder { start } => one(pollster::block_on(if start.is_empty() { d } else { d.set_directory(start) }.pick_folder())),
                     Ask::Open { title, filter } => one(pollster::block_on(d.set_title(title).add_filter(filter.0, filter.1).pick_file())),
+                    Ask::Any { title } => one(pollster::block_on(d.set_title(title).pick_file())),
                     Ask::OpenMany { title, filter } => pollster::block_on(d.set_title(title).add_filter(filter.0, filter.1).pick_files()).unwrap_or_default().iter().map(|h| h.path().to_path_buf()).collect(),
                     Ask::Save { title, name, filter } => one(pollster::block_on(d.set_title(title).add_filter(filter.0, filter.1).set_file_name(name).save_file())),
                 };

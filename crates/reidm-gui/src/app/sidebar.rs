@@ -82,6 +82,7 @@ impl App {
                         dropped = Some((ids, 1, "Download Later".into()));
                     }
                     for (id, name) in self.named_queues() {
+                        let qcol = icons::queue_color(id);
                         let v = View::Named(id);
                         let resp = tree_row_resp(ui, p, 4.0, &name, Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::clock(pt, r, qcol));
                         if resp.clicked() {

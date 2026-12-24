@@ -545,11 +545,24 @@ impl Client {
     }
 
     /// Scan a page for files.
-    pub fn grab_async(&self, url: &str, opts: &crate::model::GrabOptions) -> Receiver<Result<Vec<crate::model::Found>, String>> {
+    pub fn grab_async(&self, url: &str, opts: &crate::model::GrabOptions) -> Receiver<Grabbed> {
         let body = serde_json::json!({ "url": url, "options": opts });
         self.in_background(Duration::from_secs(180), move |c| {
             let v: serde_json::Value = c.post_json("/api/grab", body)?;
-            serde_json::from_value(v["files"].clone()).map_err(|e| e.to_string())
+            Ok((serde_json::from_value(v["files"].clone()).map_err(|e| e.to_string())?, None))
+        })
+    }
+
+    /// The files of a whole folder, and what is missing from them.
+    pub fn folder_async(&self, url: &str) -> Receiver<Grabbed> {
+        let body = serde_json::json!({ "url": url });
+        self.in_background(Duration::from_secs(300), move |c| {
+            let v: serde_json::Value = c.post_json("/api/folder", body)?;
+            let files = serde_json::from_value(v["files"].clone()).map_err(|e| e.to_string())?;
+            let skipped = v["skipped"].as_u64().filter(|n| *n > 0).map(|n| format!("{n} folder(s) could not be read, or show a page of their own"));
+            let stopped = v["stopped"].as_str().map(|s| format!("These are not all of them: {s}"));
+            let note: Vec<String> = stopped.into_iter().chain(skipped).collect();
+            Ok((files, (!note.is_empty()).then(|| note.join(". "))))
         })
     }
 
@@ -569,6 +582,9 @@ impl Client {
         self.in_background(Duration::from_secs(60), move |c| c.post(&format!("/api/downloads/{id}/refresh"), body).map(|_| ()))
     }
 }
+
+/// What a scan found, and what it has to say about it.
+pub type Grabbed = Result<(Vec<crate::model::Found>, Option<String>), String>;
 
 /// How often the poller asks, which the window adjusts to what it is showing.
 #[derive(Clone)]

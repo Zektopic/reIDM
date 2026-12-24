@@ -9,6 +9,111 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — What a full reading of the other trackers found (0.33)
+
+- **Alt+click**: `preventDefault` and the existing `handBack`, for what is known to be a file; in Firefox for any link. A link of an unknown type
+  stays Chrome's own *save link*, or Alt+click on a picture would open it. The tab is remembered 15 s, by the tab of the main/sub frame request.
+- **Names**: Chrome counts an answer without a name as a name. `suggest({filename: '..'})` is refused and dropped, which leaves the others'
+  word. Seen with a second extension in the capture test, both for *another's* name and for an extension's own `download({filename})`;
+  returning nothing from the listener is not enough, since Chrome's bindings then answer for it.
+- **Crawling**: paces are measured over the time spent in `stream.next()` alone, so neither the limiter nor the disk counts (Mister's trap).
+  Never: at 100 KB/s or more, under any speed limit, when it would exceed a learnt connection limit, more than three times. The new answer is
+  had before the old one is dropped; any doubt about it (status, range, size, version) keeps the old one and ends the trying.
+- **Taking turns**: only after evidence: a refusal while another download of the host is being served. In memory, 30 minutes.
+- **AWS-LC**: confirmed with `OPENSSL_ia32cap=0x20000000 reidm --version`, which ended with SIGABRT. librqbit's `rust-tls` means reqwest's
+  AWS-LC and a hash crate on it; both are chosen by features, so `crates/torrent-hash` stands in for the hash crate through `[patch.crates-io]`
+  (sha1/sha2 of RustCrypto, which were in the tree) and reqwest 0.13 gets `rustls-no-provider` with ring as the program's provider. No fork of
+  librqbit. When librqbit is updated: the crate's version must follow, and `cargo tree -i aws-lc-rs` must stay empty.
+- **Live**: marked by an empty file `live` in the work folder, so that a kill between two runs is covered. Not done: *Stop and keep* as one press.
+
+## 2026-12-24 — Whole folders, files of one name, headers, a program after each download (0.33)
+
+### A whole folder
+- A page is asked for its *direct children* only: same scheme, host and port, one more name after the folder's path, no query. That one rule shuts out Parent Directory, sorting links, icons, `%2e%2e/` and other hosts, and makes a link outside the folder impossible rather than filtered.
+- Folders on the server that hold themselves (symlinks) end at the depth limit (10); FTP links are left out altogether.
+- FTP: `CWD`, then `MLSD` or else `LIST` without a name, since servers read names with spaces differently.
+- Where a file goes is worked out again by the service from `folder` (each part through `sanitize_filename`, `..` refused): the API's caller is not trusted with it.
+
+### A file of that name is there already
+- The question never holds up a download: the name is often known only once the server answers, long after a dialog has closed, and downloads come from the browser with nobody at the window. So it always runs under a numbered name, and *Replace* is a rename at the very end, after the checksum. A crash, a failure or a removal in between costs the old file nothing.
+- The old file's size and date are kept with the question. If they differ at the end, somebody has worked on it: both stay.
+- A finished download whose file was replaced leaves the list: removing it with its file would have deleted the new one.
+- *Skip* is not a setting. The browser gives up its copy once reIDM takes a download, so a standing *skip* would lose downloads.
+- Left out of backups: a restored file must not be able to turn *replace* on.
+
+### Headers
+- Every header reIDM has no field for counts as secret: which of them signs somebody in can't be known (`X-Api-Key`, `X-Auth`). Hidden by `hide_secrets`, dropped with the host (redirects, a new address, mirrors, debrid), never exported.
+- A pasted cURL command for another host is refused: its cookies are for that server.
+- `Range`, `Host`, `Accept-Encoding`, `If-*` stay reIDM's: the browser's copy of them would splice or pack the file.
+- yt-dlp takes only the three it always took; others are refused for videos rather than silently left out.
+
+### A program after each download
+- **Who can set it:** the window and whoever has the API's token (`reidm options`). Remote control has its own few routes and no settings; `/ext/*` has none either; aria2's `changeGlobalOption` knows only folder and limits; a backup's options go through an allow-list it isn't on (test in `backup.rs`), and it isn't exported.
+- **What an attacker could do with it:**
+  - *With the token* (`api-token`, 0600) somebody can now run any program as the user, at the next finished download, again and again. Before, the token gave: writing files anywhere the user may (`dir`), opening finished files (`open`), backups to any path. So it was near enough to code already, and who can read the file runs as the user anyway; but it is a step up, and `reidm mcp` holds the token too (its tools don't offer settings).
+  - *A web site* chooses the file's content and most of its name. The name is one argument, begins with an absolute folder (never read as an option) and meets no shell; `.bat`/`.cmd` are refused because Windows runs them through one. The content is the program's to survive: a scanner or player with a hole is reached by every download, without a click. That is said beside the option.
+  - *Another user of the computer, or any extension,* can add downloads through `/ext/add` without the token, as before; with a program set, each of those starts it on a file of their choosing.
+  - *Another user of the computer* who may write to the program or its folder runs as this user. Not checked, only said in the guide.
+  - A download can't replace the program itself, even with *Replace* on.
+  - A `settings.json` changed on disk (a portable copy on a USB stick) can name a program, as an autostart entry could.
+- `REIDM_*` variables are taken out of its environment (passwords for remote control come in that way in Docker).
+- It is not started in the download folder: Windows looks for libraries there.
+- Counted as work under way from before the download stops counting, so *shut down when done* can't fall in between.
+
+### The queue
+- Dropping a row between two others only counts while the list is sorted by the queue: in any other order "between" says nothing about it, and the text at the pointer says so.
+- The extension's dialogs still list every queue each time; only the window remembers one.
+
+### Split archives
+- Nothing says how many volumes an archive has before 7-Zip reads them. So: all of the set's volumes *in the list* must be done. Added one after the other, it is tried after each, and what a try without all volumes left is taken away again (only for a split archive, and only for the automatic try; otherwise `(incomplete)` stays as before).
+- Every volume in the list says how the extraction stands, and *Extract* works from any of them.
+
+### IPv4 after IPv6, and certificates over FTPS
+- One place asks for everything (`Manager::ask_for`): the first check, each connection, the comparison, a folder's page. One extra request per download at most, only after a 403 whose answer came from an IPv6 address, not with a proxy set by hand. Not remembered per host: the next download costs one request more, and nothing can go stale.
+- FTP took the first address the system named and asked for `PASV`, which has no word for an IPv6 address: over IPv6 it can't have worked. Now IPv4 first, then the others, with `EPSV` over IPv6.
+- FTPS uses the web's TLS setup (`certs::tls`) without its protocol name. The refusal is read from the verifier, since the FTP library passes TLS errors on as text; nobody is signed in to before that.
+
+### Empty files of torrents
+- librqbit 9.1 opens (and makes) every file of a torrent when it starts it, and keeps them open. Deleting one under it is not safe: on Linux what is fetched for it later goes into a file without a name, and a restored session makes it anew. So the torrent leaves the engine first (its files stay), then the empty ones go; *Seed again* and *Choose files* add it back, as they already did after a restart.
+- So they stay while a torrent is being downloaded or shared (by default until its ratio is reached). A file that shares a piece with a chosen one holds that piece and stays; removing the torrent with its files takes it. Better needs lazy files in librqbit.
+
+## 2026-12-24 — Parts of videos, names, and files only the browser gets (0.33)
+
+**A part of a video.** yt-dlp's `--download-sections` hands the work to ffmpeg, which decides the rest. It can't
+continue, so Pause begins again; it says nothing of how far it is (yt-dlp is quiet, so ffmpeg is too), so the row
+shows the size of its file; it knows no speed limit, so a changed one doesn't restart it. With a SOCKS proxy ffmpeg
+passes the proxy over and connects directly, which somebody behind Tor must not learn afterwards: refused before anything is
+asked. A part that begins after the end gives a file without a picture and exit code 0 (tried with yt-dlp 2026.12.12),
+so reIDM has yt-dlp say the length first and stops it. Subtitles, chapters and SponsorBlock go by the whole
+video's times and are left out. YouTube's `formats=dashy` isn't used for it. The name ends with the times.
+
+**Names.** `output_template` has one table of fields; each is cut (`.80B`) so that the whole stays within 200 bytes.
+yt-dlp replaces what a system refuses in fields itself; reIDM does it for the text, and puts `_` before Windows' device
+names. The template is taken when the download is added, not when it runs: another name halfway would leave the
+pieces behind. The extension's proposed name (the page's title) would always have won, so `/ext/ping` says `video_name`
+and it then sends only a name the user typed. That needs the new extension.
+
+**Nightly.** Same assets and `SHA2-256SUMS`, in yt-dlp's own `yt-dlp-nightly-builds`. The note of which copy is there
+says ` nightly` after the tag, so the other kind counts as out of date at once, both ways, also to an older one.
+
+**Chapters.** Made in the download's work folder and moved beside the finished video. The download's file is the video, so
+*Remove with file* leaves the folder, as with subtitles.
+
+**Refused, but not the browser.** `chrome.downloads.download`, nothing in memory: the design's other way, piping bytes
+through the extension, was not taken. Streams in pieces stay out: only the extension could join them, in memory. It
+is the browser's ordinary request with the user's own sign-in; where that is refused too, or a web page comes instead,
+its download is removed and the link goes to reIDM's list with the reason. `/ext/add` got `check`: `verify` would have
+taken a video's page or a shared file's link for a file. Many links at once are not looked at first, since that would
+ask one site for all of them in the same moment.
+
+**Brotli** has no first bytes to know it by, so a file counts only if the stream ends exactly where the file does.
+`brotli-decompressor` was in the lock file through reqwest already; `brotli` is a dev-dependency, for the test.
+
+**`-movie_timescale 1000`** (B24) goes to every step of yt-dlp that writes the file anew. Tried with ffmpeg 6.1.1: it
+arrives in MP4 and M4A, and MKV, WebM, MP3 and JPG pass it over without a word. An ffmpeg that doesn't know it
+says *Option not found* before it does anything; reIDM goes on without, and remembers until it restarts. Not for a part's own fetch, whose
+errors can't be read; writing the title into it afterwards sets it all the same.
+
 ## 2026-12-24 — Bugs that other download managers had too (0.32)
 
 **Other managers' bugs that reIDM shared** (all-trackers.md, section 1). Each was made to fail first where that is possible on Linux.

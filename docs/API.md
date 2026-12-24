@@ -225,6 +225,17 @@ gives up, the next that has a file of that size takes over: where the last stopp
 `checksum` to prove that the parts belong together, from the first byte otherwise. The download's
 `request.url` is then the address in use, and `request.mirrors` the others.
 
+`"headers": [{ "name": "X-Api-Key", "value": "…" }]` (from 0.33) are any other headers to ask with, for the
+address's own host alone; see [Headers](#headers).
+
+`"if_exists"` (from 0.33) says what to do when the folder has a file of that name already: `number` (keep
+both, the new one as `name (1).zip`), `ask`, `replace` or `skip`; without it, the setting `if_exists`. With
+`ask` and `replace` the download runs under the numbered name too, and only when it is whole, and its
+checksum right, does it take the other one's place; not if that file was changed since. While nobody has
+answered, the download's `there` is that file: `{ "path", "size", "modified" }`; answer with
+[`existing`](#controlling). `skip` answers `400`, or for a name only the server knew, fails the download
+saying so. Videos and torrents are always numbered. A batch takes `if_exists` for all of it.
+
 With `"media": { "format": "137+bestaudio/best[height<=1080]" }`, `url` is a page with a video
 and reIDM fetches it through yt-dlp in that format (a
 [yt-dlp format selector](https://github.com/yt-dlp/yt-dlp#format-selection): letters, digits and
@@ -270,6 +281,11 @@ Many at once. Each address is reported separately, so one bad address doesn't fa
 `filename` is honoured only when the batch holds a single address; `queue` works as for one
 address. `media` is for the videos among them: how to fetch those, or `false` to save their pages.
 
+Instead of `urls`, `items` (from 0.33) takes files that each go into a folder of their own under `dir`, or
+under the download folder: `[{ "url": "…", "folder": "tool/doc" }]`, as [`/api/folder`](#post-apifolder)
+gives them. `folder` can't lead out of `dir`: one with `..` in it is refused, and characters a file system
+won't take are replaced.
+
 ```json
 {
   "results": [
@@ -291,8 +307,9 @@ address. `media` is for the videos among them: how to fetch those, or `false` to
 | `POST /api/downloads/{id}/unschedule` | take it out of the scheduled queue |
 | `POST /api/downloads/{id}/open` | open the file, on the machine running reIDM |
 | `POST /api/downloads/{id}/folder` | open its folder (a torrent's own folder, when it has one), on the machine running reIDM |
-| `POST /api/certificate` | the certificate that a server is refused for: `{ "url": "https://nas.lan/x" }` or `{ "id": 12 }` → `{ "host", "sha256", "why", "changed" }`; `changed` when another is allowed for it. `400` when nothing is wrong with it. Allowing it is the setting `allowed_certificates` (from 0.32) |
-| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). `done` has `"trashed": true` when the archive went to the Trash afterwards |
+| `POST /api/certificate` | the certificate that a server is refused for: `{ "url": "https://nas.lan/x" }` (an `ftps://` address too, from 0.33) or `{ "id": 12 }` → `{ "host", "sha256", "why", "changed" }`; `changed` when another is allowed for it. `400` when nothing is wrong with it. Allowing it is the setting `allowed_certificates` (from 0.32) |
+| `POST /api/downloads/{id}/extract` | extract a finished archive into a folder beside it, in the background; the download's `extracted` says how it goes: `{ "state": "running" }`, `{ "state": "done", "folder", "files" }` or `{ "state": "failed", "error" }` (from 0.13). With `{ "password": "…" }` that password is tried before the saved ones, and `"remember": true` saves it if it fits (from 0.32). For a split archive any of its volumes will do, and all of them say how it goes (from 0.33). `done` has `"trashed": true` when the archive went to the Trash afterwards |
+| `POST /api/downloads/{id}/existing` | what to do about the file that had its name (`there`): `{ "answer": "keep" }` for both, `replace`, or `skip` to remove this download, a finished file into the Trash. `400` when there is nothing to decide, or when the old file can't be replaced: both are kept then (from 0.33) |
 | `POST /api/downloads/{id}/stop-moving` | give up a move to another folder (see `relocate` below); the file stays where it was (from 0.32) |
 | `DELETE /api/downloads/{id}` | remove it from the list; a finished file stays, what an unfinished one has so far is deleted |
 | `DELETE /api/downloads/{id}?purge=true` | remove it, and move its file to the Trash (the Recycle Bin); the partial data is deleted. A file that can't go there is left where it is (from 0.26; before, deleted) |
@@ -337,6 +354,9 @@ downloads never wait in the queue, so they are stepped over); `top` and `bottom`
 after every other. The bulk call's `move` moves a selection as a block, in its own order: `up`
 on downloads 3 and 4 of 1–5 gives 1, 3, 4, 2, 5. Only the downloads that change place change.
 
+`before` and `after` (from 0.33) take a `"target"`, the number of another download, and put it, or a whole
+selection, right beside that one: `{ "to": "after", "target": 7 }`.
+
 ### Checksums
 
 #### `POST /api/downloads/{id}/verify`
@@ -380,6 +400,29 @@ or music by its name, and for an unfinished video from yt-dlp, torrent or FTP do
 
 The address needs no token: its code opens that one download, on this computer, until the service stops. It
 answers `Range` requests; bytes that aren't there yet are waited for, and a connection goes to fetch them.
+
+### Headers
+
+#### `GET /api/downloads/{id}/headers`
+
+What a download is asked with (from 0.33). `secret` ones come without their value: `Cookie`, `Authorization`,
+and every name reIDM doesn't know to be harmless.
+
+```json
+[{ "name": "Referer", "value": "https://example.com/files", "secret": false }, { "name": "Cookie", "value": null, "secret": true }]
+```
+
+#### `POST /api/downloads/{id}/headers`
+
+Either `{ "headers": […] }`, all of them in the form above: one left out is no longer sent, and a secret one
+whose `value` is `null` stays as it is. Or `{ "paste": "…" }`: `Name: value` lines or a cURL command, which take
+the place of those of the same names. A command for another host than the download's is refused. `204`; `400`
+with the reason, and then nothing has changed. A running download goes on with the new ones when its server
+can resume, else they count from its next start.
+
+They are sent to the address's own host only, and forgotten when the download gets an address on another.
+`Range`, `If-Range`, `Host`, `Accept-Encoding` and others that decide which bytes come and how are reIDM's own and
+can't be set. Videos take `Referer`, `User-Agent` and `Cookie`; torrents and FTP have none.
 
 ### Refreshing an address
 
@@ -570,6 +613,9 @@ a new speed limit included, to transfers already running.
 | `archive_passwords` | how many passwords for archives are saved, never which (from 0.32). To change them send `archive_passwords_add`, a list of passwords to add to them, or `archive_passwords_forget: true`, which drops those there are first |
 | `keep_server_date` | date finished files as the server does, not when they were downloaded (off) (from 0.31) |
 | `mark_downloads` | mark finished files, videos and torrents as from the internet, as the browser would (on) (from 0.26) |
+| `run_after` | a program to run for each finished download, by its full path; `""` (the default) for none (from 0.33). Only this API can set it, with the token: remote control, the extension's endpoints, aria2 RPC and a restored backup can't. A `.bat` or `.cmd` file is refused, since a shell would run it |
+| `run_after_args` | its arguments, a list; `{file}` in one stands for the file (a torrent of several files: its folder), which otherwise comes last (from 0.33). It is started without a shell, two at a time, and stopped after ten minutes. When it ends with another code than 0, the download's `program_said` says so, and it isn't extracted by itself |
+| `if_exists` | when a download's folder has a file of its name already: `number` the new one (the default), `ask` in the window, or `replace` the old one once the new one is whole (from 0.33) |
 | `forget_finished_after_days` | take finished downloads off the list this many days after they finished, `0` (the default) never; at most 3650. The files stay. A torrent still sharing stays, and a download that failed, or whose extraction did (from 0.32) |
 | `keep_statistics` | keep download statistics in `stats.json` (on). Off deletes them and keeps none; the data quota then counts in memory, from when the service started (from 0.29) |
 | `video_cookie_file` | the full path of a Netscape `cookies.txt` for video sites, used when the browser hands over no cookies with a video; `""` for none (from 0.27). yt-dlp gets a private copy |
@@ -598,7 +644,7 @@ directly; `only` (from 0.32) the only sites to use it for, each with its subdoma
 connections through a SOCKS5 proxy (from the next torrent session); `videos` passes it to yt-dlp too, with `bypass` and `only` asked of the page's site
 (in a private options file, so the password is never on a command line). Leave `password` out to
 keep the one there is; `""` removes it. A proxy that can't work is refused with the reason, and
-nothing changes. Page scans (`/api/grab`) use it too.
+nothing changes. Page scans (`/api/grab`, `/api/folder`) use it too.
 
 ```sh
 curl -s -H "X-Reidm-Token: $TOKEN" -H 'Content-Type: application/json' \
@@ -857,6 +903,33 @@ asks each server for the size (one request per file).
 ```
 
 To download them, send the addresses to [`/api/downloads/batch`](#post-apidownloadsbatch).
+
+#### `POST /api/folder`
+
+The files of a whole folder (from 0.33): a server's "Index of" page, or an `ftp://` or `ftps://`
+folder, with the folders in it. Nothing is downloaded. `depth` is how many folders further down to go
+(10 when left out, 20 at most; 0 for this folder alone).
+
+```json
+{ "url": "https://mirror.example.org/pub/tool/", "depth": 3 }
+```
+
+```json
+{
+  "name": "tool",
+  "files": [
+    { "url": "https://mirror.example.org/pub/tool/doc/guide.pdf", "filename": "guide.pdf", "ext": "pdf", "size": 2097152, "found_on": "https://mirror.example.org/pub/tool/doc/", "folder": "tool/doc" }
+  ],
+  "folders": 2,
+  "skipped": 0
+}
+```
+
+`folder` begins with the folder's own name. `size` is what the list says, often rounded, or `null`.
+`skipped` counts folders that could not be read or show a page of their own, and `stopped` says why
+there may be more files than these. Only addresses below the one given are ever asked for. A page that
+isn't such a list is refused with `400`. To download the files with their folders, send each `url` and
+`folder` as `items` to [`/api/downloads/batch`](#post-apidownloadsbatch).
 
 ## Browser-extension endpoints
 
