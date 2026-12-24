@@ -440,6 +440,25 @@ pub(crate) async fn ytdlp_json(m: &Manager, args: &[&str], url: &str) -> Result<
     Ok(ytdlp_trusting(m, args, url).await?.0)
 }
 
+/// Have the C library return what a large answer took, a moment after the last one: taken apart, a few
+/// megabytes of it are ten times as many, in small pieces on several threads, and glibc keeps the room.
+/// The service runs for weeks.
+fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        if WAITING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            WAITING.store(false, Ordering::SeqCst);
+            // SAFETY: it may be called from any thread at any time.
+            let _ = tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0) }).await;
+        });
+    }
+}
+
 /// Whether yt-dlp ended because of a server that didn't answer it in time.
 fn gave_up_waiting(said: &str) -> bool {
     ["timed out", "timeout", "Unable to connect", "Connection"].iter().any(|w| said.contains(w))
@@ -514,6 +533,9 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<(serde_js
     let stderr = tokio::time::timeout(grace, err).await.ok().and_then(Result::ok).unwrap_or_default();
     if stdout.len() > MAX_ANSWER {
         bail!("yt-dlp's answer about that page is larger than {} MiB", MAX_ANSWER >> 20);
+    }
+    if stdout.len() > 1 << 20 {
+        give_memory_back();
     }
     let err: Vec<String> = String::from_utf8_lossy(&stderr).lines().map(String::from).collect();
     if !status.success() {
