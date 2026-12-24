@@ -40,7 +40,10 @@ impl Drop for Open<'_> {
 }
 
 pub fn serve(s: Arc<Server>) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(TcpListener::bind("127.0.0.1:0").unwrap(), s)
+}
+
+pub fn serve_on(l: TcpListener, s: Arc<Server>) -> u16 {
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
@@ -104,7 +107,7 @@ fn session(s: Arc<Server>, c: TcpStream) {
                 say(&mut w, &format!("227 Entering Passive Mode (127,0,0,1,{},{})", p >> 8, p & 255));
             }
             "EPSV" => {
-                let d = TcpListener::bind("127.0.0.1:0").unwrap();
+                let d = TcpListener::bind((w.local_addr().unwrap().ip(), 0)).unwrap();
                 let p = d.local_addr().unwrap().port();
                 data = Some(d);
                 say(&mut w, &format!("229 Entering Extended Passive Mode (|||{p}|)"));

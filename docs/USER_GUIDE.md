@@ -357,7 +357,7 @@ is yours and its settings page shows the same fingerprint, **Allow this certific
 certificate is good for that server, and for nothing else. Should the server ever answer with
 another, it is refused again and reIDM says that it changed, since that is also what it looks like when
 somebody else answers in its place. Options › Network lists those you allowed, and forgets them; so does
-`reidm certificate`. Videos and FTPS servers aren't covered.
+`reidm certificate`. It holds for `ftps://` servers too, not for videos.
 
 **When a download finishes** reIDM shows a desktop notification (where there is a notification
 area) or the small *Download complete* window, with *Open*, *Open folder* and *Close* — Options
@@ -881,7 +881,9 @@ Over several connections, one that breaks or is refused is tried again as often 
 
 To sign in, save the user name and password for the server in Options › Network › *Site logins*, or put them
 in the address: `ftp://me:password@ftp.example.org/file.iso` (they are kept with the download then, as part
-of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`). FTP goes straight to the server: the
+of its address). Without either reIDM signs in as `anonymous`. `ftps://` means explicit FTPS (`AUTH TLS`); a server with a certificate of its
+own making is allowed as [a web server is](#while-a-download-runs). Of a server with several addresses the first that answers is
+taken, IPv4 ones first. FTP goes straight to the server: the
 proxy in Options is for web addresses.
 
 ## aria2 RPC and Click'n'Load

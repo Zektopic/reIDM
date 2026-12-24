@@ -163,3 +163,91 @@ async fn a_self_signed_certificate_is_allowed_for_one_server_until_it_changes() 
     assert!(!ask("127.0.0.1", 5).await.unwrap_err().contains("you allowed"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// An FTP server with one file, `/f.txt`, that speaks only after `AUTH TLS`, on both connections.
+fn ftps(cfg: Arc<rustls::ServerConfig>, said: Arc<Mutex<Vec<String>>>) -> u16 {
+    use std::io::{BufRead, BufReader};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (cfg, said) = (cfg.clone(), said.clone());
+            std::thread::spawn(move || -> std::io::Result<()> {
+                let mut plain = s;
+                plain.write_all(b"220 hello\r\n")?;
+                let mut line = String::new();
+                BufReader::with_capacity(1, plain.try_clone()?).read_line(&mut line)?;
+                said.lock().unwrap().push(line.trim().to_string());
+                plain.write_all(b"234 go on\r\n")?;
+                let mut r = BufReader::new(rustls::StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), plain));
+                let mut data: Option<TcpListener> = None;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line)? == 0 {
+                        return Ok(());
+                    }
+                    said.lock().unwrap().push(line.trim().to_string());
+                    let answer = match line.split_whitespace().next().unwrap_or_default() {
+                        "USER" => "230 in".to_string(),
+                        "SIZE" => format!("213 {}", BODY.len()),
+                        "MDTM" => "213 20260101000000".into(),
+                        "PASV" => {
+                            let d = TcpListener::bind("127.0.0.1:0")?;
+                            let p = d.local_addr()?.port();
+                            data = Some(d);
+                            format!("227 (127,0,0,1,{},{})", p >> 8, p & 255)
+                        }
+                        "RETR" => {
+                            r.get_mut().write_all(b"150 sending\r\n")?;
+                            let (c, _) = data.take().unwrap().accept()?;
+                            let mut d = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), c);
+                            d.write_all(BODY)?;
+                            d.conn.send_close_notify();
+                            d.flush()?;
+                            "226 sent".into()
+                        }
+                        "REST" => "350 from there".into(),
+                        _ => "200 fine".into(),
+                    };
+                    r.get_mut().write_all(format!("{answer}\r\n").as_bytes())?;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ftps_servers_own_certificate_can_be_allowed_too() {
+    let d = std::env::temp_dir().join(format!("reidm-ftps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let port = ftps(with_cert(include_bytes!("common/tls/self-one.crt.der"), include_bytes!("common/tls/self-one.key.der")), said.clone());
+    let m = Manager::open(&d.join("data"), d.join("dl"), 1).unwrap();
+    let url = format!("ftps://me:s3cret@127.0.0.1:{port}/f.txt");
+    let ended = async |id: u64| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)) {
+            assert!(Instant::now() < end, "{:?}", m.get(id).unwrap().status);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        m.get(id).unwrap()
+    };
+    let id = m.add(Request { url: url.clone(), ..Default::default() }).unwrap();
+    let Status::Failed(why) = ended(id).await.status else { panic!("a certificate nobody vouches for was taken") };
+    assert!(why.contains("the certificate of 127.0.0.1") && !why.contains("s3cret"), "{why}");
+    assert!(!said.lock().unwrap().iter().any(|l| l.contains("USER") || l.contains("s3cret")), "it was signed in to: {said:?}");
+
+    let seen = m.refused_certificate(&url).await.unwrap();
+    let allow = |sha256: &str| m.update_settings(SettingsPatch { allowed_certificates: Some(vec![reidm_core::AllowedCertificate { host: "127.0.0.1".into(), sha256: sha256.into(), added: 0 }]), ..Default::default() });
+    allow(&"0".repeat(64)).unwrap();
+    assert!(m.refused_certificate(&url).await.unwrap().changed, "another one is allowed for it");
+    allow(&seen.sha256).unwrap();
+    m.resume(id).unwrap();
+    let it = ended(id).await;
+    assert_eq!(it.status, Status::Done);
+    assert_eq!(std::fs::read(it.path).unwrap(), BODY);
+    assert!(m.refused_certificate(&url).await.unwrap_err().to_string().contains("nothing is wrong"));
+    assert!(m.refused_certificate(&url.replace("ftps", "ftp")).await.is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -306,8 +306,8 @@ impl Manager {
     /// Fetch a `.torrent` from the web, with the download's cookies, referer and user agent (a
     /// private tracker's site wants them), and at most [`MAX_TORRENT_FILE`] of it.
     pub(crate) async fn fetch_torrent_file(&self, req: &Request) -> Result<Vec<u8>> {
-        let (ask, http, within) = (self.asker(req), self.http(), Duration::from_secs(30));
-        let r = Self::answer(&req.url, within, ask.send(&http, &[])).await?;
+        let (ask, within) = (self.asker(req), Duration::from_secs(30));
+        let r = Self::answer(&req.url, within, self.ask_for(&ask, &[])).await?;
         read_capped(accepted(r)?, MAX_TORRENT_FILE, Duration::from_secs(30), "that .torrent").await
     }
 

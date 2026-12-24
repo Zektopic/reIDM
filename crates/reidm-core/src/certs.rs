@@ -159,8 +159,11 @@ impl Manager {
     /// the server that has it.
     pub async fn refused_certificate(&self, url: &str) -> Result<RefusedCertificate> {
         let u = url::Url::parse(url.trim()).context("invalid URL")?;
+        if crate::ftp::is_ftp(url) {
+            return self.refused_by_ftp(url).await;
+        }
         if !matches!(u.scheme(), "http" | "https") {
-            bail!("only a web server's certificate can be looked at (https)");
+            bail!("only a web or FTP server's certificate can be looked at (https, ftps)");
         }
         let (s, refused) = (self.settings(), Arc::new(Mutex::new(None)));
         let http = crate::http_builder(&s)?.use_preconfigured_tls(tls(&s.allowed_certificates, Some(refused.clone()))?).build()?;

@@ -33,6 +33,8 @@ pub(crate) struct Target {
     pub user: String,
     pub password: String,
     pub path: String,
+    /// Certificates the user has allowed, for `ftps`.
+    pub allowed: Vec<AllowedCertificate>,
 }
 
 pub(crate) fn target(url: &str) -> Result<Target> {
@@ -64,15 +66,17 @@ fn parts(url: &str) -> Result<Target> {
     if [&user, &password, &path].iter().any(|s| s.chars().any(char::is_control)) {
         bail!("the address holds a line break or another control character");
     }
-    Ok(Target { host, port: u.port().unwrap_or(21), secure, user, password, path })
+    Ok(Target { host, port: u.port().unwrap_or(21), secure, user, password, path, allowed: Vec::new() })
 }
 
-fn tls() -> Result<AsyncRustlsConnector> {
-    let cfg = rustls::ClientConfig::builder_with_provider(crate::certs::provider())
-        .with_safe_default_protocol_versions()
-        .context("TLS is not available")?
-        .with_root_certificates(crate::certs::roots())
-        .with_no_client_auth();
+/// Where a refused certificate is written down.
+type Refused = Arc<Mutex<Option<RefusedCertificate>>>;
+
+/// TLS as the web's connections have it, the certificates allowed by hand among them.
+fn tls(t: &Target, refused: Refused) -> Result<AsyncRustlsConnector> {
+    let mut cfg = crate::certs::tls(&t.allowed, Some(refused))?;
+    // That names HTTP, which is not what is spoken here.
+    cfg.alpn_protocols.clear();
     Ok(AsyncRustlsConnector::from(tokio_rustls::TlsConnector::from(Arc::new(cfg))))
 }
 
@@ -145,17 +149,60 @@ async fn reopen(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
     Err(last.expect("tried at least once"))
 }
 
-/// Connect, sign in, and switch to binary transfers.
-async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
+/// The addresses of a server, IPv4 first: many FTP servers that have both kinds answer over IPv6 and
+/// then have no data connection to offer there.
+async fn addresses(t: &Target) -> Result<Vec<std::net::SocketAddr>> {
+    #[cfg(test)]
+    if t.host == "two.example" {
+        return Ok(vec![([127, 0, 0, 1], 9).into(), (std::net::Ipv6Addr::LOCALHOST, t.port).into()]);
+    }
+    let mut all: Vec<_> = tokio::net::lookup_host((t.host.as_str(), t.port)).await.map(Iterator::collect).unwrap_or_default();
+    all.sort_by_key(|a| !a.ip().to_canonical().is_ipv4());
+    all.truncate(6);
+    if all.is_empty() {
+        return Err(Trouble::Quiet(format!("{} could not be found", t.host)).into());
+    }
+    Ok(all)
+}
+
+/// Connect to the first of the server's addresses that answers, and secure the connection.
+async fn connect(t: &Target, within: Duration, refused: Refused) -> Result<Session> {
     let connect = async {
-        let addr = tokio::net::lookup_host((t.host.as_str(), t.port)).await.ok().and_then(|mut a| a.next()).ok_or_else(|| Trouble::Quiet(format!("{} could not be found", t.host)))?;
-        let mut ftp = AsyncRustlsFtpStream::connect(addr).await.map_err(|e| failed(format_args!("cannot connect to {}:{}", t.host, t.port), e))?;
+        let all = addresses(t).await?;
+        // One that is silent must leave time for the next.
+        let each = within / all.len() as u32;
+        let mut last = None;
+        let mut ftp = None;
+        for addr in all {
+            match tokio::time::timeout(each, Session::connect(addr)).await {
+                Ok(Ok(mut s)) => {
+                    if addr.ip().to_canonical().is_ipv6() {
+                        // `PASV` can only name an address of the old kind.
+                        s.set_mode(suppaftp::types::Mode::ExtendedPassive);
+                    }
+                    ftp = Some(s);
+                    break;
+                }
+                Ok(Err(e)) => last = Some(failed(format_args!("cannot connect to {}:{}", t.host, t.port), e)),
+                Err(_) => last = Some(silent(each)),
+            }
+        }
+        let Some(mut ftp) = ftp else { return Err(last.expect("there was at least one address")) };
         if t.secure {
-            ftp = ftp.into_secure(tls()?, &t.host).await.map_err(|e| failed("the server would not secure the connection", e))?;
+            ftp = ftp.into_secure(tls(t, refused.clone())?, &t.host).await.map_err(|e| match refused.lock().unwrap().clone() {
+                // In the words of the web's, which Properties looks for to show the certificate.
+                Some(c) => anyhow!("the certificate of {} {}: the connection would not be safe, so reIDM did not sign in. For a server you know, Properties shows this one and lets you allow it", c.host, if c.changed { "is not the one you allowed for it: the server has a new one, or somebody else is answering in its place" } else { c.why.as_str() }),
+                None => failed("the server would not secure the connection", e),
+            })?;
         }
         Ok::<_, anyhow::Error>(ftp)
     };
-    let mut ftp = tokio::time::timeout(within, connect).await.map_err(|_| silent(within))??;
+    tokio::time::timeout(within, connect).await.map_err(|_| silent(within))?
+}
+
+/// Connect, sign in, and switch to binary transfers.
+async fn open(t: &Target, within: Duration) -> Result<AsyncRustlsFtpStream> {
+    let mut ftp = connect(t, within, Refused::default()).await?;
     // Servers behind NAT often name a private address for the data connection: use theirs.
     ftp.set_passive_nat_workaround(true);
     let sign_in = async {
@@ -217,10 +264,31 @@ impl Manager {
     }
 
     fn with_saved_password(&self, mut t: Target, url: &str) -> Target {
-        if let Some(s) = signin::find(&self.0.settings.lock().unwrap().sign_ins, url) {
+        let settings = self.0.settings.lock().unwrap();
+        t.allowed.clone_from(&settings.allowed_certificates);
+        if let Some(s) = signin::find(&settings.sign_ins, url) {
             (t.user, t.password) = (s.user.clone(), s.password.clone());
         }
         t
+    }
+
+    /// The certificate an `ftps` server is refused for, as [`Manager::refused_certificate`] tells it.
+    pub(crate) async fn refused_by_ftp(&self, url: &str) -> Result<RefusedCertificate> {
+        let t = self.with_saved_password(parts(url)?, url);
+        if !t.secure {
+            bail!("an ftp:// address is not encrypted, so its server shows no certificate");
+        }
+        let seen = Refused::default();
+        let r = connect(&t, self.settings().connect_timeout(), seen.clone()).await;
+        let found = seen.lock().unwrap().take();
+        match (found, r) {
+            (Some(c), _) => Ok(c),
+            (None, Ok(ftp)) => {
+                leave(ftp).await;
+                bail!("nothing is wrong with the server's certificate")
+            }
+            (None, Err(e)) => Err(e),
+        }
     }
 
     /// What the folder at `url` holds. Links on the server are left out: they may lead anywhere,
@@ -661,7 +729,7 @@ mod tests {
     #[test]
     fn the_address_gives_the_server_the_sign_in_and_the_file() {
         let t = target("ftp://ftp.example.org/pub/My%20File.iso").unwrap();
-        assert_eq!(t, Target { host: "ftp.example.org".into(), port: 21, secure: false, user: "anonymous".into(), password: "anonymous@".into(), path: "/pub/My File.iso".into() });
+        assert_eq!(t, Target { host: "ftp.example.org".into(), port: 21, secure: false, user: "anonymous".into(), password: "anonymous@".into(), path: "/pub/My File.iso".into(), allowed: vec![] });
         let t = target("ftps://me:p%40ss@[::1]:2121/x.bin").unwrap();
         assert_eq!((t.host.as_str(), t.port, t.secure, t.user.as_str(), t.password.as_str()), ("::1", 2121, true, "me", "p@ss"));
         assert!(target("ftp://h/dir/").is_err(), "a folder is not a file");
@@ -673,6 +741,28 @@ mod tests {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/ftp_server.rs"));
     }
     use ftp_server::{body, serve, Server};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_next_address_is_tried_when_one_does_not_answer() {
+        // `two.example` has an IPv4 address where nothing listens, and an IPv6 one.
+        let Ok(l) = std::net::TcpListener::bind("[::1]:0") else {
+            eprintln!("SKIPPED: this computer has no IPv6");
+            return;
+        };
+        let s = Arc::new(Server::default());
+        let data = body(300_000, 9);
+        s.files.lock().unwrap().insert("/f.bin".into(), (data.clone(), "20261201120000".into()));
+        let port = ftp_server::serve_on(l, s.clone());
+        let d = std::env::temp_dir().join(format!("reidm-ftp-unit-six-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = Manager::open(&d.join("data"), d.join("dl"), 4).unwrap();
+        let id = m.add(Request { url: format!("ftp://me:secret@two.example:{port}/f.bin"), ..Default::default() }).unwrap();
+        let it = ended(&m, id).await;
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        assert!(s.log.lock().unwrap().iter().any(|c| c.starts_with("EPSV")), "PASV has no word for an IPv6 address");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// A download of `size` bytes from a server of the test's own, over four connections.
     fn started(name: &str, size: usize, before: impl Fn(&Manager)) -> (Manager, PathBuf, u64, Vec<u8>, Arc<Server>) {

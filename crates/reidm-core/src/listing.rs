@@ -257,7 +257,7 @@ impl Manager {
                 let s = self.settings();
                 let ask = self.asker(&Request { url: u.to_string(), ..Default::default() });
                 let say = |e: anyhow::Error| anyhow!(crate::trouble::explain(&e, false, &s.proxy));
-                let r = Self::answer(u.as_str(), s.connect_timeout(), ask.send(&self.http(), &[])).await.and_then(accepted).map_err(|e| say(e.into()))?;
+                let r = Self::answer(u.as_str(), s.connect_timeout(), self.ask_for(&ask, &[])).await.and_then(accepted).map_err(|e| say(e.into()))?;
                 // A server may add the `/` to a folder's name, or go on to https; no more than that.
                 let at = folder_of(r.url());
                 let asked = within.cloned().unwrap_or_else(|| folder_of(u));

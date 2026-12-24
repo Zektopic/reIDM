@@ -80,6 +80,9 @@ pub(crate) struct Asker {
     /// Whether reIDM's name was left to it, and whether it says its own now.
     free_name: bool,
     own_name: AtomicBool,
+    /// Asked over IPv4 from now on, after a refusal over IPv6; and whether that was tried.
+    over_v4: AtomicBool,
+    tried_v4: AtomicBool,
 }
 
 /// What reIDM calls itself to a server that doesn't believe it to be a browser.
@@ -112,7 +115,7 @@ impl Asker {
             }
         }
         let by_hand = req.headers.iter().filter_map(|h| header::HeaderName::from_bytes(h.name.as_bytes()).ok()).collect();
-        Asker { url: req.url.trim().to_string(), headers, by_hand, jar, free_name: false, own_name: AtomicBool::new(false) }
+        Asker { url: req.url.trim().to_string(), headers, by_hand, jar, free_name: false, own_name: AtomicBool::new(false), over_v4: AtomicBool::new(false), tried_v4: AtomicBool::new(false) }
     }
 
     /// Nobody chose what reIDM calls itself for this: it may try another name.
@@ -127,6 +130,19 @@ impl Asker {
 
     pub(crate) fn use_own_name(&self, yes: bool) {
         self.own_name.store(yes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn over_v4(&self) -> bool {
+        self.over_v4.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn stay_over_v4(&self) {
+        self.over_v4.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether IPv4 is still to be tried; once for all of a download's connections.
+    pub(crate) fn may_try_v4(&self) -> bool {
+        !self.tried_v4.swap(true, Ordering::Relaxed)
     }
 
     /// The `Cookie` header for `to`, when `first` was asked first.
