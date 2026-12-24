@@ -63,7 +63,12 @@
     <control>keyboard</control>
   </supports>
   <releases>
-    <release version="0.32.0" date="2026-12-24" type="stable" urgency="medium">
+    <release version="0.33.0" date="2026-12-24" type="stable" urgency="medium">
+      <description>
+        <p>Only a part of a video, names of your own for videos, whole folders from web and FTP servers, a choice when a file of that name is there, the headers of a download, a program after each download, and the queue by dragging. Connections that crawl are replaced, and live recordings are never written over.</p>
+      </description>
+    </release>
+    <release version="0.32.0" date="2026-12-24" type="stable" urgency="high">
       <description>
         <p>Move downloads to another folder, archives with passwords, mirrors, torrents that come from the web when nobody shares them, a proxy for some sites only, updates from the window, Traditional Chinese, and packages for more Linux systems. Many fixes for torrents, redirects, YouTube and Windows.</p>
       </description>

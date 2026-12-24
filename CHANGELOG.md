@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0
 
 ### Added
 * **A whole folder.** Site Grabber's *The whole folder* (always on for `ftp://`), `reidm folder` and `POST /api/folder` take a server's "Index of" page or an FTP folder with the folders in it, saved in the same folders. Nothing above the address, or on another site, is asked for.
