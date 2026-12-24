@@ -9,11 +9,10 @@ permissions:
 
 jobs:
   linux-deb:
-    runs-on: [self-hosted, manupa-hnx]
+    # The oldest Ubuntu GitHub has, for the glibc, as below.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
-      - name: Configure Git safe directory
-        run: git config --global --add safe.directory '*'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Linux GUI build dependencies

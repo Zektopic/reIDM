@@ -4,13 +4,13 @@ permissions:
 
 on:
   # Pushes to main only: a branch with a pull request is tested by that pull request, and a
-  # push to it used to start a second, identical run on the one self-hosted Linux runner.
+  # push to it used to start a second, identical run.
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
 # A newer push to the same pull request (or to main) makes the run still going pointless: it
-# is cancelled, rather than left to hold the self-hosted runner for an hour.
+# is cancelled, rather than left to hold a machine for an hour.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -25,8 +25,7 @@ jobs:
       - run: node tools/check-docs.mjs
   # The programs as people use them: a real browser with the extension, the web pages, the API, the
   # command line, and the programs that speak aria2's protocol or MCP. Unit tests can all pass while
-  # one of these does nothing at all; the web view did, for a month. On GitHub's machine, not the
-  # self-hosted one, whose ports and browsers are its owner's.
+  # one of these does nothing at all; the web view did, for a month. On GitHub's machine.
   end-to-end:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -77,7 +76,8 @@ jobs:
       matrix:
         include:
           - os: linux
-            runner: [self-hosted, manupa-hnx]
+            # GitHub's own, never one of somebody's: the repository is public, and a pull request's code runs there.
+            runner: ubuntu-24.04
           - os: windows
             runner: windows-2022
           - os: macos
@@ -85,8 +85,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: Configure Git safe directory
-        run: git config --global --add safe.directory '*'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
