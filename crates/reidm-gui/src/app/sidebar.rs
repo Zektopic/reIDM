@@ -44,10 +44,14 @@ impl App {
                         }
 
                         if self.downloads_open {
-                            for c in CATEGORIES.into_iter().filter(|c| *c != Category::All) {
+                            // The user's own before *Other*, which is what no category has.
+                            let own: Vec<(Category, String)> = self.vm.types().own().enumerate().map(|(i, n)| (Category::Own(i), n.to_string())).collect();
+                            let reidms = |c: Category| (c, c.label().to_string());
+                            let named = CATEGORIES.into_iter().filter(|c| !matches!(c, Category::All | Category::Other)).map(reidms);
+                            for (c, label) in named.chain(own).chain([reidms(Category::Other)]) {
                                 let v = View::Category(c);
                                 let dark = self.prefs.dark;
-                                if tree_row(ui, p, 34.0, c.label(), Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::file_card(pt, r, c, dark)) {
+                                if tree_row(ui, p, 34.0, &label, Some(self.vm.counts.of(v)), self.view == v, |pt, r| icons::file_card(pt, r, c, dark)) {
                                     self.view = v;
                                 }
                             }

@@ -241,7 +241,7 @@ impl App {
                                                 ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.20));
                                             }
                                             let icon_rect = egui::Rect::from_min_size(rect.min + Vec2::new(4.0, 9.0), Vec2::splat(18.0));
-                                            icons::file_card(ui.painter(), icon_rect, it.category(), self.prefs.dark);
+                                            icons::file_card(ui.painter(), icon_rect, self.vm.types().category(it), self.prefs.dark);
                                             let mut text_x = rect.left() + 28.0;
                                             if it.scheduled && it.status != Status::Done {
                                                 // A small clock, in its queue's colour: this one waits for it.

@@ -4,7 +4,7 @@
 //! Everything added after 0.7 has a serde default, so a settings file from any earlier version
 //! loads unchanged and gets the defaults for what it doesn't mention.
 
-use crate::{category::Category, schedule, yes, SignIn};
+use crate::{category::{Category, Kind, OwnCategory}, schedule, yes, SignIn};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -336,6 +336,12 @@ pub struct Settings {
     /// the download folder itself for *General*.
     #[serde(default)]
     pub category_dirs: BTreeMap<Category, PathBuf>,
+    /// Categories of the user's own, which come before the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<OwnCategory>,
+    /// Further types for reIDM's categories.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub category_types: BTreeMap<Category, Vec<String>>,
     /// Where unfinished downloads are kept until they are complete; `None` is the `parts`
     /// folder in the data folder.
     #[serde(default)]
@@ -662,6 +668,8 @@ impl Settings {
             schedule: Default::default(),
             sort_by_category: true,
             category_dirs: BTreeMap::new(),
+            categories: Vec::new(),
+            category_types: BTreeMap::new(),
             temp_dir: None,
             if_exists: Default::default(),
             seed_ratio: default_seed_ratio(),
@@ -759,7 +767,7 @@ impl Settings {
     /// Where a file with this name goes when no folder was asked for.
     pub fn folder_for(&self, file_name: &str) -> PathBuf {
         if self.sort_by_category {
-            self.folder(Category::of(file_name))
+            self.folder_of(self.kind_of(file_name))
         } else {
             self.default_dir.clone()
         }
@@ -769,8 +777,8 @@ impl Settings {
     pub fn torrent_folder_for(&self, name: &str) -> PathBuf {
         match &self.torrent_dir {
             None => self.folder_for(name),
-            Some(d) => match Category::of(name) {
-                c if self.sort_by_category && c != Category::General => d.join(c.name()),
+            Some(d) => match self.kind_of(name) {
+                c if self.sort_by_category && c != Kind::Built(Category::General) => d.join(c.name()),
                 _ => d.clone(),
             },
         }
@@ -893,9 +901,16 @@ impl Settings {
         if let Some(n) = patch.video_name.as_deref().filter(|n| !n.trim().is_empty()) {
             crate::media::name_preview(n).map_err(|e| anyhow::anyhow!("the names of videos: {e}"))?;
         }
-        if let Some(rs) = &patch.rules {
+        let categories = patch.categories.as_ref().unwrap_or(&self.categories);
+        if patch.categories.is_some() || patch.category_types.is_some() {
+            crate::category::validate(categories, patch.category_types.as_ref().unwrap_or(&self.category_types))?;
+        }
+        if patch.rules.is_some() || patch.categories.is_some() {
             let queues = patch.queues.as_ref().unwrap_or(&self.queues);
-            crate::rules::validate(rs, |q| q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q))?;
+            let named = |n: &str| crate::category::ALL.iter().map(|c| c.name()).chain(categories.iter().map(|c| c.name.trim())).any(|c| c.eq_ignore_ascii_case(n));
+            // The rules there are, when only the categories change: one may still name a category that goes.
+            let every = patch.rules.is_none();
+            crate::rules::validate(patch.rules.as_ref().unwrap_or(&self.rules), |q| every || q == DEFAULT_QUEUE || queues.iter().any(|d| d.id == q), named)?;
         }
         if let Some(fs) = &patch.feeds {
             crate::feeds::validate(fs, patch.queues.as_ref().unwrap_or(&self.queues))?;
@@ -931,6 +946,12 @@ impl Settings {
         }
         if let Some(v) = patch.category_dirs {
             self.category_dirs = v;
+        }
+        if let Some(v) = patch.categories {
+            self.categories = v.into_iter().map(OwnCategory::tidy).collect();
+        }
+        if let Some(v) = patch.category_types {
+            self.category_types = crate::category::tidy_types(v);
         }
         if let Some(v) = patch.temp_dir {
             self.temp_dir = (!v.as_os_str().is_empty()).then_some(v);
@@ -1170,6 +1191,12 @@ pub struct SettingsPatch {
     /// Replaces every category's folder; a category left out goes back to its default.
     #[serde(default)]
     pub category_dirs: Option<BTreeMap<Category, PathBuf>>,
+    /// Every category of the user's own, all at once; one left out is no more.
+    #[serde(default)]
+    pub categories: Option<Vec<OwnCategory>>,
+    /// Every further type for reIDM's categories, all at once.
+    #[serde(default)]
+    pub category_types: Option<BTreeMap<Category, Vec<String>>>,
     /// The temporary folder; an empty path goes back to the default.
     #[serde(default)]
     pub temp_dir: Option<PathBuf>,

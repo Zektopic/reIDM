@@ -17,13 +17,14 @@ reidm <command> [options]
 | [`backup`](#backup), [`restore`](#restore) | yes | everything in one file, to keep or for another computer |
 | [`export`](#export) | no¹ | write the list as addresses, or whole (`--full`) |
 | [`list`](#list) | no¹ | show the downloads |
-| [`pause`, `resume`, `rm`](#pause-resume-rm) | yes | control one download |
+| [`pause`, `resume`, `keep`, `rm`](#pause-resume-keep-rm) | yes | control one download |
 | [`restart`](#restart) | yes | start a download again from the first byte |
 | [`refresh`](#refresh) | yes | give a download a new address |
 | [`headers`](#headers) | yes | see, change or paste the headers a download is asked with |
 | [`limit`](#limit) | yes | show or set the speed limit |
 | [`stats`](#stats) | yes | what was downloaded: today, this month, in all, by day and by site |
 | [`quota`](#quota-metered-cookies), [`metered`](#quota-metered-cookies), [`cookies`](#quota-metered-cookies) | yes | a data quota; wait on metered connections; which sites get the browser's cookies |
+| [`category`](#category) | yes | types of files and their folders, your own among them |
 | [`rule`](#rule) | yes | folders and queues by site and name |
 | [`sign-in`](#sign-in) | yes | user names and passwords for sites that ask for them |
 | [`debrid`](#debrid) | yes | debrid accounts for file hosts' links: set, turn on or off, check, test a link |
@@ -264,7 +265,7 @@ reads the list as last saved instead.
 reidm backup FILE [--unfinished]
 ```
 
-The list, options, queues, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
+The list, options, queues, categories, rules and feeds in one ZIP file; with `--unfinished`, what unfinished downloads
 have so far too. Passwords, tokens and cookies are left out, as are the options that belong to one computer
 (proxy, remote control, aria2 RPC). An existing file is never overwritten.
 
@@ -275,7 +276,7 @@ reidm restore FILE [--list-only]
 ```
 
 Adds a backup's downloads to the list, the unfinished ones paused; nothing in the list is replaced. Its
-options replace those here, queues, rules and feeds are added, unless `--list-only` is given.
+options replace those here, queues, categories, rules and feeds are added, unless `--list-only` is given.
 
 ### `export`
 
@@ -417,18 +418,34 @@ reidm cookies except tracker.example
 reidm cookies all|none
 ```
 
+### `category`
+
+```text
+reidm category                          # every category, its folder and its types
+reidm category set NAME [--types LIST] [--dir FOLDER]
+reidm category remove NAME
+```
+
+A category of your own has a name, the extensions of the files in it, and a folder: the one of its name under
+the download folder, unless `--dir` says another. For one of reIDM's, `--types` are further ones besides its own.
+
+```sh
+reidm category set CAD --types step,iges,stl
+reidm category set Video --types braw,r3d
+```
+
 ### `rule`
 
 ```text
 reidm rule                          # the rules, numbered
-reidm rule add [--site SITE] [--name PATTERN] [--dir FOLDER] [--queue QUEUE] [--at N]
+reidm rule add [--site SITE] [--name PATTERN] [--dir FOLDER | --category NAME] [--queue QUEUE] [--at N]
 reidm rule remove N
 ```
 
 The first rule that fits a new download decides its folder and queue; what none fits is sorted by type as
 ever. `--site` is where the file is or the page it came from, subdomains included; `--name` a pattern such as
-`*S??E??*` (in quotes, or the shell reads it) or a word that is in the name. A rule with neither `--dir` nor
-`--queue` is an exception to those below it.
+`*S??E??*` (in quotes, or the shell reads it) or a word that is in the name. `--category` sends it to
+that category's folder, whatever its type. A rule with neither a folder nor `--queue` is an exception to those below it.
 
 ```console
 $ reidm rule add --site uni.example --dir ~/Study

@@ -6,7 +6,7 @@
 //! view, the search text or the sort order change.
 
 use crate::api::Snapshot;
-use crate::model::{Status, View, CATEGORIES};
+use crate::model::{Category, Settings, Status, Types, View, CATEGORIES};
 use std::cmp::Ordering;
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -52,6 +52,8 @@ pub struct Counts {
     pub named: std::collections::BTreeMap<u32, usize>,
     /// One per entry of `CATEGORIES` (All first).
     pub categories: [usize; 8],
+    /// One per category of the user's own.
+    pub own: Vec<usize>,
     pub unfinished: usize,
     /// Bytes the unfinished ones still have to download, where the size is known…
     pub left: u64,
@@ -69,6 +71,7 @@ pub struct Counts {
 impl Counts {
     pub fn of(&self, v: View) -> usize {
         match v {
+            View::Category(Category::Own(i)) => self.own.get(i).copied().unwrap_or(0),
             View::Category(c) => CATEGORIES.iter().position(|x| *x == c).map(|i| self.categories[i]).unwrap_or(0),
             View::Unfinished => self.unfinished,
             View::Finished => self.done,
@@ -81,6 +84,7 @@ impl Counts {
 #[derive(Default)]
 pub struct ViewModel {
     key: Option<Key>,
+    types: Types,
     /// Positions in the snapshot's `items` of the visible rows, in display order.
     pub rows: Vec<usize>,
     pub counts: Counts,
@@ -94,6 +98,18 @@ pub struct ViewModel {
 }
 
 impl ViewModel {
+    /// What is filed under what, as the service's settings have it now.
+    pub fn sort_as(&mut self, s: &Settings) {
+        if !self.types.are_of(s) {
+            self.types = Types::new(s.categories.clone().unwrap_or_default(), s.category_types.clone().unwrap_or_default());
+            self.key = None;
+        }
+    }
+
+    pub fn types(&self) -> &Types {
+        &self.types
+    }
+
     /// Bring the rows up to date. Returns whether anything was rebuilt.
     pub fn update(&mut self, snap: &Snapshot, view: View, search: &str, sort: SortKey, desc: bool) -> bool {
         let key = Key { rev: snap.rev, view, search: search.trim().to_lowercase(), sort, desc };
@@ -101,7 +117,7 @@ impl ViewModel {
             return false;
         }
         let items = &snap.items;
-        let mut counts = Counts { total: items.len(), ..Default::default() };
+        let mut counts = Counts { total: items.len(), own: vec![0; self.types.own().count()], ..Default::default() };
         let mut rows = Vec::new();
         self.there.clear();
         for (i, it) in items.iter().enumerate() {
@@ -130,10 +146,13 @@ impl ViewModel {
             counts.ordered |= it.order.is_some();
             counts.checksums |= it.checksum_ok.is_some();
             counts.categories[0] += 1;
-            if let Some(c) = CATEGORIES.iter().position(|c| *c == it.category()) {
+            let category = self.types.category(it);
+            if let Category::Own(i) = category {
+                counts.own[i] += 1;
+            } else if let Some(c) = CATEGORIES.iter().position(|c| *c == category) {
                 counts.categories[c] += 1;
             }
-            if view.matches(it) && (key.search.is_empty() || it.name_lower().contains(&key.search) || it.url_lower().contains(&key.search)) {
+            if view.matches(it, category) && (key.search.is_empty() || it.name_lower().contains(&key.search) || it.url_lower().contains(&key.search)) {
                 rows.push(i);
             }
         }
@@ -233,7 +252,7 @@ pub fn step(len: usize, from: Option<usize>, nav: Nav) -> Option<usize> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::model::{Category, Item};
+    use crate::model::Item;
     use std::sync::Arc;
 
     pub fn row(id: u64, name: &str, state: &str, downloaded: u64) -> Item {
@@ -249,6 +268,25 @@ pub(crate) mod tests {
         let items: Vec<Arc<Item>> = items.into_iter().map(Arc::new).collect();
         let index = items.iter().enumerate().map(|(i, it)| (it.id, i)).collect();
         Snapshot { rev, items: Arc::new(items), index: Arc::new(index), ..Default::default() }
+    }
+
+    #[test]
+    fn the_users_categories_have_a_place_and_a_count() {
+        let s = snap(vec![row(1, "a.step", "Done", 0), row(2, "b.ZIP", "Paused", 0), row(3, "c.braw", "Done", 0), row(4, "d.mp4", "Done", 0)], 1);
+        let mut vm = ViewModel::default();
+        let own = View::Category(Category::Own(0));
+        let settings = |v: serde_json::Value| serde_json::from_value::<Settings>(v).unwrap();
+        vm.update(&s, own, "", SortKey::Name, false);
+        assert_eq!((vm.rows.len(), vm.counts.of(own)), (0, 0), "not known yet");
+        let said = settings(serde_json::json!({ "categories": [{ "name": "CAD", "extensions": ["step", "zip"] }], "category_types": { "Video": ["braw"] } }));
+        vm.sort_as(&said);
+        assert!(vm.update(&s, own, "", SortKey::Name, false));
+        assert_eq!((vm.ids(&s).collect::<Vec<_>>(), vm.counts.of(own)), (vec![1, 2], 2));
+        assert_eq!((vm.counts.of(View::Category(Category::Video)), vm.counts.of(View::Category(Category::Compressed))), (2, 0));
+        vm.sort_as(&said);
+        assert!(!vm.update(&s, own, "", SortKey::Name, false), "nothing new");
+        vm.sort_as(&settings(serde_json::json!({})));
+        assert!(vm.update(&s, own, "", SortKey::Name, false) && vm.rows.is_empty());
     }
 
     #[test]

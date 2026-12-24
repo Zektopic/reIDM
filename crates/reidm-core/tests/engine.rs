@@ -1449,7 +1449,7 @@ async fn rules_by_site_and_name_come_before_the_type() {
         srv.cfg.files.lock().unwrap().insert(n.into(), body(9_000, 1));
     }
     let (m, dl, dir) = manager("rules", 2);
-    let rule = |site: &str, name: &str, folder: Option<&Path>, queue| Rule { site: site.into(), name: name.into(), folder: folder.map(Path::to_path_buf), queue };
+    let rule = |site: &str, name: &str, folder: Option<&Path>, queue| Rule { site: site.into(), name: name.into(), folder: folder.map(Path::to_path_buf), category: None, queue };
     let (series, rest) = (dir.join("Series"), dir.join("Local"));
     m.update_settings(SettingsPatch {
         queues: Some(vec![serde_json::from_value(serde_json::json!({ "id": 2, "name": "Night" })).unwrap()]),
@@ -1476,6 +1476,35 @@ async fn rules_by_site_and_name_come_before_the_type() {
     // A queue that is deleted is no longer a rule's.
     m.update_settings(SettingsPatch { queues: Some(vec![]), ..Default::default() }).unwrap();
     assert_eq!(m.settings().rules[2].queue, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_go_into_the_users_own_categories() {
+    let srv = serve(Cfg::default());
+    for n in ["/part.STEP", "/film.braw", "/cad/notes.pdf", "/other.pdf"] {
+        srv.cfg.files.lock().unwrap().insert(n.into(), body(9_000, 1));
+    }
+    let (m, dl, dir) = manager("own-categories", 2);
+    let patch = |v: serde_json::Value| m.update_settings(serde_json::from_value(v).unwrap());
+    patch(serde_json::json!({ "categories": [{ "name": "CAD", "extensions": [".step"] }], "category_types": { "Video": ["braw"] }, "rules": [{ "name": "notes", "category": "cad" }] })).unwrap();
+    let folder = |n: &str| {
+        let id = m.add(Request { url: srv.url(n), ..Default::default() }).unwrap();
+        wait_until("done", || state(&m, id) == Status::Done);
+        m.get(id).unwrap().path.parent().unwrap().to_path_buf()
+    };
+    assert_eq!(folder("/part.STEP"), dl.join("CAD"));
+    assert_eq!(folder("/film.braw"), dl.join("Video"));
+    assert_eq!(folder("/other.pdf"), dl.join("Documents"));
+    // The rule goes where the category's folder is by then.
+    patch(serde_json::json!({ "categories": [{ "name": "CAD", "extensions": ["step"], "folder": dir.join("models") }] })).unwrap();
+    assert_eq!(folder("/cad/notes.pdf"), dir.join("models"));
+    // One that a rule still names doesn't go, and nothing else of that change is kept.
+    let e = patch(serde_json::json!({ "categories": [], "connections": 3 })).unwrap_err().to_string();
+    assert!(e.contains("rule 1 names the category cad"), "{e}");
+    assert_eq!((m.settings().categories.len(), m.settings().connections == 3), (1, false));
+    patch(serde_json::json!({ "categories": [], "rules": [] })).unwrap();
+    assert!(m.settings().categories.is_empty());
+    assert!(patch(serde_json::json!({ "categories": [{ "name": "../up", "extensions": [] }] })).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

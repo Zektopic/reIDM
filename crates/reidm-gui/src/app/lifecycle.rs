@@ -22,6 +22,12 @@ impl App {
         for r in self.cmd.replies() {
             r(self);
         }
+        if let Some(s) = &self.snap.service.settings {
+            self.vm.sort_as(s);
+            if matches!(self.view, View::Category(Category::Own(i)) if i >= self.vm.types().own().count()) {
+                self.view = View::Category(Category::All);
+            }
+        }
         // Here rather than in `ui`: the tray's tooltip needs the counts while the window is
         // hidden. It costs a comparison when nothing changed.
         if self.vm.update(&self.snap, self.view, &self.search, self.sort, self.desc) && !self.selected.is_empty() {

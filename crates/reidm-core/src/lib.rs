@@ -1856,6 +1856,9 @@ impl Manager {
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the {} folder", d.display(), c.name()))?;
         }
+        for (c, d) in patch.categories.iter().flatten().filter_map(|c| Some((&c.name, c.folder.as_ref().filter(|d| d.is_absolute())?))) {
+            std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the {c} folder", d.display()))?;
+        }
         if let Some(d) = patch.temp_dir.as_ref().filter(|d| !d.as_os_str().is_empty()) {
             if !d.is_absolute() {
                 bail!("the temporary folder must be a full path, not {}", d.display());
@@ -2360,10 +2363,10 @@ impl Manager {
         let (dir, queue) = {
             let s = self.0.settings.lock().unwrap();
             let rule = s.rule_for(&req, &hint);
-            let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
+            let dir = req.dir.clone().or_else(|| s.folder_by_rule(rule?)).unwrap_or_else(|| match (&req.media, s.kind_of(&hint)) {
                 (Some(m), _) if m.picture_only && s.sort_by_category => s.folder(Category::Images),
                 // A video page has no telling extension; it is a video unless it is music.
-                (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
+                (Some(_), category::Kind::Built(Category::General)) if s.sort_by_category => s.folder(Category::Video),
                 _ if req.torrent.is_some() => s.torrent_folder_for(&hint),
                 _ => s.folder_for(&hint),
             });
@@ -3937,7 +3940,7 @@ impl Manager {
                 (Some(_), Some(d)) => Some(d.clone()),
                 (Some(n), None) => {
                     let s = self.0.settings.lock().unwrap();
-                    Some(s.rule_for(&asked, n).and_then(|r| r.folder.clone()).unwrap_or_else(|| s.folder_for(n)))
+                    Some(s.rule_for(&asked, n).and_then(|r| s.folder_by_rule(r)).unwrap_or_else(|| s.folder_for(n)))
                 }
             };
             if let Some(d) = &dir {

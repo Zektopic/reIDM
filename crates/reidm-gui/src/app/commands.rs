@@ -559,6 +559,11 @@ impl App {
                     *d = dir;
                 }
             }
+            PickFor::OwnDir(i) => {
+                if let Some(c) = self.options.form.own.as_mut().and_then(|l| l.get_mut(i)) {
+                    c.folder = dir;
+                }
+            }
             PickFor::RuleDir(i) => {
                 if let Some(r) = self.options.form.rules.as_mut().and_then(|l| l.get_mut(i)) {
                     r.folder = dir;

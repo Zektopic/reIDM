@@ -49,6 +49,7 @@ name or address.
 | Node | Shows |
 |---|---|
 | All Downloads › Video, Music, Images, Documents, Compressed, Programs, Other | by file type |
+| *each category of your own* | the types of files you gave it (Options › Folders) |
 | Unfinished / Finished | by state |
 | Download Later | downloads added with *Download Later* or moved into the queue |
 | *each queue you make* | the unfinished downloads in it ([Queues of your own](#queues-of-your-own)) |
@@ -969,11 +970,11 @@ comes back as finished; the others come back paused, and start again from the be
 holds cookies or passwords: one that is part of an address (`ftp://me:password@…`) is left out, and the
 window says of how many. `reidm export --with-passwords` keeps them, for a copy of your own.
 
-**Tasks › Back up…** puts the list, the options, queues, rules and feeds into one ZIP file, and, if you tick
+**Tasks › Back up…** puts the list, the options, queues, categories, rules and feeds into one ZIP file, and, if you tick
 it, what unfinished downloads have so far. **Tasks › Restore a backup…** brings it back, here or on another
 computer: its downloads are added to the list, those that aren't finished paused, and carry on where they
 were if their data is in the file (videos and torrents start again). Nothing in the list is replaced. Its
-options replace yours unless you untick that; queues, rules and feeds are added to those there are, and a
+options replace yours unless you untick that; queues, categories, rules and feeds are added to those there are, and a
 folder this computer doesn't have becomes one of that name in the download folder.
 
 Left out are passwords, tokens and cookies, and what belongs to one computer: the proxy, remote control, aria2
@@ -1009,7 +1010,9 @@ or later.
 | Download folder | where new downloads go unless Add URL says otherwise |
 | Save each download in the folder for its type | on by default: videos in `Video`, archives in `Compressed`, installers in `Programs`, and `Documents`, `Images`, `Music`; anything else in the download folder itself |
 | One folder per type | each defaults to the folder of that name under the download folder (shown greyed), and follows it if the download folder moves; *Browse…* puts it anywhere, *Default* puts it back |
-| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder, a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
+| Further types | a type listed beside one of these folders is filed there too: `braw` with the videos |
+| Your own categories | none. Each has a name, the types of files in it (`step, iges, stl`) and a folder, the one of its name under the download folder unless you choose another. They stand in the sidebar with the others and in the dialog the browser's extension asks with. A type you give to one is taken from the category that had it; a type can be in one of yours only. What is downloaded already stays where it is, and shows under its new category |
+| Rules by site and name | none. Each has a site (its subdomains count; where the file is, or the page it came from), a name (`*S??E??*`, or a word in it) or both, and a folder (or a category's name, whose folder it then is), a queue to wait in, or both. The first that fits a new download decides, before sorting by type; one with neither folder nor queue is an exception to those below it. A folder or queue you choose yourself wins. A name the server only tells once the download runs still decides the folder, but no longer the queue; for a video found by its page, only the site counts |
 | **Downloads** tab: | |
 | Performance | **Light** (4 connections per download, 2 downloads at once), **Balanced** (8 and 4, the default) or **Maximum** (16 and 8). *Custom* shows when Advanced settings were changed by hand |
 | Downloads at the same time | 1–64; the rest wait their turn |

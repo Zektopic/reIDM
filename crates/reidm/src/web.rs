@@ -1519,7 +1519,7 @@ const RECENT_FOLDERS: usize = 6;
 /// The folders used lately that are no category's, each with the number that chooses it.
 fn recent_folders(app: &App) -> Vec<serde_json::Value> {
     let s = app.mgr.settings();
-    let own: Vec<std::path::PathBuf> = reidm_core::category::ALL.iter().map(|c| s.folder(*c)).collect();
+    let own: Vec<std::path::PathBuf> = s.kinds().map(|k| s.folder_of(k)).collect();
     let dirs = app.mgr.recent_dirs(RECENT_FOLDERS + own.len());
     let mut offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
     dirs.into_iter()
@@ -1550,8 +1550,9 @@ enum FolderChoice {
 fn chosen_folder(app: &App, choice: &FolderChoice) -> anyhow::Result<std::path::PathBuf> {
     match choice {
         FolderChoice::Category(name) => {
-            let c = reidm_core::category::ALL.into_iter().find(|c| c.name() == name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
-            Ok(app.mgr.settings().folder(c))
+            let s = app.mgr.settings();
+            let k = s.kind_named(name).ok_or_else(|| anyhow::anyhow!("there is no folder for {name:?}"))?;
+            Ok(s.folder_of(k))
         }
         FolderChoice::Recent(id) => {
             let offered = app.offered_folders.lock().unwrap_or_else(|p| p.into_inner());
@@ -2305,6 +2306,12 @@ struct SettingsBody {
     /// Every named queue besides *Download Later*: one left out is deleted.
     #[serde(default)]
     queues: Option<Vec<reidm_core::QueueDef>>,
+    /// Every category of the user's own: one left out is no more.
+    #[serde(default)]
+    categories: Option<Vec<reidm_core::category::OwnCategory>>,
+    /// Further types for reIDM's categories.
+    #[serde(default)]
+    category_types: Option<std::collections::BTreeMap<Category, Vec<String>>>,
     #[serde(default)]
     rules: Option<Vec<reidm_core::rules::Rule>>,
     /// Every RSS feed: one left out is deleted.
@@ -2367,16 +2374,16 @@ fn reidm_yes() -> bool {
 /// category's folder in effect, which ones the user chose, and the temporary folder.
 fn folders_json(app: &App) -> serde_json::Value {
     let s = app.mgr.settings();
-    let dirs: serde_json::Map<String, serde_json::Value> = reidm_core::category::ALL.iter().map(|c| (c.name().to_string(), s.folder(*c).to_string_lossy().into_owned().into())).collect();
+    let dirs: serde_json::Map<String, serde_json::Value> = s.kinds().map(|k| (k.name().to_string(), s.folder_of(k).to_string_lossy().into_owned().into())).collect();
     let custom: Vec<&str> = s.category_dirs.keys().map(|c| c.name()).collect();
-    let types: serde_json::Map<String, serde_json::Value> = reidm_core::category::ALL.iter().map(|c| (c.name().to_string(), c.extensions().into())).collect();
+    let types: serde_json::Map<String, serde_json::Value> = s.kinds().map(|k| (k.name().to_string(), s.types_of(k).into())).collect();
     serde_json::json!({
         "sort": s.sort_by_category,
         "dirs": dirs,
         "custom": custom,
         "types": types,
         // Those that name a folder or are an exception, for the browser's dialog to say where a file goes.
-        "rules": s.rules.iter().map(|r| serde_json::json!({ "site": r.site, "name": r.name, "dir": r.folder })).collect::<Vec<_>>(),
+        "rules": s.rules.iter().map(|r| serde_json::json!({ "site": r.site, "name": r.name, "dir": s.folder_by_rule(r) })).collect::<Vec<_>>(),
         "temp_dir": app.mgr.temp_dir().to_string_lossy(),
         "temp_custom": s.temp_dir.is_some(),
     })
@@ -2522,6 +2529,8 @@ async fn settings(State(app): State<App>, h: HeaderMap) -> Response {
         // Whether 7z and RAR can be extracted here.
         "seven_zip": reidm_core::extract::find_seven_zip().map(|p| p.to_string_lossy().into_owned()),
     });
+    out["categories"] = serde_json::json!(s.categories);
+    out["category_types"] = serde_json::json!(s.category_types);
     out["video_embed_subtitles"] = s.video_embed_subtitles.into();
     out["video_name"] = s.video_name.clone().into();
     out["ytdlp_nightly"] = s.ytdlp_nightly.into();
@@ -2667,6 +2676,8 @@ async fn set_settings(State(app): State<App>, h: HeaderMap, Json(b): Json<Settin
         remote_port: b.remote_port,
         remote_password_hash,
         queues: b.queues,
+        categories: b.categories,
+        category_types: b.category_types,
         rules: b.rules,
         feeds: b.feeds,
         debrid: match b.debrid {
@@ -3355,6 +3366,15 @@ mod tests {
         let it = item(&add(2, serde_json::json!({ "folder": "Video", "queue": 7 })).await);
         assert!(it.path.parent().unwrap().ends_with("Video"));
         assert_eq!((it.queue, it.scheduled), (None, true), "a queue that is gone: Download Later, not at once");
+        // One of the user's own categories is offered as the others are, with its types.
+        assert_eq!(s.post("/api/settings", serde_json::json!({ "categories": [{ "name": "CAD", "extensions": ["step", "zip"] }], "rules": [{ "name": "plan", "category": "CAD" }] })).send().await.unwrap().status(), 204);
+        let ping: serde_json::Value = s.get("/ext/ping").send().await.unwrap().json().await.unwrap();
+        let cad = &ping["folders"]["dirs"]["CAD"];
+        assert_eq!((&ping["folders"]["types"]["CAD"], &ping["folders"]["rules"][0]["dir"]), (&serde_json::json!(["step", "zip"]), cad));
+        assert!(!ping["folders"]["types"]["Compressed"].as_array().unwrap().contains(&"zip".into()), "one place for each type");
+        assert_eq!(item(&add(8, serde_json::json!({ "folder": "CAD" })).await).path.parent(), Some(std::path::Path::new(cad.as_str().unwrap())));
+        let said: serde_json::Value = s.get("/api/settings").send().await.unwrap().json().await.unwrap();
+        assert_eq!((&said["categories"][0]["name"], &said["category_types"]), (&"CAD".into(), &serde_json::json!({})));
         // Nothing it wasn't offered, and nothing made anew.
         for (n, folder) in [(3, serde_json::json!(9)), (4, serde_json::json!(0)), (5, serde_json::json!("/etc")), (6, serde_json::json!("../Video")), (7, serde_json::json!(2))] {
             let r = add(n, serde_json::json!({ "folder": folder })).await;

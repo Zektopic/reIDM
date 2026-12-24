@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 use crate::i18n::{tr, trf};
+use reidm_core::category::OwnCategory;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -15,6 +16,9 @@ pub struct Request {
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct Media {
     pub format: String,
+    /// Only a part of the video.
+    #[serde(default)]
+    pub part: Option<reidm_core::cut::Part>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -422,6 +426,8 @@ pub enum Category {
     Compressed,
     Programs,
     Other,
+    /// One of the user's, by its place among them: see [`Types`].
+    Own(usize),
 }
 
 pub const CATEGORIES: [Category; 8] = [
@@ -460,13 +466,51 @@ impl Category {
             Category::Compressed => tr("Compressed"),
             Category::Programs => tr("Programs"),
             Category::Other => tr("Other"),
+            // Drawn under its own name, which [`Types`] knows.
+            Category::Own(_) => "",
         }
     }
+}
 
-    pub fn matches(&self, item: &Item) -> bool {
-        *self == Category::All || item.category() == *self
+/// Which types of files the user has put where: their own categories, and further types for reIDM's.
+#[derive(Debug, Default, PartialEq)]
+pub struct Types {
+    own: Vec<OwnCategory>,
+    further: std::collections::BTreeMap<String, Vec<String>>,
+    by_ext: std::collections::HashMap<String, Category>,
+}
+
+impl Types {
+    pub fn new(own: Vec<OwnCategory>, further: std::collections::BTreeMap<String, Vec<String>>) -> Types {
+        let mut by_ext = std::collections::HashMap::new();
+        for (c, types) in &further {
+            if let Some(c) = CATEGORIES.into_iter().find(|k| format!("{k:?}") == *c) {
+                by_ext.extend(types.iter().map(|t| (t.clone(), c)));
+            }
+        }
+        for (i, c) in own.iter().enumerate() {
+            by_ext.extend(c.extensions.iter().map(|t| (t.clone(), Category::Own(i))));
+        }
+        Types { own, further, by_ext }
     }
 
+    /// Whether these are what `s` says; a service that says nothing has none.
+    pub fn are_of(&self, s: &Settings) -> bool {
+        self.own.as_slice() == s.categories.as_deref().unwrap_or_default() && s.category_types.as_ref().map_or(self.further.is_empty(), |t| *t == self.further)
+    }
+
+    /// The names of the user's own.
+    pub fn own(&self) -> impl Iterator<Item = &str> {
+        self.own.iter().map(|c| c.name.as_str())
+    }
+
+    /// What a download is filed under.
+    pub fn category(&self, it: &Item) -> Category {
+        if self.by_ext.is_empty() {
+            return it.category();
+        }
+        it.name_lower().rsplit_once('.').and_then(|(_, e)| self.by_ext.get(e)).copied().unwrap_or(it.category())
+    }
 }
 
 /// What the category tree selects: a file-type category, or one of the status nodes.
@@ -482,9 +526,10 @@ pub enum View {
 }
 
 impl View {
-    pub fn matches(&self, it: &Item) -> bool {
+    /// `category`: what `it` is filed under.
+    pub fn matches(&self, it: &Item, category: Category) -> bool {
         match self {
-            View::Category(c) => c.matches(it),
+            View::Category(c) => *c == Category::All || *c == category,
             View::Unfinished => it.status != Status::Done,
             View::Finished => it.status == Status::Done,
             View::Queue => it.scheduled && it.queue.is_none() && it.status != Status::Done,
@@ -575,6 +620,12 @@ pub struct Settings {
     /// Folders and queues by site and name; `None` from a service that knows none (before 0.31).
     #[serde(default)]
     pub rules: Option<Vec<reidm_core::rules::Rule>>,
+    /// The user's own categories, and further types for reIDM's by name; `None` from a service that knows
+    /// none (before 0.34).
+    #[serde(default)]
+    pub categories: Option<Vec<OwnCategory>>,
+    #[serde(default)]
+    pub category_types: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// The sites a user name and password are saved for; `None` from a service that saves none.
     #[serde(default)]
     pub sign_ins: Option<Vec<SignIn>>,

@@ -417,12 +417,29 @@ enum Cmd {
         /// below.
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// For `add`: instead of a folder, the category whose folder it goes into, whatever its type.
+        #[arg(long, conflicts_with = "dir")]
+        category: Option<String>,
         /// For `add`: the queue to wait in, by name or number.
         #[arg(long)]
         queue: Option<String>,
         /// For `add`: its place in the list; the last when left out.
         #[arg(long)]
         at: Option<usize>,
+    },
+    /// Categories: the types of files and their folders. List them, `set` one of your own or further types
+    /// for one of reIDM's, or `remove` one of yours.
+    Category {
+        /// `list` (the default), `set` or `remove`.
+        action: Option<String>,
+        /// The category's name, which is its folder's under the download folder too.
+        name: Option<String>,
+        /// For `set`: the extensions filed in it, `step,iges,stl`. For one of reIDM's: besides its own.
+        #[arg(long)]
+        types: Option<String>,
+        /// For `set`: another folder than the one of its name.
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
     /// An image gallery, album or profile, through gallery-dl: list its files, or download them
     /// into `Images/<site>/<gallery>/`.
@@ -860,7 +877,7 @@ async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rule
                     Some(1) => "  queue Download Later".into(),
                     Some(q) => format!("  queue {}", v["queues"].as_array().into_iter().flatten().find(|d| d["id"] == q).and_then(|d| d["name"].as_str()).unwrap_or("?")),
                 };
-                println!("{:>3}  {:<28} {:<24} {}{queue}", i + 1, or("site", "any site"), or("name", "any name"), or("folder", "(by type)"));
+                println!("{:>3}  {:<28} {:<24} {}{queue}", i + 1, or("site", "any site"), or("name", "any name"), r["folder"].as_str().map(str::to_string).or_else(|| r["category"].as_str().map(|c| format!("the {c} folder"))).unwrap_or_else(|| "(by type)".into()));
             }
         }
         "add" => {
@@ -883,6 +900,78 @@ async fn rule_command(action: &str, number: Option<usize>, new: reidm_core::rule
             println!("rule {n} removed");
         }
         other => bail!("{other:?}: use list, add or remove"),
+    }
+    Ok(())
+}
+
+async fn category_command(action: &str, name: Option<&str>, types: Option<&str>, dir: Option<PathBuf>) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(&api_get("/api/settings").await?)?;
+    let mut own = v["categories"].as_array().cloned().context("this service knows no categories of your own; restart it to use the one you have installed")?;
+    let of_reidm = |n: &str| reidm_core::category::ALL.iter().map(|c| c.name()).find(|c| c.eq_ignore_ascii_case(n));
+    let called = || name.map(str::trim).filter(|n| !n.is_empty()).context("which one? Give its name");
+    // Where this command was given, not where the service runs.
+    let dir = dir.map(std::path::absolute).transpose()?;
+    match action {
+        "list" | "ls" => {
+            let names = reidm_core::category::ALL.iter().map(|c| c.name()).chain(own.iter().filter_map(|c| c["name"].as_str()));
+            for n in names {
+                let types: Vec<&str> = v["folders"]["types"][n].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
+                println!("{n}  {}", v["folders"]["dirs"][n].as_str().unwrap_or("?"));
+                println!("    {}", if types.is_empty() { "(everything else)".to_string() } else { types.join(" ") });
+            }
+        }
+        "set" | "add" => {
+            let name = called()?;
+            let types = types.map(reidm_core::category::extensions_typed);
+            let change = if let Some(n) = of_reidm(name) {
+                let mut change = serde_json::json!({});
+                if let Some(t) = types {
+                    let mut all = v["category_types"].clone();
+                    all[n] = t.into();
+                    change["category_types"] = all;
+                }
+                if let Some(d) = dir {
+                    let custom: Vec<&str> = v["folders"]["custom"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+                    let mut dirs: serde_json::Map<String, serde_json::Value> = custom.iter().map(|c| (c.to_string(), v["folders"]["dirs"][c].clone())).collect();
+                    dirs.insert(n.into(), d.to_string_lossy().into_owned().into());
+                    change["category_dirs"] = dirs.into();
+                }
+                change
+            } else {
+                let at = own.iter().position(|c| c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+                let mut c = at.map_or_else(|| serde_json::json!({ "name": name, "extensions": [] }), |i| own[i].clone());
+                if let Some(t) = types {
+                    c["extensions"] = t.into();
+                }
+                if let Some(d) = dir {
+                    c["folder"] = d.to_string_lossy().into_owned().into();
+                }
+                match at {
+                    Some(i) => own[i] = c,
+                    None => own.push(c),
+                }
+                serde_json::json!({ "categories": own })
+            };
+            if change.as_object().is_some_and(|c| c.is_empty()) {
+                bail!("say what to set: --types, --dir, or both");
+            }
+            api_post_empty("/api/settings", change).await?;
+            println!("{name}: saved");
+        }
+        "remove" | "delete" | "rm" => {
+            let name = called()?;
+            if let Some(n) = of_reidm(name) {
+                bail!("{n} is one of reIDM's and stays; `reidm category set {n} --types ''` takes the types you added away");
+            }
+            let had = own.len();
+            own.retain(|c| !c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+            if own.len() == had {
+                bail!("there is no category {name}; `reidm category` lists them");
+            }
+            api_post_empty("/api/settings", serde_json::json!({ "categories": own })).await?;
+            println!("{name}: removed. Its files stay where they are");
+        }
+        other => bail!("{other:?}: use list, set or remove"),
     }
     Ok(())
 }
@@ -2152,10 +2241,11 @@ async fn main() -> Result<()> {
                 println!("downloads are waiting: {h}");
             }
         }
-        Cmd::Rule { action, number, site, name, dir, queue, at } => {
-            let new = reidm_core::rules::Rule { site: site.unwrap_or_default(), name: name.unwrap_or_default(), folder: dir, queue: None };
+        Cmd::Rule { action, number, site, name, dir, category, queue, at } => {
+            let new = reidm_core::rules::Rule { site: site.unwrap_or_default(), name: name.unwrap_or_default(), folder: dir, category, queue: None };
             rule_command(action.as_deref().unwrap_or("list"), number, new, queue.as_deref(), at).await?
         }
+        Cmd::Category { action, name, types, dir } => category_command(action.as_deref().unwrap_or("list"), name.as_deref(), types.as_deref(), dir).await?,
         Cmd::SignIn { action, site, user } => sign_in_command(action.as_deref().unwrap_or("list"), site.as_deref(), user.as_deref()).await?,
         Cmd::Debrid { action, target } => debrid_command(action.as_deref().unwrap_or("list"), target.as_deref()).await?,
         Cmd::Gallery { url, list, only, later, queue, dir } => {

@@ -363,8 +363,8 @@ download takes the next free name. Across drives it is copied beside its destina
 temporary name first. Only *Redownload* of a finished download replaces that download's own file.
 The finished file is marked as downloaded from the internet — `Zone.Identifier` on Windows,
 `com.apple.quarantine` on macOS — as the browser would have marked it. The folder is
-its type's (`category.rs`: Compressed, Documents, Images, Music, Programs, Video, else the
-download folder), chosen from the likely name when added and again from the server's name after
+its type's (`category.rs`: the user's own categories and further types first, then Compressed, Documents, Images,
+Music, Programs, Video, else the download folder), chosen from the likely name when added and again from the server's name after
 the probe. A part file already beside its final file (from before 0.6) is used where it is.
 
 Opening a list marks what was running or queued as paused; the service then queues it again
