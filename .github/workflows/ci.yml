@@ -47,6 +47,29 @@ jobs:
       - run: xvfb-run -a node tools/aria2-cnl-test.mjs
       - run: xvfb-run -a node tools/remote-test.mjs
       - run: node tools/mcp-test.mjs
+  # The same on the systems most people have, where no developer has one: the programs are built, run,
+  # and made to download, resume, extract, register with the browsers and show a window. It says what it
+  # expected and what it found, and the pictures of the window are in the run's artifacts.
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p reidm -p reidm-host -p reidm-gui --locked
+      - run: node tools/desktop-test.mjs --video --out=desktop-test
+        timeout-minutes: 25
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: desktop-test-${{ matrix.os }}
+          path: desktop-test
+          if-no-files-found: warn
   test:
     strategy:
       # One system's failure says nothing about the others, and cancelling them hid what they had to say.

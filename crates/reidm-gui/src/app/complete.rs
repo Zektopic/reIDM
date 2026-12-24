@@ -22,7 +22,7 @@ impl App {
                 ui.set_min_width(380.0);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
-                    icons::file_card(ui.painter(), r, it.category(), self.prefs.dark);
+                    icons::file_card(ui.painter(), r, self.vm.types().category(&it), self.prefs.dark);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(it.file_name()).strong());
                         let folder = it.torrent.as_ref().and_then(|t| t.folder.clone()).or_else(|| it.path.parent().map(|d| d.to_path_buf()));

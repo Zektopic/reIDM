@@ -575,6 +575,33 @@ fn download_later_offers_the_queue_chosen_last() {
 }
 
 #[test]
+fn categories_of_ones_own_are_in_the_sidebar_and_in_options() {
+    let mut w = Window::new(four());
+    let mut s = w.app.snap.clone();
+    let mut service = crate::api::Service { version: "0".into(), settings: s.service.settings.clone(), ..Default::default() };
+    let settings = service.settings.as_mut().unwrap();
+    settings.categories = Some(serde_json::from_value(serde_json::json!([{ "name": "Disc images", "extensions": ["iso"] }])).unwrap());
+    settings.category_types = Some(Default::default());
+    settings.rules = Some(serde_json::from_value(serde_json::json!([{ "site": "cad.example", "category": "Disc images" }])).unwrap());
+    s.service = Arc::new(service);
+    w.app.snap = s;
+    w.settle();
+    w.click(w.at("Disc images"));
+    w.settle();
+    assert_eq!(w.app.vm.ids(&w.app.snap).collect::<Vec<_>>(), [3], "c.iso");
+    w.app.open_options();
+    w.app.options.tab = options_dialog::OptTab::Folders;
+    w.settle();
+    assert!(w.shows("Your own categories") && w.shows("Add a category…"));
+    // It goes, and what was shown is everything again.
+    let mut s = w.app.snap.clone();
+    s.service = Arc::new(crate::api::Service { version: "0".into(), settings: Some(crate::options::tests::loaded_08()), ..Default::default() });
+    w.app.snap = s;
+    w.settle();
+    assert_eq!(w.app.view, View::Category(Category::All));
+}
+
+#[test]
 fn download_complete_offers_to_extract_and_says_how_it_went() {
     let mut it = row(1, "a.part2.rar", "Done", 1000);
     let mut w = Window::new(vec![it.clone(), row(2, "b.pdf", "Done", 1000)]);
@@ -693,12 +720,63 @@ fn coming_back_from_the_tray_presses_no_key() {
     assert_eq!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), !cfg!(windows));
 }
 
-/// A clipboard whose program takes its time.
-struct Slow(&'static str, Duration);
+/// What comes up by itself leaves the keyboard where it is; the toolkit's own way to show a window
+/// takes it, on Windows and macOS, and isn't used there.
+#[test]
+fn coming_up_by_itself_leaves_the_keyboard_alone() {
+    let native = |w: &mut Window, hidden: bool| {
+        (w.app.front, w.app.hidden, w.focused) = (Some(crate::front::Front::without_a_window()), hidden, Some(false));
+    };
+    let shows = |w: &Window| w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Visible(_) | egui::ViewportCommand::Focus));
+    let asked = |w: &Window| w.app.front.as_ref().unwrap().asked.borrow().clone();
+
+    // A copied link, while the window is in the notification area.
+    let mut w = Window::new(four());
+    native(&mut w, true);
+    w.app.clipboard_changed(Some("https://example.com/new.zip".into()));
+    w.frame(Vec::new());
+    assert_eq!((asked(&w), shows(&w), w.app.hidden), (vec!["show quietly"], false, false), "{:?}", w.commands);
+    assert!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(_))), "and says that it is there");
+
+    // The countdown to a shutdown, whose Cancel has the window's own keyboard: also when the window is
+    // only behind others, and once.
+    for hidden in [true, false] {
+        let mut w = Window::new(four());
+        native(&mut w, hidden);
+        let mut s = w.app.snap.clone();
+        let mut service = (*s.service).clone();
+        service.when_done = Some(serde_json::from_value(serde_json::json!({ "action": "shutdown", "fires_at": now_secs() + 60 })).unwrap());
+        s.service = Arc::new(service);
+        s.rev += 1;
+        w.list.send(s).unwrap();
+        w.settle();
+        assert_eq!((asked(&w), shows(&w)), (vec!["show quietly"], false), "{:?}", w.commands);
+        assert!(w.shows("All downloads are done"));
+    }
+
+    // Asked for by the user, it comes with the keyboard.
+    let mut w = Window::new(four());
+    native(&mut w, true);
+    let ctx = w.ctx.clone();
+    w.app.show_window(&ctx);
+    assert_eq!(asked(&w), ["show"]);
+}
+
+/// A clipboard whose program answers when it is let.
+struct Slow(&'static str, Arc<Gate>);
+
+#[derive(Default)]
+struct Gate {
+    open: std::sync::atomic::AtomicBool,
+    answered: std::sync::atomic::AtomicUsize,
+}
 
 impl crate::clip::Board for Slow {
     fn text(&mut self) -> Option<String> {
-        std::thread::sleep(self.1);
+        while !self.1.open.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.1.answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(self.0.into())
     }
     fn put_files(&mut self, _: &[std::path::PathBuf]) -> Result<(), String> {
@@ -708,17 +786,29 @@ impl crate::clip::Board for Slow {
 
 #[test]
 fn a_slow_clipboard_holds_no_dialog_up_and_takes_nothing_typed_away() {
+    use std::sync::atomic::Ordering::SeqCst;
     let mut w = Window::new(four());
     w.app.prefs.clipboard = true;
-    let clip = |w: &mut Window| w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/from-the-clipboard.zip", Duration::from_millis(700)), || ()));
-    clip(&mut w);
-    let at = Instant::now();
+    let gate = Arc::new(Gate::default());
+    let clip = |w: &mut Window, text| w.app.clip = Some(crate::clip::Clip::start(Slow(text, gate.clone()), || ()));
+    clip(&mut w, "https://a.example/from-the-clipboard.zip");
     w.app.open_add();
     w.settle();
-    assert!(w.app.add.open && w.app.add.urls.is_empty() && at.elapsed() < Duration::from_millis(600), "open before the clipboard has answered");
+    assert!(w.app.add.open && w.app.add.urls.is_empty() && gate.answered.load(SeqCst) == 0, "open before the clipboard has answered");
+    // Let it answer once more, and the window hear of it.
     let later = |w: &mut Window| {
-        std::thread::sleep(Duration::from_millis(1000));
-        w.settle();
+        let before = gate.answered.load(SeqCst);
+        gate.open.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_secs(30);
+        while gate.answered.load(SeqCst) == before {
+            assert!(Instant::now() < end, "nobody asked the clipboard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gate.open.store(false, SeqCst);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(30));
+            w.settle();
+        }
     };
     later(&mut w);
     assert_eq!(w.app.add.urls, "https://a.example/from-the-clipboard.zip");
@@ -733,7 +823,7 @@ fn a_slow_clipboard_holds_no_dialog_up_and_takes_nothing_typed_away() {
     w.settle();
     later(&mut w);
     assert!(w.app.clip_offers.is_empty() && !w.app.clip_priming);
-    w.app.clip = Some(crate::clip::Clip::start(Slow("https://a.example/another.zip", Duration::ZERO), || ()));
+    clip(&mut w, "https://a.example/another.zip");
     w.app.clip_on = false;
     w.app.clipboard_logic();
     w.app.clip_priming = false;

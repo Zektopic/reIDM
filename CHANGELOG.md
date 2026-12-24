@@ -3,6 +3,13 @@
 ## 0.33.0
 
 ### Added
+* **The window opens without OpenGL, and gets over a bad driver** (Windows, macOS). Where OpenGL can't start, or the window ended within ten seconds of opening the last time, reIDM draws it with Direct3D (on a Mac Metal), and on Windows after that with the processor alone; it says so and keeps to what works. The choice is under Options › Advanced › *Draw the window with*; `reidm-gui --renderer direct3d` (`opengl`, `metal`, `software`) does it once.
+* What comes up by itself, *Download this link?* or the countdown to a shutdown, no longer takes the keyboard on Windows and macOS: it is put in front of the other windows, and what you type goes on where you type it.
+* **Stop and keep a recording**: right-click something live that is being recorded › *Stop and keep the recording* (also in Properties, `reidm keep ID`, `POST /api/downloads/{id}/keep`). It ends the recording, finishes the file, and the download is complete. *Pause* still puts what there is aside as *(part 1)* and lets you go on.
+* **Categories of your own** (Options › Folders, `reidm category`): a name, the types of files and a folder, in the sidebar beside the others and in the dialog the browser asks with. reIDM's own categories can get further types. A rule can send downloads into a category instead of a folder. Backups take them along.
+* **A Google Drive folder** that is shared with everybody comes with the folders in it, from its address: Site Grabber's *The whole folder*, `reidm folder`. Google's documents, sheets and slides come as Office files.
+* **The speed limit holds for a part of a video**, also when it changes on the way. Not behind a proxy.
+* While a part of a video is fetched, reIDM says that a pause begins it again, in its status and on *Pause* itself.
 * **A whole folder.** Site Grabber's *The whole folder* (always on for `ftp://`), `reidm folder` and `POST /api/folder` take a server's "Index of" page or an FTP folder with the folders in it, saved in the same folders. Nothing above the address, or on another site, is asked for.
 * **A file of that name is there already:** Options › Advanced lets you choose between numbering the new one (as before), being asked (*Keep both*, *Replace*, *Skip*) and replacing. The old file goes only when the new one is whole. Also in *Add URL*, `reidm add --if-exists` and the API's `if_exists`.
 * **The headers a download is asked with**, to see, change, and paste from the browser (`Name: value` lines or *Copy as cURL*): Properties › Headers, `reidm headers`, `GET`/`POST /api/downloads/{id}/headers`. They go to the address's own host alone.
@@ -29,6 +36,12 @@
   magnet links too.
 
 ### Fixed
+* **Firefox: a link that works only once isn't lost any more** when reIDM can't have it: reIDM looks first, and Firefox's own download is not touched until then (extension 1.16 with reIDM 0.33).
+* With torrents switched off in reIDM, the extension leaves magnet links and `.torrent` files to the browser.
+* Google Drive's "too many people have downloaded this file" page is no longer saved under the file's name: the download says why.
+* An FTP server with an address that is silent is reached through its next one after a quarter of a second, not after the whole wait for the first.
+* A dollar sign in a video's title stays one.
+* A program that is run after each download isn't run from a folder that downloads are saved to, and a download never takes the place of it, nor of a script it is given.
 * **A live stream's recording is never written over.** Pause, a restart, an error or a new speed limit used to begin the same file
   again. What was recorded so far is now put into the download folder as *title (part 1).ts*, and a new speed limit waits.
 * **Behind a proxy set in Options**, the video tools are fetched, new versions of reIDM are found and fetched, and `reidm grab` works.

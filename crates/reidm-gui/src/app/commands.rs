@@ -159,6 +159,12 @@ impl App {
         self.bulk(ids, "pause", |n| format!("Paused {n} download(s)"));
     }
 
+    /// End the selected live recordings, each of them kept as a finished file.
+    pub(super) fn keep_selected(&mut self) {
+        let ids: Vec<u64> = self.selected_items().iter().filter(|i| i.recording).map(|i| i.id).collect();
+        self.bulk(ids, "keep", |n| format!("Finishing {n} recording(s)"));
+    }
+
     pub(super) fn stop_all(&mut self) {
         let ids: Vec<u64> = self.snap.items.iter().filter(|i| i.can_pause()).map(|i| i.id).collect();
         if ids.is_empty() {
@@ -372,8 +378,8 @@ impl App {
     }
 
     /// Files of a whole folder, each into its folder.
-    pub(super) fn queue_files(&mut self, files: Vec<(String, String)>, later: bool, into: Option<u32>, dir: Option<String>) {
-        let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder)| serde_json::json!({ "url": url, "folder": folder })).collect();
+    pub(super) fn queue_files(&mut self, files: Vec<(String, String, String)>, later: bool, into: Option<u32>, dir: Option<String>) {
+        let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder, name)| serde_json::json!({ "url": url, "folder": folder, "filename": name })).collect();
         self.queue_batch(serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": into }), later, None);
     }
 
@@ -553,6 +559,11 @@ impl App {
                     *d = dir;
                 }
             }
+            PickFor::OwnDir(i) => {
+                if let Some(c) = self.options.form.own.as_mut().and_then(|l| l.get_mut(i)) {
+                    c.folder = dir;
+                }
+            }
             PickFor::RuleDir(i) => {
                 if let Some(r) = self.options.form.rules.as_mut().and_then(|l| l.get_mut(i)) {
                     r.folder = dir;
@@ -602,12 +613,13 @@ impl App {
     pub(super) fn start_grab(&mut self) {
         let url = self.grab.url.trim().to_string();
         let ftp = reidm_core::ftp::is_ftp(&url);
+        let folder = ftp || reidm_core::shared::drive_folder(&url).is_some();
         if !url.starts_with("http://") && !url.starts_with("https://") && !ftp {
             self.grab.error = Some("Enter an http or https page address, or an ftp folder".into());
             return;
         }
-        // An FTP server has no pages, only folders.
-        self.grab.whole |= ftp;
+        // An FTP server has no pages, only folders; nor is Google Drive's a page with links in it.
+        self.grab.whole |= folder;
         self.grab.note = None;
         if self.grab.whole {
             self.grab.rx = Some(self.client.folder_async(&url));

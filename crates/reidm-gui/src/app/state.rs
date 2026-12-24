@@ -47,6 +47,8 @@ pub(super) enum PickFor {
     CategoryDir(&'static str),
     /// A rule's, by its place in the list.
     RuleDir(usize),
+    /// A category of the user's own, by its place in the list.
+    OwnDir(usize),
     TempDir,
     /// Options › Advanced: the program run after each download.
     Program,

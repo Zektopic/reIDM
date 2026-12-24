@@ -56,10 +56,31 @@ rustix = { version = "1", features = ["fs"] }
 windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_System_Registry", "Win32_System_DataExchange", "Win32_UI_WindowsAndMessaging", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Storage_FileSystem"] }
 # Already in the tree through eframe; the window's handle, for the taskbar button.
 raw-window-handle = "0.6"
+# The way to draw when OpenGL fails (see `drawing.rs`): Direct3D 12, and Windows' own software renderer.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The way to draw when OpenGL, which Apple has given up, fails: Metal.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["metal"] }
+# Already in the tree through eframe: the window itself, to bring it up without the keyboard.
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 
 [build-dependencies]
 # Only used on Windows; the build script no-ops elsewhere.
 winresource = "0.1"
 
+[target.'cfg(target_os = "linux")'.dependencies.wgpu]
+version = "30"
+default-features = false
+features = ["vulkan"]
+optional = true
+
 [features]
 default = []
+# Linux: the way to draw that Windows and macOS have besides OpenGL, here with Vulkan. Not in the
+# packages, whose OpenGL has Mesa's software renderer to fall back on; it is for working on it.
+vulkan = ["dep:wgpu", "eframe/wgpu_no_default_features"]

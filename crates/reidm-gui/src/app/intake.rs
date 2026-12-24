@@ -41,7 +41,7 @@ impl App {
     }
 
     /// Another text is on the clipboard than before.
-    fn clipboard_changed(&mut self, text: Option<String>) {
+    pub(super) fn clipboard_changed(&mut self, text: Option<String>) {
         if self.clip_priming {
             self.clip_priming = false;
             return self.clip_seen.prime(text);
@@ -55,9 +55,8 @@ impl App {
         }
         if self.hidden {
             // Shown, but not taking the keyboard from what the user is doing.
-            self.hidden = false;
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            let ctx = self.ctx.clone();
+            self.come_up_by_itself(&ctx);
         }
         self.clip_offers.push_back(link);
         self.attention = true;

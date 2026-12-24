@@ -73,6 +73,11 @@ proxy on 61491):
 node tools/api-test.mjs
 ```
 
+What differs between systems (the Trash, the registry, the browsers' folders, the window) is run for real
+by `tools/desktop-test.mjs`, on Windows and macOS by CI (`desktop`), and on Linux with
+`xvfb-run -a node tools/desktop-test.mjs`. Whoever reads its log has no such computer: a check there says
+what it expected and what it found.
+
 CI installs the **newest stable** Rust, which may be newer than yours, and a new deprecation then
 fails `-D warnings` there first. Before pushing, lint with CI's version as well (its
 `dtolnay/rust-toolchain` step prints it), in its own target folder so your normal build isn't redone:

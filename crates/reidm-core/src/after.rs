@@ -49,6 +49,26 @@ pub(crate) fn check(program: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Whether both are one file, by whatever names: another spelling where case doesn't count, or a link.
+fn one_file(a: &Path, b: &Path) -> bool {
+    a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+}
+
+/// The files that are run after each download: the program, and a script among its arguments, `sort.py` or
+/// `--script=/x/sort.py`.
+fn runs(program: &Path, args: &[String]) -> Vec<PathBuf> {
+    const SCRIPTS: &[&str] = &["py", "pyw", "pyz", "js", "mjs", "cjs", "ts", "rb", "pl", "php", "lua", "tcl", "sh", "bash", "zsh", "fish", "ps1", "psm1", "vbs", "wsf", "jar", "exe"];
+    let script = |p: &Path| p.extension().is_some_and(|e| SCRIPTS.iter().any(|s| e.eq_ignore_ascii_case(s))) && p.is_file();
+    let named = args.iter().flat_map(|a| [Some(a.as_str()), a.split_once('=').map(|(_, v)| v)]).flatten().map(|a| PathBuf::from(a.trim_matches('"')));
+    std::iter::once(program.to_path_buf()).chain(named.filter(|p| p.is_absolute() && script(p))).collect()
+}
+
+/// What of it lies in one of the `folders` that downloads are saved to, `file` itself apart. A web site chooses what else is there:
+/// Windows loads libraries from beside a program, and Python takes `zipfile.py` from beside a script.
+fn among_downloads(program: &Path, args: &[String], file: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    runs(program, args).into_iter().find(|p| p.parent().is_some_and(|d| folders.iter().any(|f| one_file(d, f))) && !one_file(p, file))
+}
+
 /// The arguments for `file`: in the place of `{file}`, or last where that isn't among them.
 fn arguments(args: &[String], file: &Path) -> Vec<OsString> {
     let mut out: Vec<OsString> = args
@@ -126,6 +146,11 @@ impl Manager {
         s.run_after.clone().map(|p| (p, s.run_after_args.clone()))
     }
 
+    /// Whether `path` is run after each download, by whatever name: no download may take its place.
+    pub(crate) fn is_run_after(&self, path: &Path) -> bool {
+        self.runs_after().is_some_and(|(p, args)| runs(&p, &args).iter().any(|r| one_file(r, path)))
+    }
+
     /// Run the user's program on finished download `id`. False when it reported a problem, which the
     /// download then shows. `_under_way` keeps the computer from being shut down meanwhile.
     pub(crate) async fn run_after(&self, id: u64, _under_way: &Extracting) -> bool {
@@ -136,7 +161,16 @@ impl Manager {
         let Ok(file) = std::path::absolute(&it.path) else { return true };
         // As it is now: what was checked when it was chosen may be gone, or be another kind of file.
         let r = match check(&program, &args) {
-            Ok(()) => run(id, &program, arguments(&args, &file)).await,
+            Ok(()) => {
+                let folders: Vec<PathBuf> = {
+                    let s = self.0.settings.lock().unwrap();
+                    s.kinds().map(|k| s.folder_of(k)).chain([s.default_dir.clone()]).chain(file.parent().map(Path::to_path_buf)).collect()
+                };
+                match among_downloads(&program, &args, &file, &folders) {
+                    Some(p) => Err(format!("{} was not run: it is in a folder that downloads are saved to, where a web site could put something beside it that it would run too. Move it to a folder of its own", p.display())),
+                    None => run(id, &program, arguments(&args, &file)).await,
+                }
+            }
             Err(e) => Err(format!("{e:#}")),
         };
         if let Err(e) = &r {
@@ -173,6 +207,38 @@ mod tests {
         assert!(check(&std::env::current_exe().unwrap(), &["a\0b".into()]).is_err());
         #[cfg(unix)]
         assert!(check(Path::new("/etc/passwd"), &[]).unwrap_err().to_string().contains("chmod"));
+    }
+
+    #[test]
+    fn what_is_run_is_known_by_any_name_and_not_run_among_downloads() {
+        let d = std::env::temp_dir().join(format!("reidm-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (dl, tools) = (d.join("dl"), d.join("tools"));
+        for p in [&dl, &tools] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("sort.py"), "").unwrap();
+            std::fs::write(p.join("scan"), "").unwrap();
+        }
+        std::fs::write(dl.join("words.txt"), "").unwrap();
+        let file = dl.join("a.zip");
+        let text = |p: PathBuf| p.to_string_lossy().into_owned();
+        let folders = [dl.clone()];
+        let beside = |program: &Path, args: &[String], file: &Path| among_downloads(program, args, file, &folders);
+        let python = tools.join("scan");
+        assert_eq!(beside(&tools.join("scan"), &["--list".into(), text(dl.join("words.txt"))], &file), None, "a list is read, not run");
+        assert_eq!(beside(&dl.join("scan"), &[], &file), Some(dl.join("scan")));
+        for a in [text(dl.join("sort.py")), format!("--script={}", text(dl.join("sort.py"))), text(tools.join("..").join("dl").join("sort.py"))] {
+            assert!(beside(&python, std::slice::from_ref(&a), &file).is_some(), "{a}");
+        }
+        assert_eq!(beside(&python, &[text(tools.join("sort.py"))], &file), None);
+        assert_eq!(beside(&python, &["{file}".into()], &file), None);
+        assert!(one_file(&tools.join("..").join("dl").join("sort.py"), &dl.join("sort.py")) && !one_file(&dl.join("sort.py"), &tools.join("sort.py")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tools.join("scan"), d.join("link")).unwrap();
+            assert!(one_file(&d.join("link"), &tools.join("scan")));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]

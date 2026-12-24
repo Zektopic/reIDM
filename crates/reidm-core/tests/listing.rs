@@ -74,7 +74,7 @@ async fn a_folder_page_is_followed_down_and_never_out() {
     assert!(e.contains("outside the folder"), "{e}");
 
     // Saved, they are in the same folders, with the names they have there.
-    let files = f.files.into_iter().map(|f| (f.url, f.folder)).collect();
+    let files = f.files.into_iter().map(|f| (f.url, f.folder, None)).collect();
     let added = m.add_folder(files, None, AddOptions::default()).unwrap();
     assert!(added.iter().all(|(_, r)| r.is_ok()));
     let end = Instant::now() + Duration::from_secs(20);
@@ -85,7 +85,7 @@ async fn a_folder_page_is_followed_down_and_never_out() {
     for p in ["x/a.txt", "x/one/a.txt", "x/one/été.txt", "x/one/two deep/b.txt"] {
         assert_eq!(std::fs::read(d.join("dl").join(p)).unwrap(), b"the end", "{p}");
     }
-    assert!(m.add_folder(vec![(h.url("/pub/x/a.txt"), "../../up".into())], None, AddOptions::default()).is_err());
+    assert!(m.add_folder(vec![(h.url("/pub/x/a.txt"), "../../up".into(), None)], None, AddOptions::default()).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -104,7 +104,7 @@ async fn an_ftp_folder_is_read_either_way_a_server_lists_it() {
     assert_eq!(s.log.lock().unwrap().iter().filter(|c| c.starts_with("USER")).count(), 1, "one session for all of it");
 
     let b = &f.files[1];
-    let out = m.add_folder(vec![(b.url.clone(), b.folder.clone())], Some(d.join("here")), AddOptions::default()).unwrap();
+    let out = m.add_folder(vec![(b.url.clone(), b.folder.clone(), None)], Some(d.join("here")), AddOptions::default()).unwrap();
     let id = out[0].1.as_ref().unwrap().id;
     let end = Instant::now() + Duration::from_secs(20);
     while m.get(id).unwrap().status != Status::Done {

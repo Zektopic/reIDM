@@ -183,6 +183,9 @@ pub struct Prefs {
     /// that draw it wrong or not at all. From the next start.
     #[serde(default)]
     pub software_drawing: bool,
+    /// What the window is drawn with, from the next start: the way chosen, or found to work.
+    #[serde(default)]
+    pub draw_with: crate::drawing::Way,
     /// The list shows each download's place in the queue.
     #[serde(default)]
     pub queue_column: bool,
@@ -247,6 +250,7 @@ impl Default for Prefs {
             watch_clipboard: false,
             speed_in_bits: false,
             software_drawing: false,
+            draw_with: Default::default(),
             queue_column: false,
             later_queue: None,
             recent_dirs: Vec::new(),
@@ -319,6 +323,7 @@ impl Prefs {
         self.notify_failures = before.notify_failures;
         self.open_types = before.open_types.clone();
         self.software_drawing = before.software_drawing;
+        self.draw_with = before.draw_with;
         self.speed_in_bits = before.speed_in_bits;
         self.clipboard = before.clipboard;
         self.watch_clipboard = before.watch_clipboard;

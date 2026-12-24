@@ -21,6 +21,9 @@ pub struct Rule {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// Without a folder: into this category's, whatever the file's type and wherever that folder is by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<u32>,
 }
@@ -34,6 +37,7 @@ impl Rule {
         self.site = self.site.trim_start_matches("www.").to_string();
         self.name = self.name.trim().to_string();
         self.folder = self.folder.filter(|f| !f.as_os_str().is_empty());
+        self.category = self.category.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         self
     }
 
@@ -54,7 +58,7 @@ impl Rule {
     }
 }
 
-pub(crate) fn validate(rules: &[Rule], queue_there: impl Fn(u32) -> bool) -> Result<()> {
+pub(crate) fn validate(rules: &[Rule], queue_there: impl Fn(u32) -> bool, category_there: impl Fn(&str) -> bool) -> Result<()> {
     if rules.len() > MOST {
         bail!("{} rules are more than reIDM keeps ({MOST})", rules.len());
     }
@@ -69,6 +73,9 @@ pub(crate) fn validate(rules: &[Rule], queue_there: impl Fn(u32) -> bool) -> Res
         if let Some(f) = r.folder.filter(|f| !f.is_absolute()) {
             bail!("rule {n}: the folder must be a full path, not {}", f.display());
         }
+        if let Some(c) = r.category.filter(|c| !category_there(c)) {
+            bail!("rule {n} names the category {c}, which isn't there");
+        }
         if let Some(q) = r.queue.filter(|q| !queue_there(*q)) {
             bail!("rule {n}: there is no queue {q}");
         }
@@ -80,6 +87,11 @@ impl Settings {
     /// The first rule that fits a download of `req` called `name`.
     pub fn rule_for(&self, req: &Request, name: &str) -> Option<&Rule> {
         self.rules.iter().find(|r| r.fits(&req.url, req.referer.as_deref(), name))
+    }
+
+    /// Where a rule sends what fits it; none when that goes by type.
+    pub fn folder_by_rule(&self, r: &Rule) -> Option<PathBuf> {
+        r.folder.clone().or_else(|| self.kind_named(r.category.as_deref()?).map(|k| self.folder_of(k)))
     }
 }
 
@@ -100,8 +112,15 @@ mod tests {
         assert!(r("", "Rechnung").fits("https://a/", None, "2026 rechnung 7.pdf"));
         let both = r("a.test", "*.iso");
         assert!(both.fits("https://a.test/x.iso", None, "x.iso") && !both.fits("https://a.test/x.zip", None, "x.zip") && !both.fits("https://b.test/x.iso", None, "x.iso"));
-        assert!(validate(&[r("", "")], |_| true).is_err());
-        assert!(validate(&[Rule { folder: Some("Films".into()), ..uni.clone() }], |_| true).is_err());
-        assert!(validate(&[Rule { queue: Some(7), ..uni }], |q| q == 1).is_err());
+        assert!(validate(&[r("", "")], |_| true, |_| true).is_err());
+        assert!(validate(&[Rule { folder: Some("Films".into()), ..uni.clone() }], |_| true, |_| true).is_err());
+        assert!(validate(&[Rule { queue: Some(7), ..uni.clone() }], |q| q == 1, |_| true).is_err());
+        let filed = Rule { category: Some(" CAD ".into()), ..uni }.tidy();
+        assert!(validate(std::slice::from_ref(&filed), |_| true, |c| c == "CAD").is_ok() && validate(std::slice::from_ref(&filed), |_| true, |_| false).is_err());
+        let mut s = Settings::new("dl".into(), 8, 4);
+        assert_eq!(s.folder_by_rule(&filed), None, "a category that has gone: by type");
+        s.categories = vec![crate::category::OwnCategory { name: "CAD".into(), ..Default::default() }];
+        assert_eq!(s.folder_by_rule(&filed), Some(PathBuf::from("dl").join("CAD")));
+        assert_eq!(s.folder_by_rule(&Rule { folder: Some("x".into()), ..filed }), Some("x".into()));
     }
 }

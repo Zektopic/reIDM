@@ -82,6 +82,23 @@ pub(crate) fn settings_come_first() -> bool {
     false
 }
 
+/// Whether nothing on this computer names a proxy that yt-dlp or ffmpeg would find. When in doubt, no.
+pub(crate) fn none_is_set() -> bool {
+    let named = ["http_proxy", "https_proxy", "all_proxy"].iter().any(|n| [n.to_string(), n.to_uppercase()].iter().any(|n| std::env::var(n).is_ok_and(|v| !v.trim().is_empty())));
+    #[cfg(windows)]
+    return !named && win::settings().is_none_or(|s| s.server.is_empty() && s.script.is_none());
+    #[cfg(target_os = "macos")]
+    return !named && std::process::Command::new("/usr/sbin/scutil").arg("--proxy").output().is_ok_and(|o| o.status.success() && none_of_macos(&String::from_utf8_lossy(&o.stdout)));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    return !named;
+}
+
+/// `scutil --proxy`, with every kind of proxy off.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn none_of_macos(said: &str) -> bool {
+    said.contains("<dictionary>") && !said.lines().filter_map(|l| l.split_once(':')).any(|(k, v)| k.trim().ends_with("Enable") && v.trim() != "0")
+}
+
 /// The proxy that an environment variable names for `url`, and the variable: for saying whose it is when it
 /// doesn't answer. Without the user name and password in it.
 pub(crate) fn of_environment(url: &str) -> Option<(String, String)> {
@@ -246,6 +263,14 @@ mod tests {
         assert_eq!((ask(&both, "https://files.corp.example/x"), ask(&both, "https://nas.lan/")), (None, None));
         assert_eq!(ask(&[("HTTPS_PROXY", "")], "https://a.example/x"), None);
         assert_eq!(ask(&[("ALL_PROXY", "p:1"), ("no_proxy", "*")], "https://a.example/x"), None);
+    }
+
+    #[test]
+    fn macos_says_whether_a_proxy_is_on() {
+        assert!(none_of_macos("<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n  FTPPassive : 1\n  HTTPEnable : 0\n}\n"));
+        assert!(!none_of_macos("<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 10.0.0.1\n}\n"));
+        assert!(!none_of_macos("<dictionary> {\n  ProxyAutoConfigEnable : 1\n}\n"));
+        assert!(!none_of_macos(""), "it didn't answer");
     }
 
     #[test]

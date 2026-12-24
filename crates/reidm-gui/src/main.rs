@@ -12,7 +12,9 @@ mod app;
 mod autostart;
 mod checksum;
 mod clip;
+mod drawing;
 mod dropped;
+mod front;
 mod i18n;
 mod icons;
 mod links;
@@ -93,6 +95,21 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // `--renderer direct3d`: drawn with that for once, to find out what a computer's drivers can do.
+    let renderer = match args.iter().position(|a| a == "--renderer").map(|i| args.get(i + 1)) {
+        None => args.iter().find_map(|a| a.strip_prefix("--renderer=")).map(str::to_string),
+        Some(given) => Some(given.cloned().unwrap_or_default()),
+    };
+    let renderer = match renderer.as_deref().map(|r| (r, drawing::Way::named(r))) {
+        None => None,
+        Some((_, Some(way))) => Some(way),
+        Some((r, None)) => {
+            let there: Vec<&str> = drawing::WAYS.iter().map(|w| w.id()).collect();
+            eprintln!("reIDM: {r:?} is nothing to draw the window with; here there is {}", there.join(", "));
+            std::process::exit(2);
+        }
+    };
+
     // Links and files to add, when a desktop or another program starts reIDM with them.
     let opened = opened::from_args(&args);
 
@@ -138,8 +155,21 @@ fn main() -> eframe::Result<()> {
     }
     // Not `HardwareAcceleration::Off` as well: that asks EGL for a "slow" configuration, which
     // Mesa's software renderer needn't offer, and the window would then not open at all.
-    let options = eframe::NativeOptions { viewport, persistence_path: Some(prefs::window_state_path()), ..Default::default() };
-    let shown = eframe::run_native("reIDM", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, dark, opened)))));
+    let shown = drawing::run(renderer, |way, drawn| {
+        let mut options = eframe::NativeOptions { viewport: viewport.clone(), persistence_path: Some(prefs::window_state_path()), ..Default::default() };
+        drawing::set(&mut options, way);
+        let came_up = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (up, opened) = (came_up.clone(), opened.clone());
+        let shown = eframe::run_native(
+            "reIDM",
+            options,
+            Box::new(move |cc| {
+                up.set(true);
+                Ok(Box::new(app::App::new(cc, dark, opened, drawn)))
+            }),
+        );
+        (shown, came_up.get())
+    });
     prefs::flush();
     // A Windows program has nowhere to print to: without this, reIDM on a computer with no
     // OpenGL 2 (a virtual machine, a remote desktop, a missing graphics driver) did nothing at all.
@@ -149,7 +179,7 @@ fn main() -> eframe::Result<()> {
             .set_level(rfd::MessageLevel::Error)
             .set_title("reIDM")
             .set_description(format!(
-                "reIDM's window could not be opened: {e}\n\nIt needs OpenGL 2, which comes with the graphics card's driver: installing or updating that usually helps.\n\nDownloads work without the window. To see them in your browser, run this in a terminal:\n\n    reidm ui"
+                "reIDM's window could not be opened: {e}\n\nIt needs OpenGL 2 or Direct3D 12, which come with Windows and the graphics card's driver: installing or updating that usually helps.\n\nDownloads work without the window. To see them in your browser, run this in a terminal:\n\n    reidm ui"
             ))
             .show();
     }

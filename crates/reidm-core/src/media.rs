@@ -150,6 +150,13 @@ fn text_len(pieces: &[Piece]) -> usize {
     pieces.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
 }
 
+/// `text` as it is, in a name for yt-dlp: neither one of its fields nor a variable of the environment, which
+/// it puts in for `$HOME` and would so let a page's title name another folder. It does that before it
+/// fills in its fields, so a `$` is made by one: a field that no video has, with `$` for that case.
+fn literal(text: &str) -> String {
+    text.replace('%', "%%").replace('$', "%(reidm|$)s")
+}
+
 /// A file name for yt-dlp from reIDM's template: plain text with [`NAME_FIELDS`] in braces, and the right
 /// extension after it. `%` in the text is doubled so it can't become one of yt-dlp's fields, and what each
 /// field may take is cut so that the whole fits. `None` for an empty or unusable template.
@@ -160,7 +167,7 @@ pub fn output_template(name: &str) -> Option<String> {
     let mut out = String::new();
     for p in &pieces {
         match p {
-            Piece::Text(t) => out.push_str(&t.replace('%', "%%")),
+            Piece::Text(t) => out.push_str(&literal(t)),
             Piece::Field(i) => {
                 let (_, field, most, _) = NAME_FIELDS[*i];
                 let most = if wanted > room { (most * room / wanted).max(10) } else { most };
@@ -489,7 +496,7 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<(serde_js
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
     }
-    let proxy = m.ytdlp_proxy(&data_dir, url);
+    let proxy = m.ytdlp_proxy(&data_dir, url, None);
     if let Some(p) = &proxy {
         cmd.arg("--config-locations").arg(&p.0);
     }
@@ -1147,6 +1154,11 @@ fn renew_meanwhile(own: &Path, stamp: &Path, look: impl std::future::Future<Outp
     });
 }
 
+/// The program itself, of what [`ffmpeg`] found: reIDM's own is a folder.
+pub(crate) fn ffmpeg_program(found: &Path) -> PathBuf {
+    if found.is_dir() { found.join(format!("ffmpeg{EXE}")) } else { found.to_path_buf() }
+}
+
 /// ffmpeg for joining video and audio: the system's, or on Windows one reIDM fetches.
 pub(crate) async fn ffmpeg(http: &reqwest::Client, data_dir: &Path) -> Result<Option<PathBuf>> {
     let own = tools_dir(data_dir).join("ffmpeg");
@@ -1545,6 +1557,45 @@ fn count_in_thousandths(cmd: &mut tokio::process::Command) {
 /// A file of this name in a download's folder says that what it records is live.
 const LIVE: &str = "live";
 
+/// A file with something recorded.
+pub(crate) struct Recorded {
+    pub path: PathBuf,
+    stem: String,
+    /// What its content is, whatever its name says: a stream of parts is `ts`.
+    pub ext: String,
+    pub len: u64,
+}
+
+/// What a recording has left in `work`.
+pub(crate) fn recorded_in(work: &Path) -> Result<Vec<Recorded>> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(work)?.flatten() {
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        let Some((stem, ext)) = name.strip_suffix(".part").unwrap_or(&name).rsplit_once('.') else { continue };
+        if stem == crate::recording::MAKING {
+            continue; // half a copy of what is there as well
+        }
+        let recorded = name.ends_with(".part") || ["mp4", "mkv", "webm", "ts", "m4a", "mp3", "flv", "mov"].contains(&ext);
+        let Some(len) = e.metadata().ok().filter(|m| recorded && m.is_file() && m.len() > 0).map(|m| m.len()) else { continue };
+        let mut head = [0u8; 189];
+        let ts = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head[0] == 0x47 && head[188] == 0x47;
+        found.push(Recorded { stem: stem.to_string(), ext: if ts { "ts" } else { ext }.to_string(), path, len });
+    }
+    Ok(found)
+}
+
+/// Move a file, also to another drive: there it is copied, and only then is the first one gone.
+pub(crate) fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_err() {
+        if let Err(e) = std::fs::copy(from, to) {
+            let _ = std::fs::remove_file(to);
+            return Err(e).with_context(|| format!("cannot save {}", to.display()));
+        }
+        std::fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
 /// What was recorded of something live, put into `dir` under a name of its own, and the note of it taken
 /// away. yt-dlp has ffmpeg record what is live, and ffmpeg begins its file anew each time: the minutes
 /// that have gone can't be had again. A recording is a stream of parts (MPEG-TS), which plays wherever it
@@ -1554,26 +1605,10 @@ fn keep_recorded(work: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let mut kept = Vec::new();
-    for e in std::fs::read_dir(work)?.flatten() {
-        let (from, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
-        let Some((stem, ext)) = name.strip_suffix(".part").unwrap_or(&name).rsplit_once('.') else { continue };
-        let recorded = name.ends_with(".part") || ["mp4", "mkv", "webm", "ts", "m4a", "mp3", "flv", "mov"].contains(&ext);
-        if !recorded || !e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
-            continue;
-        }
-        let mut head = [0u8; 189];
-        let ts = std::fs::File::open(&from).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head[0] == 0x47 && head[188] == 0x47;
-        let ext = if ts { "ts" } else { ext };
+    for r in recorded_in(work)? {
         std::fs::create_dir_all(dir)?;
-        let to = (1..).map(|n| dir.join(format!("{stem} (part {n}).{ext}"))).find(|p| !p.exists()).context("no free name")?;
-        if std::fs::rename(&from, &to).is_err() {
-            // On another drive: copied, and only then is the first one gone.
-            if let Err(e) = std::fs::copy(&from, &to) {
-                let _ = std::fs::remove_file(&to);
-                return Err(e).with_context(|| format!("cannot save {}", to.display()));
-            }
-            std::fs::remove_file(&from)?;
-        }
+        let to = (1..).map(|n| dir.join(format!("{} (part {n}).{}", r.stem, r.ext))).find(|p| !p.exists()).context("no free name")?;
+        move_file(&r.path, &to)?;
         kept.push(to);
     }
     std::fs::remove_file(work.join(LIVE))?;
@@ -1630,9 +1665,12 @@ fn proxy_option(proxy: &str) -> String {
 impl Manager {
     /// The `--config-locations` file with the proxy yt-dlp should use for `page`, written into `dir`; none
     /// when yt-dlp should follow the system, as reIDM does.
-    fn ytdlp_proxy(&self, dir: &Path, page: &str) -> Option<ProxyFile> {
+    fn ytdlp_proxy(&self, dir: &Path, page: &str, meter: Option<&crate::meter::Meter>) -> Option<ProxyFile> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let proxy = self.0.settings.lock().unwrap().proxy.for_videos(page)?;
+        let proxy = match meter {
+            Some(m) => m.url.clone(),
+            None => self.0.settings.lock().unwrap().proxy.for_videos(page)?,
+        };
         let path = dir.join(format!("yt-dlp-proxy-{}-{}.conf", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         match write_private(&path, &proxy_option(&proxy)) {
             Ok(()) => Some(ProxyFile(path)),
@@ -1810,7 +1848,7 @@ impl Manager {
         // the video's own title.
         let name = match (media.name.as_deref().and_then(output_template), item.request.filename.as_deref().and_then(|_| item.path.file_stem()).and_then(|s| s.to_str())) {
             (Some(t), _) => t,
-            (None, Some(stem)) => format!("{}.%(ext)s", stem.replace('%', "%%")),
+            (None, Some(stem)) => format!("{}.%(ext)s", literal(stem)),
             // The height keeps two qualities of one video apart: with the same name, yt-dlp
             // would take the first file for the second and download nothing.
             (None, None) if media.picture_only => "%(title).150B [%(id)s].%(ext)s".to_string(),
@@ -1980,7 +2018,9 @@ impl Manager {
             if let Some(p) = cookies.as_ref().or(jar.as_ref().map(|j| &j.0)) {
                 cmd.arg("--cookies").arg(p);
             }
-            let proxy = self.ytdlp_proxy(&private, page.as_str());
+            // What ffmpeg fetches knows no limit but the one on its way.
+            let meter = if media.part.is_some() { self.meter(&live, page.as_str()).await } else { None };
+            let proxy = self.ytdlp_proxy(&private, page.as_str(), meter.as_ref());
             if let Some(p) = &proxy {
                 cmd.arg("--config-locations").arg(&p.0);
             }
@@ -2009,9 +2049,19 @@ impl Manager {
             drop(proxy);
             let signed_in = cookies.is_some() || jar.is_some();
             let ended = ended?;
+            // *Stop and keep*: what there is becomes the file. Not of one that is being deleted.
+            let ended = match ended {
+                Ended::Stopped if live.keep.load(Ordering::SeqCst) && live.removed.lock().unwrap().is_none() => {
+                    let named = self.get(id).map_or_else(|| item.path.clone(), |it| it.path);
+                    let done = self.finish_recording(id, &media, &work, &named, &live).await?;
+                    self.keep_recorded(id, &work, &dir).await?;
+                    Ended::Done(done)
+                }
+                e => e,
+            };
             // An ffmpeg that is half there, or that an antivirus blocks, is none to yt-dlp.
             if let (Ended::NoFile { stderr } | Ended::Failed { stderr, .. }, Some(at)) = (&ended, &ffmpeg) {
-                let exe = if at.is_dir() { at.join(format!("ffmpeg{EXE}")) } else { at.clone() };
+                let exe = ffmpeg_program(at);
                 if stderr.iter().any(|l| l.contains("ffmpeg is not installed") || l.contains("ffmpeg not found")) {
                     if let Err(e) = first_words(&exe, "-version").await {
                         if renewed || !at.starts_with(&tools) {
@@ -2270,7 +2320,7 @@ impl Manager {
                 break;
             }
             let now_limits = (self.0.settings.lock().unwrap().effective_limit(), live.limiter.rate());
-            // Not a part, which would begin again, and which ffmpeg fetches as fast as it can all the same.
+            // Not a part, which would begin again, and whose limit is on its way: see `meter`.
             if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY && cut.is_none() && !recording {
                 why_stopped = Some(Ended::Restart);
                 break;
@@ -2278,7 +2328,7 @@ impl Manager {
             // ffmpeg says nothing of how far it is, so its file is looked at.
             if cutting && last_look.elapsed() >= Duration::from_millis(500) {
                 last_look = Instant::now();
-                let done = std::fs::read_dir(work).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>()).unwrap_or(0);
+                let done = recorded_in(work).map(|f| f.iter().map(|f| f.len).sum::<u64>()).unwrap_or(0);
                 live.progress.store(done, Ordering::Relaxed);
                 if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
                     it.downloaded = done;
@@ -2301,13 +2351,16 @@ impl Manager {
                         Some(_) => {
                             if cut.is_some() || recording {
                                 cutting = true;
-                                self.set_note(id, Some(if recording { "recording: it is live" } else { "getting that part of the video" }));
+                                self.set_note(id, Some(if recording { "recording: it is live" } else { "getting that part of the video; after a pause it begins again" }));
                             }
                         }
                         None if l.trim() == "REIDM-LIVE True" && saves_a_file => {
                             // Written down first: this run may not live to say so.
                             std::fs::create_dir_all(work).and_then(|()| std::fs::write(work.join(LIVE), "")).context("cannot write to the folder of unfinished downloads")?;
                             recording = true;
+                            if let Some(it) = self.0.db.lock().unwrap().items.get_mut(&id) {
+                                it.recording = true;
+                            }
                         }
                         None if l.starts_with("REIDM-LENGTH ") => {
                             let length = l[13..].trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| crate::cut::Moment((v * 1000.0) as u64));
@@ -2328,7 +2381,11 @@ impl Manager {
             }
         }
         if let Some(why) = why_stopped {
-            kill_tree(&mut child).await;
+            if live.keep.load(Ordering::SeqCst) {
+                crate::recording::end_gently(&mut child).await;
+            } else {
+                kill_tree(&mut child).await;
+            }
             return Ok(why);
         }
         // Its output has ended, but the process may linger (ffmpeg still writing, say): wait
@@ -2338,7 +2395,11 @@ impl Manager {
                 s = child.wait() => break s?,
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {
                     if live.cancel.load(Ordering::SeqCst) {
-                        kill_tree(&mut child).await;
+                        if live.keep.load(Ordering::SeqCst) {
+                            crate::recording::end_gently(&mut child).await;
+                        } else {
+                            kill_tree(&mut child).await;
+                        }
                         return Ok(Ended::Stopped);
                     }
                 }
@@ -2448,6 +2509,8 @@ mod tests {
         assert_eq!(output_template("{n} - {title}"), None, "{{n}} is filled in by the window");
         assert_eq!(output_template("03 - {title} [{id}]").as_deref(), Some("03 - %(title).150B [%(id).40B].%(ext)s"));
         assert_eq!(output_template("{channel} {date}").as_deref(), Some("%(channel,uploader|unknown channel).80B %(upload_date>%Y-%m-%d|undated).10B.%(ext)s"));
+        assert_eq!(output_template("$HOME ${X}").as_deref(), None, "a field nobody knows");
+        assert_eq!(output_template("$HOME {id}").as_deref(), Some("%(reidm|$)sHOME %(id).40B.%(ext)s"), "nor a variable");
         assert_eq!(output_template("100% {title}: part?").as_deref(), Some("100%% %(title).150B_ part_.%(ext)s"), "text can't be a field, nor a name Windows refuses");
         for bad in ["", "  ", "../{title}", "a/{title}", "a\\b", "{title", "{exec}", "{title:%s}", &"x".repeat(200)] {
             assert_eq!(output_template(bad), None, "{bad:?}");
@@ -2513,10 +2576,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let m = Manager::open(&dir, dir.join("dl"), 2).unwrap();
         let page = "https://videos.example/1";
-        assert!(m.ytdlp_proxy(&dir, page).is_none(), "the system's proxy: yt-dlp finds it itself");
+        assert!(m.ytdlp_proxy(&dir, page, None).is_none(), "the system's proxy: yt-dlp finds it itself");
         let proxy = crate::Proxy { mode: crate::ProxyMode::Manual, host: "proxy.lan".into(), port: 3128, username: Some("me".into()), password: Some("secret".into()), ..Default::default() };
         m.update_settings(crate::SettingsPatch { proxy: Some(proxy), ..Default::default() }).unwrap();
-        let f = m.ytdlp_proxy(&dir, page).unwrap();
+        let f = m.ytdlp_proxy(&dir, page, None).unwrap();
         assert_eq!(std::fs::read_to_string(&f.0).unwrap(), "--proxy \"http://me:secret@proxy.lan:3128\"\n");
         #[cfg(unix)]
         {

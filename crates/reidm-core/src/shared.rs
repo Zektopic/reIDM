@@ -44,6 +44,47 @@ pub fn direct(link: &str) -> Option<String> {
     }
 }
 
+/// Where a public folder of Google Drive's is shown as a plain page, for other sites to embed: the one
+/// form of it that needs neither a script nor a key, and it has every entry.
+pub(crate) const DRIVE_FOLDER: &str = "https://drive.google.com/embeddedfolderview";
+
+/// The number of the Google Drive folder that `link` shows, and the key that older ones have besides.
+pub fn drive_folder(link: &str) -> Option<(String, Option<String>)> {
+    let u = url::Url::parse(link.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str() == Some("drive.google.com"))?;
+    let param = |name: &str| u.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).filter(|v| is_id(v));
+    let parts: Vec<&str> = u.path_segments()?.collect();
+    let id = match parts[..] {
+        ["drive", "folders", id, ..] | ["drive", "u", _, "folders", id, ..] => id.to_string(),
+        ["embeddedfolderview" | "folderview"] => param("id")?,
+        _ => return None,
+    };
+    is_id(&id).then(|| (id, param("resourcekey")))
+}
+
+fn is_id(s: &str) -> bool {
+    (5..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A document made in Google's own editors is no file; this is it as one, with the type that gives it.
+pub(crate) fn exported(link: &str) -> Option<(String, &'static str)> {
+    let u = url::Url::parse(link.trim()).ok().filter(|u| u.scheme() == "https" && u.host_str() == Some("docs.google.com"))?;
+    let parts: Vec<&str> = u.path_segments()?.collect();
+    let [kind, "d", id, ..] = parts[..] else { return None };
+    let ext = match kind {
+        "document" => "docx",
+        "spreadsheets" => "xlsx",
+        "presentation" => "pptx",
+        _ => return None,
+    };
+    is_id(id).then(|| (format!("https://docs.google.com/{kind}/d/{id}/export?format={ext}"), ext))
+}
+
+/// Whether Google Drive has answered with a page of its own in place of the file. It does so with a plain
+/// *200 OK*, and the page must not be saved under the file's name.
+pub(crate) fn is_drives_page(url: &str, content_type: Option<&str>, named: bool, size: Option<u64>) -> bool {
+    !named && size != Some(0) && content_type == Some("text/html") && url::Url::parse(url).is_ok_and(|u| u.host_str() == Some("drive.usercontent.google.com"))
+}
+
 /// `u` with the parameter `name` set to `value`, and without those in `drop`.
 fn with_param(u: &url::Url, name: &str, value: &str, drop: &[&str]) -> String {
     let kept: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != name && !drop.contains(&&**k)).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
@@ -56,6 +97,25 @@ fn with_param(u: &url::Url, name: &str, value: &str, drop: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_folder_is_known_by_its_address() {
+        let id = "1gd3xLkmjT8IckN6WtMbyFZvLR4exRIkn";
+        for link in ["https://drive.google.com/drive/folders/ID?usp=sharing", "https://drive.google.com/drive/u/0/folders/ID", "https://drive.google.com/embeddedfolderview?id=ID#list", "http://drive.google.com/folderview?id=ID"] {
+            assert_eq!(drive_folder(&link.replace("ID", id)), Some((id.to_string(), None)), "{link}");
+        }
+        assert_eq!(drive_folder("https://drive.google.com/drive/folders/1abcdef?resourcekey=0-abc_D"), Some(("1abcdef".into(), Some("0-abc_D".into()))));
+        for no in ["https://drive.google.com/drive/my-drive", "https://drive.google.com/file/d/1abcdef/view", "https://drive.google.com.evil.example/drive/folders/1abcdef", "https://drive.google.com/drive/folders/..%2Fx", "https://drive.google.com/drive/folders/"] {
+            assert_eq!(drive_folder(no), None, "{no}");
+        }
+        assert_eq!(exported("https://docs.google.com/spreadsheets/d/1h6wQX7/edit?usp=drive_web"), Some(("https://docs.google.com/spreadsheets/d/1h6wQX7/export?format=xlsx".into(), "xlsx")));
+        assert_eq!(exported("https://docs.google.com/forms/d/1h6wQX7/edit"), None);
+
+        let at = "https://drive.usercontent.google.com/download?id=1abcdef&export=download&confirm=t";
+        assert!(is_drives_page(at, Some("text/html"), false, Some(2040)));
+        assert!(!is_drives_page(at, Some("text/html"), true, Some(2040)), "somebody's own page, which comes with its name");
+        assert!(!is_drives_page(at, Some("text/html"), false, Some(0)) && !is_drives_page(at, Some("application/pdf"), false, None) && !is_drives_page("https://example.com/", Some("text/html"), false, None));
+    }
 
     #[test]
     fn a_shared_link_leads_to_its_file() {

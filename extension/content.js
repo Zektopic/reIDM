@@ -66,6 +66,12 @@
   const KEYS = ['capture', 'captureMode', 'interceptClicks', 'fileTypes', 'skipHosts', 'captureIncognito', 'sniffMedia', 'captureMagnets', 'videoButton', 'buttonHideHosts'];
   const cap = Object.fromEntries(KEYS.map((k) => [k, D[k]]));
   let reidmUp = false;
+  /** Torrents are switched off in reIDM: they are the browser's, and the click is not touched. */
+  let torrentsOff = false;
+  const heard = (s) => {
+    reidmUp = !!(s && s.up);
+    torrentsOff = !!s && s.torrents === false;
+  };
   chrome.storage.sync
     .get(Object.fromEntries(KEYS.map((k) => [k, D[k]])))
     .then((s) => {
@@ -75,7 +81,7 @@
     .catch(() => {});
   chrome.storage.local
     .get('reidm-status')
-    .then((o) => (reidmUp = !!(o['reidm-status'] && o['reidm-status'].up)))
+    .then((o) => heard(o['reidm-status']))
     .catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'sync') {
@@ -86,8 +92,7 @@
         position();
       }
     } else if (area === 'local' && changes['reidm-status']) {
-      const s = changes['reidm-status'].newValue;
-      reidmUp = !!(s && s.up);
+      heard(changes['reidm-status'].newValue);
     }
   });
 
@@ -204,7 +209,7 @@
         // Only what is Alt+clicked, and then any link, whatever its type. A button that starts a
         // download by script can't be told from any other: what follows the click is taken.
         if (!ev.altKey || !allowedHere()) return;
-        const link = a && plain && (isHttp(a.href) || (cap.captureMagnets && /^magnet:/i.test(a.href)));
+        const link = a && plain && (isHttp(a.href) || (cap.captureMagnets && !torrentsOff && /^magnet:/i.test(a.href)));
         if (!link) return void tell({ type: 'wanted' }).catch(() => {});
         ev.preventDefault();
         offer({ type: 'capture-link', url: a.href, filename: a.getAttribute('download') || null, noreferrer: noReferrer(a), wanted: true }, a);
@@ -215,7 +220,7 @@
       // A magnet link is a torrent for reIDM — the browser has nothing to do with one but hand
       // it to some other program. Alt+click, or the switch in Options, leaves it to that program.
       if (/^magnet:/i.test(href)) {
-        if (!cap.captureMagnets || !plain || !allowedHere()) return;
+        if (!cap.captureMagnets || torrentsOff || !plain || !allowedHere()) return;
         ev.preventDefault();
         if (ev.altKey) return handBack(a, href, true);
         offer({ type: 'capture-link', url: href }, a);
@@ -232,7 +237,7 @@
         ev.preventDefault();
         return handBack(a, href, true);
       }
-      if (!plain) return;
+      if (!plain || (torrentsOff && [href, promisedName(a)].some((n) => extOf(n) === 'TORRENT'))) return;
       // The page is to be left alone, and so are its links to other sites, one that hides where it comes
       // from included.
       if (skippedHost(location.href) && noReferrer(a)) tell({ type: 'bypass', url: href }).catch(() => {});

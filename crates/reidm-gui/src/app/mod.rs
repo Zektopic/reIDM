@@ -162,6 +162,10 @@ pub struct App {
     /// Windows: frames until the window, shown again, is asked to come to the front.
     #[cfg_attr(not(windows), allow(dead_code))]
     forward: u8,
+    /// The window as Windows or macOS knows it, to hide it and bring it up by their own calls.
+    front: Option<crate::front::Front>,
+    /// Until what the window is drawn with has proved to work.
+    drawing: crate::drawing::Trial,
     /// The window's button in the taskbar or dock, which shows the progress as well.
     taskbar: Option<crate::taskbar::Taskbar>,
     /// The title last given to the window.
@@ -252,7 +256,7 @@ fn on_wayland(_cc: &eframe::CreationContext<'_>) -> bool {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool, opened: Vec<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, force_dark: bool, opened: Vec<String>, drawn: crate::drawing::Drawn) -> Self {
         let mut prefs = Prefs::load();
         if force_dark {
             prefs.set_theme(ThemeChoice::Dark);
@@ -263,8 +267,13 @@ impl App {
         crate::i18n::set(prefs.language.as_deref().or(crate::i18n::system_language()).unwrap_or("en"));
         let mut app = Self::with(&cc.egui_ctx, prefs, Poller::start(Some(cc.egui_ctx.clone())));
         app.stays_put = on_wayland(cc);
+        app.front = crate::front::Front::of(cc);
         app.taskbar = crate::taskbar::Taskbar::of(cc);
         app.asked_to_open(opened);
+        app.drawing = drawn.trial;
+        if let Some(word) = drawn.word {
+            app.news(word);
+        }
         app.tray_probe = Some(crate::tray::probe(&cc.egui_ctx));
         app
     }
@@ -326,6 +335,8 @@ impl App {
             stays_put: false,
             was_minimized: false,
             forward: 0,
+            front: None,
+            drawing: Default::default(),
             taskbar: None,
             title: "reIDM".into(),
             desktop_dark: None,
@@ -709,6 +720,11 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.run_logic(ctx);
+    }
+
+    /// Here, since Cmd+Q on a Mac ends the program without going back to `main`.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.drawing.end();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

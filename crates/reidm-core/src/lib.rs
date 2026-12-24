@@ -14,6 +14,7 @@ mod certs;
 pub mod checksum;
 pub mod cut;
 pub mod debrid;
+mod dial;
 mod disk;
 mod encoding;
 pub mod existing;
@@ -33,12 +34,14 @@ pub mod listing;
 pub mod lists;
 pub mod media;
 pub mod metalink;
+mod meter;
 mod mirrors;
 pub mod network;
 pub mod pages;
 pub mod play;
 pub mod power;
 pub mod queue;
+mod recording;
 mod relocate;
 pub mod rules;
 pub mod schedule;
@@ -520,6 +523,9 @@ pub struct Item {
     /// What the user's program had against the finished file; see [`after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_said: Option<String>,
+    /// It records something live; see [`Item::is_recording`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recording: bool,
 }
 
 impl Item {
@@ -839,6 +845,8 @@ struct Live {
     aside: Arc<AtomicBool>,
     /// The server refused it beside its other downloads: it goes back into the queue, to wait for those.
     makes_way: Arc<AtomicBool>,
+    /// Stopped by *Stop and keep*: what was recorded so far is the finished download.
+    keep: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -855,6 +863,7 @@ impl Live {
             retarget: Arc::default(),
             aside: Arc::default(),
             makes_way: Arc::default(),
+            keep: Arc::default(),
         }
     }
 
@@ -1847,6 +1856,9 @@ impl Manager {
             }
             std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the {} folder", d.display(), c.name()))?;
         }
+        for (c, d) in patch.categories.iter().flatten().filter_map(|c| Some((&c.name, c.folder.as_ref().filter(|d| d.is_absolute())?))) {
+            std::fs::create_dir_all(d).with_context(|| format!("cannot use {} as the {c} folder", d.display()))?;
+        }
         if let Some(d) = patch.temp_dir.as_ref().filter(|d| !d.as_os_str().is_empty()) {
             if !d.is_absolute() {
                 bail!("the temporary folder must be a full path, not {}", d.display());
@@ -2191,25 +2203,37 @@ impl Manager {
     pub async fn add_checked(&self, req: Request, opts: AddOptions) -> Result<AddOutcome> {
         // The browser lets go of its own copy once this answers, so what is added must be on
         // disk before it does: a crash a moment later must not lose the download entirely.
-        let out = self.add_checked_inner(req, opts).await.map_err(|e| {
-            let why = trouble::explain(&e, false, &self.settings().proxy);
-            if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
-                return Forbidden(why).into();
-            }
-            anyhow!(why)
-        })?;
+        let out = self.add_checked_inner(req, opts).await.map_err(|e| self.said_of_check(e))?;
         self.persisted().await;
         Ok(out)
     }
 
+    /// Look at `req` as [`Manager::add_checked`] does, and add nothing. For a browser that can't hold a
+    /// download without ending it: a link that works only once must be found out before that.
+    pub async fn look(&self, mut req: Request, opts: AddOptions) -> Result<()> {
+        self.cookie_policy(&mut req);
+        self.check_in_time(&req, opts).await.map(drop).map_err(|e| self.said_of_check(e))
+    }
+
+    fn said_of_check(&self, e: anyhow::Error) -> anyhow::Error {
+        let why = trouble::explain(&e, false, &self.settings().proxy);
+        if matches!(e.downcast_ref::<Trouble>(), Some(Trouble::Refused { status, challenge, .. }) if *challenge || status.as_u16() == 403) {
+            return Forbidden(why).into();
+        }
+        anyhow!(why)
+    }
+
+    async fn check_in_time(&self, req: &Request, opts: AddOptions) -> Result<Checked> {
+        let check = self.check(req, opts);
+        match opts.within_ms.map(Duration::from_millis) {
+            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))?,
+            None => check.await,
+        }
+    }
+
     async fn add_checked_inner(&self, mut req: Request, opts: AddOptions) -> Result<AddOutcome> {
         self.cookie_policy(&mut req);
-        let check = self.check(&req, opts);
-        let checked = match opts.within_ms.map(Duration::from_millis) {
-            Some(limit) => tokio::time::timeout(limit, check).await.map_err(|_| anyhow!("the server did not answer within {:.1}s, so the browser keeps the download", limit.as_secs_f64()))??,
-            None => check.await?,
-        };
-        match checked {
+        match self.check_in_time(&req, opts).await? {
             Checked::Torrent(bytes) => self.add_torrent_off_runtime(bytes, req.dir, opts).await,
             Checked::File(probe, listed) => self.add_off_runtime(req, opts, probe, listed).await,
         }
@@ -2351,10 +2375,10 @@ impl Manager {
         let (dir, queue) = {
             let s = self.0.settings.lock().unwrap();
             let rule = s.rule_for(&req, &hint);
-            let dir = req.dir.clone().or_else(|| rule?.folder.clone()).unwrap_or_else(|| match (&req.media, Category::of(&hint)) {
+            let dir = req.dir.clone().or_else(|| s.folder_by_rule(rule?)).unwrap_or_else(|| match (&req.media, s.kind_of(&hint)) {
                 (Some(m), _) if m.picture_only && s.sort_by_category => s.folder(Category::Images),
                 // A video page has no telling extension; it is a video unless it is music.
-                (Some(_), Category::General) if s.sort_by_category => s.folder(Category::Video),
+                (Some(_), category::Kind::Built(Category::General)) if s.sort_by_category => s.folder(Category::Video),
                 _ if req.torrent.is_some() => s.torrent_folder_for(&hint),
                 _ => s.folder_for(&hint),
             });
@@ -2495,6 +2519,7 @@ impl Manager {
             if_exists,
             there: there.and_then(|t| t.under(if_exists)),
             program_said: None,
+            recording: false,
         };
         db.next_order += 1;
         if let Some(p) = probe {
@@ -3496,6 +3521,7 @@ impl Manager {
                         it.downloaded = live.progress.load(Ordering::Relaxed);
                     }
                     it.note = None;
+                    it.recording = false;
                     it.retry = None;
                     if st == Status::Done {
                         it.finished_at = Some(now_secs());
@@ -3563,6 +3589,7 @@ impl Manager {
                 it.last_try = Some(now_secs());
                 it.waiting_for_space = false;
             }
+            it.recording = false;
             it.note = None;
             it.status = st;
         }
@@ -3697,6 +3724,9 @@ impl Manager {
         // Dropping the response closes the connection, so a server that ignored the range and
         // started sending the whole file is not read any further.
         drop(r);
+        if shared::is_drives_page(&url, content_type.as_deref(), filename.is_some(), size) {
+            bail!("Google Drive answers with a page instead of the file: too many people have downloaded it lately (it can take a day until it is given out again), or it isn't shared with everybody. Its address in the browser says which");
+        }
         Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type, encoding, agent: None, url })
     }
 
@@ -3925,7 +3955,7 @@ impl Manager {
                 (Some(_), Some(d)) => Some(d.clone()),
                 (Some(n), None) => {
                     let s = self.0.settings.lock().unwrap();
-                    Some(s.rule_for(&asked, n).and_then(|r| r.folder.clone()).unwrap_or_else(|| s.folder_for(n)))
+                    Some(s.rule_for(&asked, n).and_then(|r| s.folder_by_rule(r)).unwrap_or_else(|| s.folder_for(n)))
                 }
             };
             if let Some(d) = &dir {
@@ -5236,6 +5266,31 @@ mod tests {
         let e = m.add_checked(Request { url: url("/no.bin"), user_agent: Some("x".into()), ..Default::default() }, AddOptions::default()).await.unwrap_err().to_string();
         assert!(e.contains("HTTP 403"), "{e}");
         assert_eq!((six.count() - was6, four.count() - was4), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server whose IPv6 address leads nowhere: each connection goes over IPv4 almost at once, not when the
+    /// first has been given up. The HTTP library sees to it; this notices if that ever ends.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_ipv6_address_holds_no_download_up() {
+        use http_server::{http_on, ranged};
+        let data: Vec<u8> = (0..3u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let l4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let Some(_dead) = dial::Silent::at(std::net::Ipv6Addr::LOCALHOST.into(), l4.local_addr().unwrap().port()) else {
+            eprintln!("SKIPPED: this computer has no IPv6, or its port is taken");
+            return;
+        };
+        let four = http_on(l4, move |a, _, s| ranged(a, s, &sent));
+        let dir = std::env::temp_dir().join(format!("reidm-dead6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), 4).unwrap();
+        // So long that a connection which waits for the first address doesn't get there in this test's time.
+        m.update_settings(SettingsPatch { proxy: Some(Proxy { mode: ProxyMode::None, ..Default::default() }), connect_timeout_secs: Some(300), ..Default::default() }).unwrap();
+        let id = m.add(Request { url: format!("http://two.example:{}/f.bin", four.port), ..Default::default() }).unwrap();
+        wait_for("the download over IPv4", || m.get(id).unwrap().status == Status::Done);
+        assert!(std::fs::read(m.get(id).unwrap().path).unwrap() == data);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

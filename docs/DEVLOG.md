@@ -9,6 +9,65 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Run for real on Windows and macOS, and another way to draw (0.33)
+
+**What the first run on Windows found:** `reidm.exe` ended at once, in a build that isn't optimised. Windows gives a program's first thread
+1 MiB of stack, and `main`, one large `async` function, needs more. Release builds need under 192 KiB (measured on Linux with `ulimit -s`), so no
+published version had it. `reidm` now does its work on a thread of its own with 8 MiB. That machine has no OpenGL 2 either, and the window came
+up with Direct3D by itself. macOS passed all of its 146 checks the first time.
+
+**Context.** 25 freezes and crashes inside OpenGL drivers in another project's tracker; servers and virtual machines have no OpenGL at all. reIDM could only draw with OpenGL.
+
+**Measured** (Linux x86-64, release profile, one wgpu backend, Xvfb):
+
+| | program | private memory | PSS |
+|---|---|---|---|
+| OpenGL only (before) | 16.33 MB | 42 MB | 102 MB |
+| with wgpu, drawing with OpenGL | 19.53 MB | 37 MB | 97 MB |
+| drawing with Vulkan | same | 56 MB | 130 MB |
+| Vulkan on the processor (lavapipe) | same | 45 MB | 117 MB |
+
+So 3.2 MB (3.05 MiB) more program, no more memory while OpenGL is used. For Windows (cross-built with MinGW, with Direct3D 12): 11.46 to 14.20 MB, 2.7 MB more. Metal's size is not measured. The Linux packages stay without it.
+
+**Decision.**
+- OpenGL stays first. A note (`gui-drawing` in the data folder) is written and flushed before the driver is touched, and deleted after ten seconds of drawing or on a proper close. Found at the next start: next way, which is then `draw_with` in `gui.json`. A freeze can't be noticed from inside, so only a start can judge the one before it.
+- A window its user closes within ten seconds in good order is no failure. One that is killed, or cut off by a shutdown, in that time is; the cost is another way to draw.
+- Where OpenGL can't begin (no driver), the next way is tried in the same start.
+- `--renderer` is that way and no other, and nothing is remembered.
+- Third way on Windows: only the adapter that is a processor (WARP). Direct3D alone would also take it when there is no other.
+- After the last way comes the first again: never a computer on which reIDM no longer tries.
+- `on_exit` ends the trial, since Cmd+Q on a Mac doesn't come back to `main`.
+- Linux: cargo feature `vulkan`, to work on this; Mesa's software OpenGL stays the way there.
+
+**Coming up quietly.** winit shows a window with `SW_SHOW` (from the second time on) and `makeKeyAndOrderFront`. Calling the system beside winit was not enough: its `VISIBLE` flag would be wrong, any later change of a flag would hide the window, and telling it runs `ShowWindow(SW_MAXIMIZE)` for a maximised one, which activates. So on Windows and macOS hiding *and* showing are done by `front.rs`, and winit is never told: its flag says "visible" throughout, which is right whenever it matters, and eframe asks the window itself. `SW_SHOWNA` (or `SW_SHOWNOACTIVATE` for a minimised one, which would shrink a maximised one), then topmost and back without activating; `orderFrontRegardless` on a Mac.
+The countdown comes this way too: its Cancel has the window's keyboard, so a space typed elsewhere pressed it.
+
+**The desktop test.** `tools/desktop-test.mjs`; CI job `desktop` on windows-2022 and macos-15. On Windows it refuses to run outside CI without `--this-computer`, as there is one registry and one Recycle Bin.
+
+**Seen working on Linux** (feature `vulkan`): a computer without OpenGL (no GLX, no EGL) falls back in the same start and remembers it; a note left behind makes the next start take the next way and say so; Vulkan and software draw the same window as OpenGL.
+
+**Not tested:** anything on a real Windows or Mac. Direct3D, WARP, Metal and `front.rs` are only compiled and linted. The `desktop` job will try the ways to draw; nothing tries the keyboard: by hand, hide reIDM in the tray, type in another program, copy a link with *Watch the clipboard* on, twice, also with the window maximised.
+
+## 2026-12-24 — Recordings, categories, Drive folders, links that work once (0.33)
+
+### Stop and keep
+yt-dlp gets SIGINT (its whole group), so ffmpeg writes the end of its file; 15 s, then it is killed. Windows can't ask a program without a console: there it is killed, which costs a live HLS recording (MPEG-TS) its last second at most. The recording is remuxed without re-encoding into the container the name promised; when that fails, or ffmpeg's file is less than half as large, the recording itself is the finished file (`.ts`). The original goes only afterwards. With more than one recorded file the largest is taken and the others are kept as parts: nothing says which belong together. Something paused isn't a recording and is refused.
+
+### A part of a video
+Resuming can't be done safely: ffmpeg writes the cut from its beginning each time, cuts fall on key frames, and two halves would have to be joined on a guess. So it is said beforehand instead. The limit: ffmpeg has none (`-readrate` counts play time, not bytes). While a part is fetched, yt-dlp and ffmpeg get a proxy of reIDM's own (`meter.rs`): on 127.0.0.1, for that run only, with a random password that is in a private file and in no command line. HTTPS goes through it as a tunnel. Every byte draws from the same limiters as reIDM's connections. It isn't used when any proxy is set, by reIDM, the environment, Windows or macOS (`scutil --proxy`), since it would go around that one. A live recording still has no limit: it comes at its own pace.
+
+### Categories
+Two settings: `categories` (own) and `category_types` (further types for the built-in ones). An extension can be in one of these lists only; they come before the built-in lists, and the service hands out lists without overlap, so the extension needed no change. `Rule.category` names a category rather than its folder, so it follows when the folder moves. Deleting a category that a rule still names is refused; in the window a renamed category takes its rules along. A restored backup adds what isn't there by name; a type that has its place here keeps it. Going back to 0.33 loses nothing but the categories; rules with one then sort by type.
+
+### Google Drive
+`https://drive.google.com/embeddedfolderview?id=…` is the page Google gives for embedding a folder: plain HTML, no key, no script, every entry (100 of 100 in a test folder; the ordinary page stops at 50). Google doesn't document it as an interface, so a page that reads differently is refused with a sentence rather than half understood. Tried on a public folder on 2026-12-24: 329 files in 10 folders listed; two documents exported; the plain files answered "Quota exceeded" with 200 and HTML, which is where the fix above comes from. **Not tried: an ordinary file of a Drive folder actually arriving**, because that folder's quota was used up.
+
+### IPv4 and IPv6
+hyper-util already races the two (it begins the other kind after 300 ms), so nothing was changed for the web; a test with an IPv6 address that never answers now watches it. FTP and the meter use `dial.rs`: the next address after 250 ms.
+
+### Firefox and links that work once
+`POST /ext/look` checks as `/ext/add` with `verify` does and adds nothing. The extension asks it before it pauses Firefox's download. Costs: one more request per download; a server that allows one connection at a time refuses reIDM while Firefox is downloading, so such files now stay with Firefox; and so does a file that arrives within the second the look takes. An older service answers 404, and everything is as before. A link that works exactly twice can still be lost.
+
 ## 2026-12-24 — What a full reading of the other trackers found (0.33)
 
 - **Alt+click**: `preventDefault` and the existing `handBack`, for what is known to be a file; in Firefox for any link. A link of an unknown type

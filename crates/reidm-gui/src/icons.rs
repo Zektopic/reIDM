@@ -213,6 +213,7 @@ pub fn file_card(p: &Painter, r: Rect, cat: crate::model::Category, dark: bool) 
         C::Documents => Color32::from_rgb(0x2A, 0x84, 0xE0),
         C::Compressed => Color32::from_rgb(0xD9, 0x8A, 0x1F),
         C::Programs => Color32::from_rgb(0x2E, 0xA0, 0x53),
+        C::Own(i) => queue_color(i as u32 + 2),
         C::Other | C::All => {
             if dark {
                 Color32::from_rgb(0x6E, 0x76, 0x82)
@@ -283,6 +284,10 @@ pub fn file_card(p: &Painter, r: Rect, cat: crate::model::Category, dark: bool) 
         C::Programs => {
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(w * 0.34)), w * 0.07, ink);
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(w * 0.14)), w * 0.03, fill);
+        }
+        // A dot.
+        C::Own(_) => {
+            p.circle_filled(c, w * 0.13, ink);
         }
         C::Other | C::All => {
             let s = Stroke::new(w * 0.07, ink);

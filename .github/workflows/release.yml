@@ -78,6 +78,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      - name: The programs that are shipped, run for real
+        # See ci.yml's `desktop`, which does it with a test build.
+        run: node tools/desktop-test.mjs --bin=target/release --out=desktop-test
+        timeout-minutes: 25
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with: { name: desktop-test-windows, path: desktop-test }
       - name: The programs need no C runtime installed
         # A fresh Windows doesn't have Microsoft's: see .cargo/config.toml. A program names the
         # libraries it needs in plain text.

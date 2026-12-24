@@ -357,6 +357,13 @@ If macOS still refuses:
 xattr -dr com.apple.quarantine /Applications/reIDM.app
 ```
 
+**Windows or macOS: the window freezes, stays black or closes by itself.** Usually the graphics driver.
+reIDM draws with OpenGL; when that fails, or the window ended within ten seconds of opening, the next start
+draws with Direct3D (on a Mac Metal), and on Windows after that with the processor alone. If yours only draws wrong,
+choose another under Options › Advanced › *Draw the window with*, or start it once with
+`reidm-gui --renderer direct3d` (`metal`, `software`). Updating the graphics driver helps too. Downloads go on in
+any case: the service has no window.
+
 **Linux: the window doesn't start.** Run `reidm-gui` from a terminal to see why — usually a
 missing graphics library (`libxkbcommon0`, `libgl1`, `libwayland-client0`); the `.deb`
 installs them.

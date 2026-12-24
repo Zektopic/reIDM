@@ -365,7 +365,10 @@ impl App {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if it.can_pause() && ui.button(tr("Pause")).clicked() {
+                    if it.recording && ui.button(tr("Stop and keep the recording")).clicked() {
+                        cmd = Some("keep");
+                    }
+                    if it.can_pause() && ui.button(if it.pause_begins_again() { tr("Pause (it begins again)") } else { tr("Pause") }).clicked() {
                         cmd = Some("pause");
                     }
                     if it.address_expired() && ui.button(tr("Refresh download address…")).clicked() {
