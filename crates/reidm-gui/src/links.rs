@@ -17,6 +17,12 @@ pub fn enabled() -> Option<bool> {
     imp::enabled()
 }
 
+/// Name this program in the entry when the one it names isn't there any more.
+pub fn mend() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    imp::mend();
+}
+
 /// Turn it on or off.
 pub fn set(on: bool) -> Result<(), String> {
     if reidm_core::portable_dir().is_some() {
@@ -105,7 +111,7 @@ mod mimeapps {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use super::mimeapps;
-    use crate::autostart::{desktop_exec, program, write_or_remove};
+    use crate::autostart::{desktop_exec, exec_of, program, program_in, write_or_remove};
     use std::path::PathBuf;
 
     fn dir(var: &str, home: &str) -> Option<PathBuf> {
@@ -119,6 +125,15 @@ mod imp {
     pub fn enabled() -> Option<bool> {
         let (entry, list) = files()?;
         Some(entry.is_file() && std::fs::read_to_string(list).is_ok_and(|t| mimeapps::first(&t)))
+    }
+
+    /// As [`crate::autostart::mend`], for the entry that opens links.
+    pub fn mend() {
+        let Some((entry, _)) = files() else { return };
+        let dead = std::fs::read_to_string(entry).ok().and_then(|t| exec_of(&t)).and_then(|c| program_in(&c)).is_some_and(|p| p.is_absolute() && !p.exists());
+        if dead && enabled() == Some(true) {
+            let _ = set(true);
+        }
     }
 
     pub fn set(on: bool) -> Result<(), String> {

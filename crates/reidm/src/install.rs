@@ -113,7 +113,11 @@ fn reidm_manifest(host_path: &Path, firefox: bool) -> serde_json::Value {
 fn host_binary() -> Result<PathBuf> {
     // Resolved first, so a `reidm` symlinked onto the PATH still finds the host beside the real
     // binary (inside reIDM.app, on macOS).
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = reidm_core::this_program()?.canonicalize()?;
+    // Opened inside a ZIP, Windows runs a copy in a temporary folder, which is gone when it ends.
+    if cfg!(windows) && std::env::temp_dir().canonicalize().is_ok_and(|t| exe.starts_with(t)) {
+        anyhow::bail!("reIDM runs from a temporary folder, so the browsers aren't told of it: unpack the ZIP first, or use the installer");
+    }
     let name = if cfg!(windows) { "reidm-host.exe" } else { "reidm-host" };
     let p = exe.with_file_name(name);
     p.canonicalize().map(plain_path).with_context(|| format!("{} not found next to reidm", p.display()))
@@ -610,7 +614,7 @@ pub fn log_changes(r: Result<Vec<String>>) {
 /// in the app bundle's resources on macOS, under `/usr/share` on Linux, or the source tree when
 /// running a development build from the build directory.
 pub fn bundled_extension_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = reidm_core::this_program().ok()?.canonicalize().ok()?;
     let bin = exe.parent()?.to_path_buf();
     let mut candidates = vec![
         bin.join("extension"),

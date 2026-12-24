@@ -156,6 +156,9 @@ pub struct App {
     /// The window can't be hidden: Wayland has no way to, and ignores being asked.
     stays_put: bool,
     was_minimized: bool,
+    /// Windows: frames until the window, shown again, is asked to come to the front.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    forward: u8,
     /// The window's button in the taskbar or dock, which shows the progress as well.
     taskbar: Option<crate::taskbar::Taskbar>,
     /// The title last given to the window.
@@ -310,6 +313,7 @@ impl App {
             hidden: false,
             stays_put: false,
             was_minimized: false,
+            forward: 0,
             taskbar: None,
             title: "reIDM".into(),
             desktop_dark: None,

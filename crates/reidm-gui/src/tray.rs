@@ -17,6 +17,7 @@ use crate::i18n::{tr, trf};
 use crate::prefs::TrayLook;
 use crate::when_done::Action;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -143,6 +144,8 @@ pub struct Tray {
     resume: MenuItem,
     commands: Receiver<Command>,
     shown: Option<State>,
+    /// When the tooltip was last set.
+    tip_at: Option<Instant>,
     pub look: TrayLook,
 }
 
@@ -213,7 +216,7 @@ impl Tray {
         #[cfg(not(target_os = "macos"))]
         let icon = icon.with_icon(image);
         let icon = icon.build().map_err(|e| e.to_string())?;
-        Ok(Tray { _icon: icon, limiter, when_menu, when, pause, resume, commands, shown: None, look })
+        Ok(Tray { _icon: icon, limiter, when_menu, when, pause, resume, commands, shown: None, tip_at: None, look })
     }
 
     /// What was chosen in the menu since the last look.
@@ -221,12 +224,23 @@ impl Tray {
         self.commands.try_iter().collect()
     }
 
-    /// Bring the tooltip and menu up to date; nothing happens when nothing changed.
-    pub fn show_state(&mut self, s: &State) {
-        if self.shown.as_ref() == Some(s) {
-            return;
+    /// Bring the tooltip and menu up to date; nothing happens when nothing changed. How long until the rest
+    /// can follow, when the tooltip is too new to be set again: on Windows Explorer answers for each, and a
+    /// busy one holds the window up.
+    pub fn show_state(&mut self, s: &State) -> Option<Duration> {
+        let mut s = s.clone();
+        let old = self.shown.as_ref().map(|o| o.tooltip.clone());
+        let wait = tip_waits(self.tip_at, Instant::now()).filter(|_| old.as_ref().is_some_and(|o| *o != s.tooltip));
+        if let (Some(_), Some(old)) = (wait, &old) {
+            s.tooltip.clone_from(old);
         }
-        let _ = self._icon.set_tooltip(Some(&s.tooltip));
+        if self.shown.as_ref() == Some(&s) {
+            return wait;
+        }
+        if old.as_ref() != Some(&s.tooltip) {
+            let _ = self._icon.set_tooltip(Some(&s.tooltip));
+            self.tip_at = Some(Instant::now());
+        }
         match &s.limiter {
             Some((on, rate)) => {
                 self.limiter.set_enabled(true);
@@ -241,8 +255,16 @@ impl Tray {
         }
         self.pause.set_enabled(s.can_pause);
         self.resume.set_enabled(s.can_resume);
-        self.shown = Some(s.clone());
+        self.shown = Some(s);
+        wait
     }
+}
+
+/// How often the tooltip is set at most.
+const TIP_EVERY: Duration = Duration::from_secs(5);
+
+fn tip_waits(last: Option<Instant>, now: Instant) -> Option<Duration> {
+    last.and_then(|t| (t + TIP_EVERY).checked_duration_since(now)).filter(|d| !d.is_zero())
 }
 
 impl Drop for Tray {
@@ -278,6 +300,14 @@ fn install_handlers(tx: Sender<Command>, ctx: egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tooltip_is_set_every_five_seconds_at_most() {
+        let t = Instant::now();
+        assert_eq!(tip_waits(None, t), None);
+        assert_eq!(tip_waits(Some(t), t + Duration::from_secs(2)), Some(Duration::from_secs(3)));
+        assert_eq!(tip_waits(Some(t), t + Duration::from_secs(5)), None);
+    }
 
     #[test]
     fn every_command_survives_its_menu_id() {

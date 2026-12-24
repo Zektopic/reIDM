@@ -564,6 +564,18 @@ fn a_long_file_name_ends_where_its_column_does() {
     assert!(drawn.right() <= size.left(), "the name reaches {} and the next column begins at {}", drawn.right(), size.left());
 }
 
+/// On Windows the toolkit's way to the front is a press of Alt that every program sees.
+#[test]
+fn coming_back_from_the_tray_presses_no_key() {
+    let mut w = Window::new(four());
+    w.app.hidden = true;
+    let ctx = w.ctx.clone();
+    w.app.show_window(&ctx);
+    w.frame(Vec::new());
+    assert!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Visible(true))));
+    assert_eq!(w.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), !cfg!(windows));
+}
+
 /// A clipboard whose program takes its time.
 struct Slow(&'static str, Duration);
 

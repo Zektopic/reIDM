@@ -104,12 +104,20 @@ fn main() -> eframe::Result<()> {
             if let Err(e) = opened::hand_over(&reidm_core::default_data_dir(), &opened) {
                 eprintln!("reIDM: its window is open already, and could not be given what to add: {e}");
             }
+            taskbar::let_others_come_forward();
             if let Err(e) = api::show_open_window() {
                 eprintln!("reIDM: its window is open already, and could not be brought forward: {e}");
             }
             return Ok(());
         }
     };
+
+    if reidm_core::portable_dir().is_none() {
+        std::thread::spawn(|| {
+            autostart::mend();
+            links::mend();
+        });
+    }
 
     let dark = args.iter().any(|a| a == "--dark");
     // Drawn without the graphics card: chosen in Options, or once with `--software` for a window
