@@ -1161,6 +1161,19 @@ async fn a_checksum_is_checked_and_a_mismatch_keeps_the_file() {
     assert_eq!(srv.cfg.ranges.lock().unwrap().len(), asked, "nothing was downloaded again");
     assert_eq!(std::fs::read(dl.join("bad.bin")).unwrap(), data);
 
+    // Fetched again, from a server that has something else by now: the right one stays, the other is beside it.
+    let other = body(500 << 10, 22);
+    srv.cfg.files.lock().unwrap().insert("/good.bin".into(), other.clone());
+    m.restart(good).await.unwrap();
+    wait_until("fetched again", || matches!(state(&m, good), Status::Done | Status::Failed(_)));
+    assert!(matches!(state(&m, good), Status::Failed(w) if w.contains("another file now")), "{:?}", state(&m, good));
+    assert_eq!(std::fs::read(dl.join("good.bin")).unwrap(), data);
+    assert_eq!(std::fs::read(dl.join("good.bin.wrong-checksum")).unwrap(), other);
+    // And Resume finds that one to be what it should be.
+    m.resume(good).unwrap();
+    wait_until("checked", || matches!(state(&m, good), Status::Done | Status::Failed(_)));
+    assert_eq!(state(&m, good), Status::Done);
+
     // On demand, for Properties.
     assert_eq!(m.checksum_of(good, reidm_core::checksum::Algo::Sha256).await.unwrap(), sha);
     // A video or a torrent can't be given one.

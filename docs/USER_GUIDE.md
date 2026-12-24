@@ -160,6 +160,8 @@ The dialog fills itself with whatever links are on the clipboard when it opens.
   file is checked against it; a mismatch shows *Checksum mismatch* and keeps the file. **Resume**
   checks the file again without downloading it (for when the expected value was wrong);
   **Restart** downloads it again.
+  A finished file that is the right one isn't replaced by a wrong one when it is downloaded again: the new one is kept
+  beside it as *name.wrong-checksum*.
 
 **Drag and drop** onto the window: a `.torrent` file opens *Add torrent*; a `.txt` list of
 addresses is imported; a link saved as a shortcut (`.url` on Windows,
@@ -283,7 +285,9 @@ next recording.
 ## While a download runs
 
 Every download is split into parts fetched in parallel — 8 connections by default, up to 32. When
-a connection finishes its part early, it takes over half of whatever part has the most left. A
+a connection finishes its part early, it takes over half of whatever part has the most left. One that has come nearly to
+a standstill while the others were fast is replaced by a new one, which goes on where it was: at most three times, not
+while a speed limit applies, and the old one stays if the server refuses the new. A
 server that refuses extra connections just ends up with fewer; the download carries on — and
 reIDM remembers it: the next download from that server opens only as many connections as worked,
 for two weeks, rather than being refused again. A server that is too busy for anyone for a moment

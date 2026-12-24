@@ -93,6 +93,16 @@ const MIN_PIECE: u64 = 256 << 10;
 /// A connection writes what it holds after this long, however little: a slow download should
 /// still show progress.
 const WRITE_AT_LEAST_EVERY: Duration = Duration::from_secs(1);
+/// How long a connection's pace is measured over.
+const PACE_OVER: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(5) };
+/// How long what the other connections brought still says what the server and the line can do.
+const PACE_HOLDS: Duration = Duration::from_secs(30);
+/// Slower than this a connection may be crawling, in bytes per second; at more it never is.
+const CRAWLS: u64 = 100 << 10;
+/// How many of those are replaced in one run of a download.
+const MOST_REPLACED: u32 = 3;
+/// How long the server may take to answer in place of one.
+const REPLACE_WITHIN: Duration = Duration::from_secs(10);
 /// How often a running download's progress is made durable and recorded.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(3);
 /// How often a download that has lost connections (a flaky line, a server that refused one
@@ -574,6 +584,39 @@ struct Plan {
     both: bool,
     /// Where a player waits for bytes that nobody has fetched yet (see `play`).
     wanted: Option<u64>,
+    /// What connections have brought lately, in bytes per second: when, for which range, how much.
+    paces: Vec<(Instant, usize, u64)>,
+    /// The fastest any was in this run, over [`PACE_OVER`].
+    best: u64,
+    /// Crawling connections replaced in this run.
+    replaced: u32,
+}
+
+/// How fast a connection brings its bytes, by the time spent waiting for the server and nothing else.
+/// The speed limit and a slow disk hold a connection up just the same, and a new one wouldn't help.
+#[derive(Default)]
+struct Pace {
+    waited: Duration,
+    got: u64,
+    /// How many times in a row it was slow.
+    slow: u32,
+}
+
+impl Pace {
+    fn rate(&self) -> u64 {
+        (self.got as f64 / self.waited.as_secs_f64().max(0.001)) as u64
+    }
+
+    /// Its bytes per second, once it was waited for long enough to say.
+    fn add(&mut self, waited: Duration, got: u64) -> Option<u64> {
+        self.waited += waited;
+        self.got += got;
+        (self.waited >= PACE_OVER).then(|| {
+            let r = self.rate();
+            (self.waited, self.got) = (Duration::ZERO, 0);
+            r
+        })
+    }
 }
 
 /// One connection being served, counted in its [`Plan`] until dropped.
@@ -617,6 +660,33 @@ impl Plan {
     /// Whether one more connection is to stop, those already stopping aside.
     fn one_too_many(&self) -> bool {
         self.workers.saturating_sub(self.leaving) > self.target.max(1)
+    }
+
+    /// Note that the connection with range `idx` brings `rate` bytes per second.
+    fn paced(&mut self, idx: usize, rate: u64) {
+        self.paces.retain(|(at, i, _)| *i != idx && at.elapsed() < PACE_HOLDS);
+        self.paces.push((Instant::now(), idx, rate));
+    }
+
+    /// Whether the connection with range `idx` crawls while the server and the line can do better, so
+    /// that a new one in its place is worth its cost. Where many are at work, the others take over what a
+    /// slow one has left, down to a last piece too small to split: that piece counts, when it takes more
+    /// than ten seconds and the others were four times as fast. One alone is compared with itself: under
+    /// a twentieth of its best, six times in a row. A line that is slow is so for all, and at all times.
+    fn crawls(&self, idx: usize, rate: u64, slow: &mut u32) -> bool {
+        let s = &self.segs[idx];
+        if self.replaced >= MOST_REPLACED || rate >= CRAWLS || s.end == u64::MAX {
+            *slow = 0;
+            return false;
+        }
+        let left = (s.end + 1).saturating_sub(s.start + s.done + s.claimed);
+        let mut others: Vec<u64> = self.paces.iter().filter(|(at, i, _)| *i != idx && at.elapsed() < PACE_HOLDS).map(|p| p.2).collect();
+        if !others.is_empty() && (left < 2 * MIN_PIECE || self.workers == 1) {
+            others.sort_unstable();
+            return left / rate.max(1) > 10 && rate.saturating_mul(4) < others[others.len() / 2];
+        }
+        *slow = if self.workers == 1 && rate.saturating_mul(20) < self.best { *slow + 1 } else { 0 };
+        *slow >= 6
     }
 }
 
@@ -4010,6 +4080,9 @@ impl Manager {
             let it = it.or(removed.as_ref().map(|(i, _)| i)).ok_or_else(|| anyhow!("vanished"))?;
             (it.path.clone(), it.replace, it.request.url.clone(), it.request.referer.clone())
         };
+        if replace {
+            self.keep_the_right_one(id, part, &dest).await?;
+        }
         let mut src = part.to_path_buf();
         let placed = loop {
             if let Some(d) = dest.parent() {
@@ -4396,10 +4469,27 @@ impl Manager {
         let write_batch = ctx.opts.write_buffer_kib << 10;
         let idle = tokio::time::sleep(idle_limit);
         tokio::pin!(idle);
+        let (mut pace, mut paced, mut silent) = (Pace::default(), None, false);
         let outcome: Result<End> = loop {
+            if let Some(rate) = paced.take() {
+                if self.is_crawling(idx, ctx, rate, &mut pace) {
+                    // What is here first: the new one begins after it.
+                    if let Err(e) = self.write_out(idx, ctx, &mut buf).await {
+                        break Err(e);
+                    }
+                    if let Some(new) = self.in_its_place(idx, ctx).await {
+                        tracing::info!("download {}: a connection that crawled ({}/s) is replaced", ctx.id, human(rate));
+                        stream = new.bytes_stream();
+                        (pace, silent) = (Pace::default(), false);
+                    }
+                }
+            }
             // From here on it is the server's time, not that of the speed limit or the disk, which
             // can be longer than a server may stay silent.
-            idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
+            if !silent {
+                idle.as_mut().reset(tokio::time::Instant::now() + idle_limit);
+            }
+            let asked = Instant::now();
             let chunk = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break Ok(End::Cancelled),
@@ -4407,9 +4497,13 @@ impl Manager {
                 c = stream.next() => match c {
                     None => break Ok(End::Body),
                     Some(Err(e)) => break Err(Trouble::broken(&ctx.url, e).into()),
-                    Some(Ok(c)) => c,
+                    Some(Ok(c)) => Some(c),
                 },
+                _ = tokio::time::sleep(PACE_OVER) => None,
             };
+            paced = pace.add(asked.elapsed(), chunk.as_ref().map_or(0, |c| c.len() as u64));
+            silent = chunk.is_none();
+            let Some(chunk) = chunk else { continue };
             let want = chunk.len() as u64;
             // Pace first, then claim: the claim should cover a write, not a wait.
             ctx.live.limiter.take(want, cancel.cancelled()).await;
@@ -4459,6 +4553,10 @@ impl Manager {
                 }
             }
         };
+        // A range fetched too quickly to be measured says the most.
+        if pace.got >= 64 << 10 {
+            ctx.live.plan.lock().unwrap().paced(idx, pace.rate());
+        }
         // What arrived is good data however the response ended: keep it.
         let written = self.write_out(idx, ctx, &mut buf).await;
         if written.is_err() && matches!(outcome, Ok(End::Shed)) {
@@ -4488,6 +4586,49 @@ impl Manager {
             return Err(Trouble::Quiet(format!("the connection closed early ({} bytes missing)", s.end + 1 - (s.start + s.done))).into());
         }
         Ok(())
+    }
+
+    /// Take note of a connection's pace, and say whether it is to be replaced (see [`Plan::crawls`]). Not
+    /// while a speed limit applies, and not where that would be one connection more than the server allows.
+    fn is_crawling(&self, idx: usize, ctx: &RunCtx, rate: u64, pace: &mut Pace) -> bool {
+        let limited = [Some(&ctx.live.limiter), ctx.live.queue_limiter.as_ref(), Some(&self.0.limiter)].into_iter().flatten().any(|l| l.rate() > 0);
+        let allowed = hosts::host_of(&ctx.url).and_then(|h| self.0.hosts.limit(&h));
+        let mut p = ctx.live.plan.lock().unwrap();
+        p.paced(idx, rate);
+        p.best = p.best.max(rate);
+        if !ctx.resumable || limited || allowed.is_some_and(|n| p.workers >= n) || !p.crawls(idx, rate, &mut pace.slow) {
+            return false;
+        }
+        p.replaced += 1;
+        true
+    }
+
+    /// A new answer for what is left of range `idx`, to go on with in place of one that crawls. That one is
+    /// kept until this one is there: a server that refuses, or answers with anything but those very bytes,
+    /// isn't asked again, and the old connection goes on as slowly as it did.
+    async fn in_its_place(&self, idx: usize, ctx: &RunCtx) -> Option<reqwest::Response> {
+        let (from, end) = {
+            let p = ctx.live.plan.lock().unwrap();
+            (p.segs[idx].start + p.segs[idx].done, p.segs[idx].end)
+        };
+        let mut extra = vec![(header::RANGE, format!("bytes={from}-{end}"))];
+        extra.extend(ctx.validator.iter().map(|v| (header::IF_RANGE, v.clone())));
+        let http = self.http();
+        let r = tokio::select! {
+            r = Self::answer(&ctx.url, REPLACE_WITHIN, ctx.ask.send(&http, &extra)) => r.map_err(anyhow::Error::from).and_then(|r| Ok(accepted(r)?)),
+            _ = ctx.live.cancel.cancelled() => return None,
+        };
+        let same = |r: &reqwest::Response| {
+            let part = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range);
+            r.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                && part.is_some_and(|(a, b, total)| a == from && b >= from && total.is_none_or(|t| ctx.size == Some(t)))
+                && ctx.other_version(r.headers()).is_none()
+        };
+        let new = r.ok().filter(same);
+        if new.is_none() {
+            ctx.live.plan.lock().unwrap().replaced = MOST_REPLACED;
+        }
+        new
     }
 
     /// Write what a connection has collected to its place in the part file, and count it as
@@ -4944,6 +5085,147 @@ mod tests {
         assert!(std::fs::read(&it.path).unwrap() == data);
         assert_eq!(srv.count(), 2, "one look and one transfer: the server was never at fault");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 4 MB in `connections` ranges from a server that sends the third request (the first is the look) as
+    /// `slowly` does; what it was asked, and how the download ended.
+    async fn with_a_slow_one(name: &str, connections: usize, patch: SettingsPatch, before: impl Fn(&Manager), slowly: impl Fn(&http_server::Asked, &[u8], &mut std::net::TcpStream, usize) -> bool + Send + Sync + 'static) -> (usize, Duration) {
+        let data: Vec<u8> = (0..4u32 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let srv = http_server::http(move |a, n, s| {
+            if !slowly(a, &sent, s, n) {
+                http_server::ranged(a, s, &sent);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("reidm-crawl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Manager::open(&dir.join("data"), dir.join("dl"), connections).unwrap();
+        m.update_settings(patch).unwrap();
+        before(&m);
+        let at = Instant::now();
+        let id = m.add(Request { url: srv.url("/f.bin"), dir: Some(dir.join("dl")), ..Default::default() }).unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while !matches!(m.get(id).unwrap().status, Status::Done | Status::Failed(_)) {
+            assert!(Instant::now() < end, "still {:?}", m.get(id).unwrap());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let it = m.get(id).unwrap();
+        assert_eq!(it.status, Status::Done);
+        assert!(std::fs::read(&it.path).unwrap() == data);
+        let _ = std::fs::remove_dir_all(&dir);
+        (srv.count(), at.elapsed())
+    }
+
+    /// Send the range asked for a little at a time, until `over`.
+    fn trickle(a: &http_server::Asked, data: &[u8], s: &mut std::net::TcpStream, bytes: usize, over: impl Fn(usize) -> bool) {
+        let (from, to) = a.range().unwrap();
+        let to = to.unwrap_or(data.len() - 1);
+        let _ = s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len(), to - from + 1).as_bytes());
+        let mut at = from;
+        while at <= to {
+            let n = if over(at - from) { to + 1 - at } else { bytes.min(to + 1 - at) };
+            if s.write_all(&data[at..at + n]).is_err() {
+                return;
+            }
+            at += n;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_crawls_at_the_end_is_replaced() {
+        let slow = |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| n == 3 && { trickle(a, d, s, 50, |_| false); true };
+        let (asked, took) = with_a_slow_one("end", 8, Default::default(), |_| (), slow).await;
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(asked <= 1 + 8 + 4, "asked {asked} times: ranges split, and one replaced");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_alone_that_has_come_to_a_crawl_is_replaced() {
+        // Fast for a while, in pieces that can be measured, then nearly nothing.
+        let slow = |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| n == 1 && {
+            let (from, _) = a.range().unwrap();
+            let _ = s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", d.len() - 1, d.len(), d.len() - from).as_bytes());
+            for (i, c) in d[from..].chunks(100_000).enumerate() {
+                for c in c.chunks(if i < 20 { 100_000 } else { 20 }) {
+                    if s.write_all(c).is_err() {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }
+            true
+        };
+        let (asked, took) = with_a_slow_one("alone", 1, Default::default(), |_| (), slow).await;
+        assert!(asked == 3 && took < Duration::from_secs(30), "{asked} requests in {took:?}");
+    }
+
+    /// The server gives no connection more than it said, and a new one in place of the slow one is one more
+    /// for a moment: the slow one is all there is, and stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crawling_connection_stays_where_the_server_refuses_another() {
+        let (refused, at) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(u64::MAX)));
+        let once = refused.clone();
+        let slow = move |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| match n {
+            2 => {
+                let from = a.range().unwrap().0;
+                trickle(a, d, s, 50, |sent| {
+                    at.store((from + sent) as u64, Ordering::SeqCst);
+                    refused.load(Ordering::SeqCst)
+                });
+                true
+            }
+            // What the slow one is to send next: the others begin elsewhere.
+            _ if a.range().is_some_and(|(from, _)| (from as u64).abs_diff(at.load(Ordering::SeqCst)) < 5000) => {
+                assert!(!refused.load(Ordering::SeqCst), "asked once and no more");
+                refused.store(true, Ordering::SeqCst);
+                http_server::reply(s, "503 Service Unavailable", "", b"");
+                true
+            }
+            _ => false,
+        };
+        let (_, took) = with_a_slow_one("refused", 2, Default::default(), |_| (), slow).await;
+        assert!(once.load(Ordering::SeqCst), "it was tried");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    /// A limit the user set, a slow disk and a server that is known to allow no more: nothing is replaced.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_isnt_the_servers_fault_replaces_no_connection() {
+        let limit = SettingsPatch { speed_limit: Some(400_000), limit_enabled: Some(true), ..Default::default() };
+        assert_eq!(with_a_slow_one("limit", 1, limit, |_| (), |_, _, _, _| false).await.0, 2);
+        let slow_disk = |m: &Manager| m.0.faults.stall_next.store(6000, Ordering::SeqCst);
+        assert_eq!(with_a_slow_one("disk", 1, Default::default(), slow_disk, |_, _, _, _| false).await.0, 2);
+        // A line that is slow from beginning to end.
+        let all_slow = |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| n > 0 && { trickle(a, d, s, 4000, |sent| sent > 400_000); true };
+        assert_eq!(with_a_slow_one("line", 1, Default::default(), |_| (), all_slow).await.0, 2);
+        let known = |m: &Manager| m.0.hosts.learn("127.0.0.1", 1);
+        let slow = |a: &http_server::Asked, d: &[u8], s: &mut std::net::TcpStream, n: usize| n == 1 && { trickle(a, d, s, 300_000, |sent| !(2_000_000..2_002_000).contains(&sent)); true };
+        assert_eq!(with_a_slow_one("known", 1, Default::default(), known, slow).await.0, 2);
+    }
+
+    #[test]
+    fn a_connection_crawls_only_where_others_dont() {
+        let mut p = Plan { segs: vec![Segment::new(0, 399_999), Segment::new(400_000, 800_000)], workers: 1, ..Default::default() };
+        let mut slow = 0;
+        assert!(!p.crawls(0, 2000, &mut slow), "nothing to compare it with");
+        p.paced(1, 7000);
+        assert!(!p.crawls(0, 2000, &mut slow), "a slow line, uneven");
+        p.paced(1, 5_000_000);
+        assert!(p.crawls(0, 2000, &mut slow));
+        assert!(!p.crawls(0, 60_000, &mut slow), "done in seconds");
+        assert!(p.crawls(0, 0, &mut slow), "nothing comes at all");
+        p.segs[0].end = 90_000_000;
+        p.workers = 3;
+        assert!(!p.crawls(0, 2000, &mut slow), "the others take over what it has left");
+        p.workers = 1;
+        p.replaced = MOST_REPLACED;
+        assert!(!p.crawls(0, 2000, &mut slow), "enough is enough");
+        (p.replaced, p.best) = (0, 5_000_000);
+        p.paces.clear();
+        assert_eq!((0..7).map(|_| p.crawls(0, 2000, &mut slow)).collect::<Vec<_>>(), [false, false, false, false, false, true, true]);
+        assert!(!p.crawls(0, 90_000, &mut slow.clone()) || p.best / 20 > 90_000);
+        assert!(!p.crawls(0, 300_000, &mut slow) && slow == 0, "it has caught itself");
     }
 
     #[tokio::test(flavor = "multi_thread")]
