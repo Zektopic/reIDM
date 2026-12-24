@@ -3712,6 +3712,9 @@ impl Manager {
         // Dropping the response closes the connection, so a server that ignored the range and
         // started sending the whole file is not read any further.
         drop(r);
+        if shared::is_drives_page(&url, content_type.as_deref(), filename.is_some(), size) {
+            bail!("Google Drive answers with a page instead of the file: too many people have downloaded it lately (it can take a day until it is given out again), or it isn't shared with everybody. Its address in the browser says which");
+        }
         Ok(Probe { size, resumable: partial && size.is_some(), filename, etag, last_modified, content_type, encoding, agent: None, url })
     }
 

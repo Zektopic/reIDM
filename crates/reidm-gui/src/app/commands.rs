@@ -378,8 +378,8 @@ impl App {
     }
 
     /// Files of a whole folder, each into its folder.
-    pub(super) fn queue_files(&mut self, files: Vec<(String, String)>, later: bool, into: Option<u32>, dir: Option<String>) {
-        let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder)| serde_json::json!({ "url": url, "folder": folder })).collect();
+    pub(super) fn queue_files(&mut self, files: Vec<(String, String, String)>, later: bool, into: Option<u32>, dir: Option<String>) {
+        let items: Vec<serde_json::Value> = files.into_iter().map(|(url, folder, name)| serde_json::json!({ "url": url, "folder": folder, "filename": name })).collect();
         self.queue_batch(serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": into }), later, None);
     }
 
@@ -613,12 +613,13 @@ impl App {
     pub(super) fn start_grab(&mut self) {
         let url = self.grab.url.trim().to_string();
         let ftp = reidm_core::ftp::is_ftp(&url);
+        let folder = ftp || reidm_core::shared::drive_folder(&url).is_some();
         if !url.starts_with("http://") && !url.starts_with("https://") && !ftp {
             self.grab.error = Some("Enter an http or https page address, or an ftp folder".into());
             return;
         }
-        // An FTP server has no pages, only folders.
-        self.grab.whole |= ftp;
+        // An FTP server has no pages, only folders; nor is Google Drive's a page with links in it.
+        self.grab.whole |= folder;
         self.grab.note = None;
         if self.grab.whole {
             self.grab.rx = Some(self.client.folder_async(&url));

@@ -710,8 +710,13 @@ what you don't want before you download.
 It looks at nothing above the address you give, nor on another site, whatever the page links to. It
 goes ten folders deep and stops at 10,000 files, 2,000 folders or two and a half minutes; when that cuts
 something off, or a folder can't be read or shows a page of its own, a line above the list says so. The
-sizes are the server's own, often rounded. Folder pages that scripts draw, and Google Drive or other
-cloud folders, are not lists of this kind.
+sizes are the server's own, often rounded. Folder pages that scripts draw, and most cloud folders, are not lists
+of this kind.
+
+**A folder on Google Drive** that is shared with everybody who has the link is taken the same way: paste its address
+(`https://drive.google.com/drive/folders/…`). Google's documents, sheets and slides come as Word, Excel and
+PowerPoint files. Sizes aren't given. A folder that needs a sign-in isn't read, and Google gives a file that many
+people have downloaded only the next day; reIDM then says so rather than save the page about it.
 
 ## Links from the browser
 

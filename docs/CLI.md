@@ -33,7 +33,7 @@ reidm <command> [options]
 | [`queue`](#queue) | yes | list, start, stop, make, change or delete queues; move a download into one |
 | [`when-done`](#when-done) | yes | sleep, hibernate, shut down or quit once every download is done |
 | [`grab`](#grab) | only with `--add` | find the files a web page links to |
-| [`folder`](#folder) | yes | a whole "Index of" page or FTP folder, with the folders in it |
+| [`folder`](#folder) | yes | a whole "Index of" page, FTP folder or public Google Drive folder, with the folders in it |
 | [`extension`](#extension) | no | print the browser extension's folder |
 | [`ui`](#ui) | starts it | open the web view |
 | [`model`](#model) | yes | download an AI model from Hugging Face |
@@ -768,7 +768,8 @@ that need you signed in, show little; the browser extension's *Resource grabber*
 reidm folder URL [--depth N] [--add] [--dir DIR] [--later] [--queue QUEUE]
 ```
 
-A whole folder: a server's "Index of" page, or an `ftp://` or `ftps://` address. Lists every file in it and
+A whole folder: a server's "Index of" page, an `ftp://` or `ftps://` address, or a Google Drive folder shared with
+everybody who has the link. Lists every file in it and
 in the folders below, and with `--add` downloads them into the same folders inside `--dir` (or reIDM's
 download folder). It never looks above the address or on another site.
 

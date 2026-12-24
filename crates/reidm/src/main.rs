@@ -551,7 +551,7 @@ enum Cmd {
         #[arg(long)]
         add: bool,
     },
-    /// A whole folder, from a server's "Index of" page or an ftp:// address: list the files in it and
+    /// A whole folder, from a server's "Index of" page, an ftp:// address or a public folder of Google Drive's: list the files in it and
     /// in its folders, or download them into the same folders.
     Folder {
         /// The folder's address.
@@ -2404,7 +2404,7 @@ async fn main() -> Result<()> {
                 eprintln!("these are not all of them: {why}");
             }
             if add && !f.files.is_empty() {
-                let items: Vec<serde_json::Value> = f.files.iter().map(|x| serde_json::json!({ "url": x.url, "folder": x.folder })).collect();
+                let items: Vec<serde_json::Value> = f.files.iter().map(|x| serde_json::json!({ "url": x.url, "folder": x.folder, "filename": x.filename })).collect();
                 // Where this command was given, not where the service runs.
                 let dir = dir.map(std::path::absolute).transpose()?;
                 report_batch(&api_post("/api/downloads/batch", serde_json::json!({ "items": items, "dir": dir, "later": later, "queue": queue })).await?);

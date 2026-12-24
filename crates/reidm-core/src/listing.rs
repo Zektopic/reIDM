@@ -5,9 +5,12 @@
 //! children only: an address one name further down on the same server. Links up, to other sites, to
 //! the page's own sorting (`?C=N;O=D`) and names that hold a separator are passed over, so whatever a
 //! page says, nothing outside the folder is fetched and nothing outside the chosen folder is written.
+//!
+//! A public folder of Google Drive's is read the same way, from the page Google gives other sites to
+//! embed. Its entries are known by their numbers; of the page only those and the names are used.
 
 use crate::grabber::{self, Found};
-use crate::{accepted, ftp, sanitize_filename, torrent, AddOptions, AddOutcome, Manager, Request};
+use crate::{accepted, ftp, sanitize_filename, shared, torrent, AddOptions, AddOutcome, Manager, Request};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -154,6 +157,41 @@ fn entries(html: &str, folder: &Url) -> Option<Vec<(Url, Entry)>> {
     Some(list.collect())
 }
 
+/// What Google Drive's page of a folder shows: its title and the entries, a file with the address it is
+/// downloaded from. `None` when it is no such page; with how many entries are neither file nor folder.
+fn drive_entries(html: &str, base: &str) -> Option<(String, Vec<(Url, Entry)>, usize)> {
+    let text = |s: &str| grabber::decode_entities(s).trim().to_string();
+    let between = |s: &str, a: &str, b: &str| s.split_once(a).and_then(|(_, r)| r.split_once(b)).map(|(t, _)| text(t));
+    let (head, list) = html.split_once("class=\"flip-entries\"")?;
+    let title = between(head, "<title>", "</title>")?;
+    let (mut out, mut others) = (Vec::new(), 0);
+    for e in list.split("class=\"flip-entry\"").skip(1) {
+        let read = || {
+            let (href, name) = (between(e, "href=\"", "\"")?, between(e, "class=\"flip-entry-title\">", "</div>")?);
+            if let Some((id, key)) = shared::drive_folder(&href) {
+                return Some((drive_page(base, &id, key.as_deref())?, Entry { name, folder: true, size: None }));
+            }
+            let (url, name) = match shared::exported(&href) {
+                Some((u, ext)) if name.to_lowercase().ends_with(&format!(".{ext}")) => (u, name),
+                Some((u, ext)) => (u, format!("{name}.{ext}")),
+                None => (shared::direct(&href).filter(|u| u.starts_with("https://drive.usercontent.google.com/"))?, name),
+            };
+            Some((Url::parse(&url).ok()?, Entry { name, folder: false, size: None }))
+        };
+        match read().filter(|(_, e)| !e.name.is_empty()) {
+            Some(e) => out.push(e),
+            None => others += 1,
+        }
+    }
+    Some((title, out, others))
+}
+
+fn drive_page(base: &str, id: &str, key: Option<&str>) -> Option<Url> {
+    let mut u = Url::parse(base).ok()?;
+    u.query_pairs_mut().append_pair("id", id).extend_pairs(key.map(|k| ("resourcekey", k)));
+    Some(u)
+}
+
 /// Where a file of a folder goes: `folder` is as [`Found::folder`] gives it, and may come from
 /// anywhere. Every part of it is made one safe name, and one that leads up is refused.
 pub fn folder_under(root: &Path, folder: &str) -> Result<PathBuf> {
@@ -176,6 +214,7 @@ impl Manager {
         let u = Url::parse(start.trim()).context("invalid address")?;
         let depth = depth.unwrap_or(DEPTH).min(MOST_DEPTH);
         match u.scheme() {
+            "http" | "https" if shared::drive_folder(start).is_some() => self.list_drive(shared::DRIVE_FOLDER, start, depth).await,
             "http" | "https" => self.walk(Server::Web, u, depth).await,
             "ftp" | "ftps" => {
                 let mut u = u;
@@ -188,11 +227,20 @@ impl Manager {
         }
     }
 
+    async fn list_drive(&self, base: &str, link: &str, depth: u32) -> Result<FolderFiles> {
+        let (id, key) = shared::drive_folder(link).context("that is no folder of Google Drive's")?;
+        let page = drive_page(base, &id, key.as_deref()).context("invalid address")?;
+        self.walk(Server::Drive(Box::new(Drive { base: base.to_string(), ..Default::default() })), page, depth).await
+    }
+
     async fn walk(&self, mut server: Server, start: Url, depth: u32) -> Result<FolderFiles> {
         let began = Instant::now();
         let (start, first) = self.open_folder(&mut server, &start, None).await?;
         let last = start.path().trim_end_matches('/').rsplit('/').next().map(decoded).unwrap_or_default();
-        let name = sanitize_filename(if plain_name(&last) { &last } else { start.host_str().unwrap_or("folder") });
+        let name = match &server {
+            Server::Drive(d) => sanitize_filename(&d.title),
+            _ => sanitize_filename(if plain_name(&last) { &last } else { start.host_str().unwrap_or("folder") }),
+        };
         let mut out = FolderFiles { name: name.clone(), folders: 1, ..Default::default() };
         // Folders still to look into: the address, where its files go, and how deep it is.
         let mut todo = std::collections::VecDeque::new();
@@ -231,8 +279,12 @@ impl Manager {
                 }
             }
         }
-        if let Server::Ftp(Some(s)) = server {
-            ftp::leave(s).await;
+        match server {
+            Server::Ftp(Some(s)) => ftp::leave(s).await,
+            Server::Drive(d) if d.others > 0 => {
+                out.stopped.get_or_insert(format!("{} entries are neither files nor folders (forms, drawings, shortcuts to what isn't shared)", d.others));
+            }
+            _ => {}
         }
         Ok(out)
     }
@@ -252,6 +304,26 @@ impl Manager {
                     Some((c, e))
                 };
                 Ok((u.clone(), list.into_iter().filter_map(join).collect()))
+            }
+            Server::Drive(d) => {
+                // A folder can hold a shortcut to one above it.
+                if !d.seen.insert(u.to_string()) {
+                    bail!("it was looked into already");
+                }
+                let s = self.settings();
+                let ask = self.asker(&Request { url: u.to_string(), ..Default::default() });
+                let say = |e: anyhow::Error| anyhow!("Google Drive doesn't show this folder; it has to be shared with everybody who has the link ({})", crate::trouble::explain(&e, false, &s.proxy));
+                let r = Self::answer(u.as_str(), s.connect_timeout(), self.ask_for(&ask, &[])).await.and_then(accepted).map_err(|e| say(e.into()))?;
+                if r.url().origin() != u.origin() || r.url().path() != u.path() {
+                    bail!("this folder is only shown to somebody who is signed in to Google: it has to be shared with everybody who has the link");
+                }
+                let html = torrent::read_capped(r, grabber::MAX_PAGE, Duration::from_secs(20), "the page").await?;
+                let (title, list, others) = drive_entries(&String::from_utf8_lossy(&html), &d.base).context("Google Drive's page of this folder isn't what it used to be, and reIDM can't read it")?;
+                if d.title.is_empty() {
+                    d.title = title;
+                }
+                d.others += others;
+                Ok((u.clone(), list))
             }
             Server::Web => {
                 let s = self.settings();
@@ -279,13 +351,14 @@ impl Manager {
     }
 
     /// Add files of a folder, each into its own folder under `dir` (the download folder when
-    /// `None`). They keep the names they have there.
-    pub fn add_folder(&self, files: Vec<(String, String)>, dir: Option<PathBuf>, opts: AddOptions) -> Result<Vec<(String, Result<AddOutcome>)>> {
+    /// `None`). They keep the names they have there: as said, or by their address.
+    pub fn add_folder(&self, files: Vec<(String, String, Option<String>)>, dir: Option<PathBuf>, opts: AddOptions) -> Result<Vec<(String, Result<AddOutcome>)>> {
         let root = dir.unwrap_or_else(|| self.settings().default_dir);
         let reqs = files
             .into_iter()
-            .map(|(url, folder)| {
-                let name = Url::parse(url.trim()).ok().and_then(|u| u.path_segments().and_then(|mut s| s.next_back()).map(decoded)).filter(|n| plain_name(n));
+            .map(|(url, folder, said)| {
+                let said = said.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+                let name = said.or_else(|| Url::parse(url.trim()).ok().and_then(|u| u.path_segments().and_then(|mut s| s.next_back()).map(decoded)).filter(|n| plain_name(n)));
                 Ok(Request { dir: Some(folder_under(&root, &folder)?), filename: name, url, ..Default::default() })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -297,6 +370,18 @@ impl Manager {
 enum Server {
     Web,
     Ftp(Option<ftp::Session>),
+    Drive(Box<Drive>),
+}
+
+#[derive(Default)]
+struct Drive {
+    /// Where a folder's page is; elsewhere only in the tests.
+    base: String,
+    /// The first folder's own name.
+    title: String,
+    seen: std::collections::HashSet<String>,
+    /// Entries that can't be downloaded.
+    others: usize,
 }
 
 #[cfg(test)]
@@ -350,5 +435,63 @@ mod tests {
             assert!(folder_under(root, bad).is_err(), "{bad}");
         }
         assert!(folder_under(root, &"a/".repeat(60)).is_err());
+    }
+
+    fn drive_entry(href: &str, name: &str) -> String {
+        format!("<div class=\"flip-entry\" id=\"entry-x\" tabindex=\"0\" role=\"link\"><div class=\"flip-entry-info\"><a href=\"{href}\" target=\"_blank\"><div class=\"flip-entry-visual\"></div><div class=\"flip-entry-title\">{name}</div></a></div><div class=\"flip-entry-last-modified\"><div>6/25/22</div></div></div>")
+    }
+
+    fn drive_html(title: &str, entries: &str) -> String {
+        format!("<!DOCTYPE html><html><head><title>{title}</title></head><body><div class=\"flip-list-title-header\">TITLE</div><div class=\"flip-entries\">{entries}</div></body></html>")
+    }
+
+    mod http_server {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/http_server.rs"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_public_drive_folder_is_read_with_its_folders() {
+        let dir = |id: &str| format!("https://drive.google.com/drive/folders/{id}");
+        let file = |id: &str| format!("https://drive.google.com/file/d/{id}/view?usp=drive_web&amp;resourcekey=0-k{id}");
+        let top = drive_html("Course &amp; notes", &[
+            drive_entry(&dir("1subfolder"), "../Week 1/a"), drive_entry(&dir("1closed"), "closed"), drive_entry(&file("1fileone"), "one &lt;1&gt;.pdf"),
+            drive_entry("https://docs.google.com/document/d/1docdoc/edit?usp=drive_web", "Plan"), drive_entry("https://docs.google.com/forms/d/1form99/edit", "Survey"),
+            drive_entry("https://evil.example/file/d/1fileone/view", "evil.exe"), drive_entry("javascript:alert(1)", "x"),
+        ].concat());
+        let sub = drive_html("a", &[drive_entry(&file("1filetwo"), "two.zip"), drive_entry(&dir("1topfolder"), "back up")].concat());
+        let srv = http_server::http(move |a, _, s| match a.path.as_str() {
+            "/embed?id=1topfolder" => http_server::reply(s, "200 OK", "Content-Type: text/html\r\n", top.as_bytes()),
+            "/embed?id=1subfolder" => http_server::reply(s, "200 OK", "Content-Type: text/html\r\n", sub.as_bytes()),
+            "/embed?id=1changed" => http_server::reply(s, "200 OK", "Content-Type: text/html\r\n", b"<title>Drive</title><script>"),
+            "/embed?id=1signin" => http_server::reply(s, "302 Found", "Location: /ServiceLogin\r\n", b""),
+            "/ServiceLogin" => http_server::reply(s, "200 OK", "Content-Type: text/html\r\n", b"<title>Sign in</title>"),
+            _ => http_server::reply(s, "404 Not Found", "", b""),
+        });
+        let d = std::env::temp_dir().join(format!("reidm-drive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = Manager::open(&d.join("data"), d.join("dl"), 2).unwrap();
+        let list = |id: &str| { let (m, base, link) = (m.clone(), srv.url("/embed"), dir(id)); async move { m.list_drive(&base, &link, DEPTH).await } };
+        let f = list("1topfolder").await.unwrap();
+        let got: Vec<_> = f.files.iter().map(|f| (f.folder.as_str(), f.filename.as_str(), f.url.as_str())).collect();
+        let at = |id: &str| format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t&resourcekey=0-k{id}");
+        assert_eq!(got, [
+            ("Course & notes", "one <1>.pdf", at("1fileone").as_str()),
+            ("Course & notes", "Plan.docx", "https://docs.google.com/document/d/1docdoc/export?format=docx"),
+            (format!("Course & notes/{}", sanitize_filename("../Week 1/a")).as_str(), "two.zip", at("1filetwo").as_str()),
+        ]);
+        assert!(!f.files[2].folder.contains(".."), "{}", f.files[2].folder);
+        assert!(folder_under(Path::new("/dl"), &f.files[2].folder).unwrap().starts_with("/dl"));
+        assert_eq!((f.folders, f.skipped), (2, 2), "one isn't shared, and one leads back up");
+        assert!(f.stopped.unwrap().starts_with("3 entries"));
+        // Each gets the name it has there, though its address ends in `download`.
+        let added = m.add_folder(vec![(f.files[0].url.clone(), f.files[0].folder.clone(), Some(f.files[0].filename.clone()))], None, AddOptions { later: true, ..Default::default() }).unwrap();
+        let path = m.get(added[0].1.as_ref().unwrap().id).unwrap().path;
+        assert_eq!(path, d.join("dl").join("Course & notes").join(sanitize_filename("one <1>.pdf")));
+
+        for (id, why) in [("1changed", "can't read it"), ("1signin", "signed in"), ("1missing", "shared with everybody")] {
+            let e = list(id).await.unwrap_err().to_string();
+            assert!(e.contains(why), "{id}: {e}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -910,8 +910,8 @@ To download them, send the addresses to [`/api/downloads/batch`](#post-apidownlo
 
 #### `POST /api/folder`
 
-The files of a whole folder (from 0.33): a server's "Index of" page, or an `ftp://` or `ftps://`
-folder, with the folders in it. Nothing is downloaded. `depth` is how many folders further down to go
+The files of a whole folder (from 0.33): a server's "Index of" page, an `ftp://` or `ftps://`
+folder, or a Google Drive folder that is shared with everybody (from 0.34), with the folders in it. Nothing is downloaded. `depth` is how many folders further down to go
 (10 when left out, 20 at most; 0 for this folder alone).
 
 ```json
@@ -932,8 +932,8 @@ folder, with the folders in it. Nothing is downloaded. `depth` is how many folde
 `folder` begins with the folder's own name. `size` is what the list says, often rounded, or `null`.
 `skipped` counts folders that could not be read or show a page of their own, and `stopped` says why
 there may be more files than these. Only addresses below the one given are ever asked for. A page that
-isn't such a list is refused with `400`. To download the files with their folders, send each `url` and
-`folder` as `items` to [`/api/downloads/batch`](#post-apidownloadsbatch).
+isn't such a list is refused with `400`. To download the files with their folders, send each `url`,
+`folder` and `filename` (from 0.34; without it the name is the address's) as `items` to [`/api/downloads/batch`](#post-apidownloadsbatch).
 
 ## Browser-extension endpoints
 

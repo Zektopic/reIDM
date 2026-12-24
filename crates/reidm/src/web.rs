@@ -1967,6 +1967,9 @@ struct BatchItem {
     /// As `POST /api/folder` gives it: `pub/iso`, always inside the folder they are saved to.
     #[serde(default)]
     folder: String,
+    /// The file's name; by its address when left out.
+    #[serde(default)]
+    filename: Option<String>,
 }
 
 /// Queue many URLs at once. Answers per URL, so the caller can say what happened to each.
@@ -2014,7 +2017,7 @@ async fn add_batch(State(app): State<App>, h: HeaderMap, Json(b): Json<BatchBody
         }
     }
     let opts = AddOptions { later, queue, if_exists: b.if_exists, ..Default::default() };
-    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder)).collect(), dir, opts) }).await;
+    let added = blocking(move || if b.items.is_empty() { Ok(mgr.add_many_with(reqs, opts)) } else { mgr.add_folder(b.items.into_iter().map(|i| (i.url, i.folder, i.filename)).collect(), dir, opts) }).await;
     let results: Vec<serde_json::Value> = match added {
         Ok(l) => l
             .into_iter()

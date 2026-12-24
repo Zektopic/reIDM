@@ -91,7 +91,7 @@ pub const COMMON_TYPES: &[&str] = &[
 ];
 
 /// Resolve the HTML entities that turn up inside attribute values.
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
