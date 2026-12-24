@@ -111,13 +111,24 @@ async fn what_changed_meanwhile_is_somebody_elses_and_stays() {
     assert_eq!(m.get(id).unwrap().path, dl.join("a (1).txt"));
 }
 
+/// Finished, and then moved to the place it was to take, which comes a moment later.
+async fn in_place(m: &Manager, id: u64, at: &std::path::Path) -> u64 {
+    ended(m, id).await;
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while m.get(id).unwrap().path != at {
+        assert!(std::time::Instant::now() < end, "still at {}", m.get(id).unwrap().path.display());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn asked_the_download_goes_on_and_any_answer_can_be_given_at_any_time() {
     let (srv, (m, _d, dl)) = (site(), manager("ask"));
     m.update_settings(SettingsPatch { sort_by_category: Some(false), if_exists: Some(IfExists::Ask), ..Default::default() }).unwrap();
     std::fs::write(dl.join("a.txt"), b"old").unwrap();
     // An earlier download's file: once replaced, that one stands for nothing any more.
-    let first = ended(&m, add(&m, srv.url("/a.txt?1"), Some(IfExists::Replace)).unwrap()).await.id;
+    let first = in_place(&m, add(&m, srv.url("/a.txt?1"), Some(IfExists::Replace)).unwrap(), &dl.join("a.txt")).await;
     let ask = |n: u32| add(&m, srv.url(&format!("/a.txt?q={n}")), None).unwrap();
 
     let id = ask(1);
@@ -142,7 +153,7 @@ async fn asked_the_download_goes_on_and_any_answer_can_be_given_at_any_time() {
     let id = m.add_with(Request { url: srv.url("/a.txt?q=4"), ..Default::default() }, AddOptions { later: true, ..Default::default() }).unwrap().id;
     m.answer_existing(id, Answer::Replace).unwrap();
     m.resume(id).unwrap();
-    assert_eq!(ended(&m, id).await.path, dl.join("a.txt"));
+    in_place(&m, id, &dl.join("a.txt")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
