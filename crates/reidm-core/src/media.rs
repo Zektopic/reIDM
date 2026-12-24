@@ -489,7 +489,7 @@ async fn ytdlp_answer(m: &Manager, args: &[&str], url: &str) -> Result<(serde_js
     if let Some(js) = &js {
         cmd.args(["--js-runtimes", js]);
     }
-    let proxy = m.ytdlp_proxy(&data_dir, url);
+    let proxy = m.ytdlp_proxy(&data_dir, url, None);
     if let Some(p) = &proxy {
         cmd.arg("--config-locations").arg(&p.0);
     }
@@ -1658,9 +1658,12 @@ fn proxy_option(proxy: &str) -> String {
 impl Manager {
     /// The `--config-locations` file with the proxy yt-dlp should use for `page`, written into `dir`; none
     /// when yt-dlp should follow the system, as reIDM does.
-    fn ytdlp_proxy(&self, dir: &Path, page: &str) -> Option<ProxyFile> {
+    fn ytdlp_proxy(&self, dir: &Path, page: &str, meter: Option<&crate::meter::Meter>) -> Option<ProxyFile> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let proxy = self.0.settings.lock().unwrap().proxy.for_videos(page)?;
+        let proxy = match meter {
+            Some(m) => m.url.clone(),
+            None => self.0.settings.lock().unwrap().proxy.for_videos(page)?,
+        };
         let path = dir.join(format!("yt-dlp-proxy-{}-{}.conf", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         match write_private(&path, &proxy_option(&proxy)) {
             Ok(()) => Some(ProxyFile(path)),
@@ -2008,7 +2011,9 @@ impl Manager {
             if let Some(p) = cookies.as_ref().or(jar.as_ref().map(|j| &j.0)) {
                 cmd.arg("--cookies").arg(p);
             }
-            let proxy = self.ytdlp_proxy(&private, page.as_str());
+            // What ffmpeg fetches knows no limit but the one on its way.
+            let meter = if media.part.is_some() { self.meter(&live, page.as_str()).await } else { None };
+            let proxy = self.ytdlp_proxy(&private, page.as_str(), meter.as_ref());
             if let Some(p) = &proxy {
                 cmd.arg("--config-locations").arg(&p.0);
             }
@@ -2308,7 +2313,7 @@ impl Manager {
                 break;
             }
             let now_limits = (self.0.settings.lock().unwrap().effective_limit(), live.limiter.rate());
-            // Not a part, which would begin again, and which ffmpeg fetches as fast as it can all the same.
+            // Not a part, which would begin again, and whose limit is on its way: see `meter`.
             if now_limits != limits && started.elapsed() >= RESTART_AT_MOST_EVERY && cut.is_none() && !recording {
                 why_stopped = Some(Ended::Restart);
                 break;
@@ -2339,7 +2344,7 @@ impl Manager {
                         Some(_) => {
                             if cut.is_some() || recording {
                                 cutting = true;
-                                self.set_note(id, Some(if recording { "recording: it is live" } else { "getting that part of the video" }));
+                                self.set_note(id, Some(if recording { "recording: it is live" } else { "getting that part of the video; after a pause it begins again" }));
                             }
                         }
                         None if l.trim() == "REIDM-LIVE True" && saves_a_file => {
@@ -2562,10 +2567,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let m = Manager::open(&dir, dir.join("dl"), 2).unwrap();
         let page = "https://videos.example/1";
-        assert!(m.ytdlp_proxy(&dir, page).is_none(), "the system's proxy: yt-dlp finds it itself");
+        assert!(m.ytdlp_proxy(&dir, page, None).is_none(), "the system's proxy: yt-dlp finds it itself");
         let proxy = crate::Proxy { mode: crate::ProxyMode::Manual, host: "proxy.lan".into(), port: 3128, username: Some("me".into()), password: Some("secret".into()), ..Default::default() };
         m.update_settings(crate::SettingsPatch { proxy: Some(proxy), ..Default::default() }).unwrap();
-        let f = m.ytdlp_proxy(&dir, page).unwrap();
+        let f = m.ytdlp_proxy(&dir, page, None).unwrap();
         assert_eq!(std::fs::read_to_string(&f.0).unwrap(), "--proxy \"http://me:secret@proxy.lan:3128\"\n");
         #[cfg(unix)]
         {

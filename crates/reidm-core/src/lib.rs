@@ -34,6 +34,7 @@ pub mod listing;
 pub mod lists;
 pub mod media;
 pub mod metalink;
+mod meter;
 mod mirrors;
 pub mod network;
 pub mod pages;

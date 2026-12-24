@@ -75,6 +75,7 @@ out=""; home=""; temp=""; prev=""; cookies=""; chapters=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && case "$a" in chapter:*) ;; *) out="$a" ;; esac
   [ "$prev" = "--cookies" ] && cookies="$a"
+  [ "$prev" = "--config-locations" ] && cat "$a" > "$here/config.txt"
   [ "$prev" = "-P" ] && case "$a" in home:*) home="${a#home:}" ;; temp:*) temp="${a#temp:}" ;; chapter:*) chapters="${a#chapter:}" ;; esac
   prev="$a"
 done
@@ -432,15 +433,20 @@ fn with_ffmpeg(tools: &Path) {
 async fn a_part_of_a_video_is_a_download_of_its_own() {
     let (m, dl, tools, _dir) = setup("part", "part");
     with_ffmpeg(&tools);
-    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), ..Default::default() }).unwrap();
+    let direct = reidm_core::Proxy { mode: reidm_core::ProxyMode::None, ..Default::default() };
+    m.update_settings(SettingsPatch { video_subtitles: Some("en".into()), video_sponsorblock: Some(true), proxy: Some(direct), ..Default::default() }).unwrap();
     let id = m.add(part(&dl, "5", "0:15", false)).unwrap();
     // How far ffmpeg is, by its file.
     let it = wait_for(&m, id, |_| m.get(id).is_some_and(|i| i.downloaded == 30_000)).await;
-    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video")), "800 kbit/s for ten seconds");
+    assert_eq!((it.size, it.note.as_deref()), (Some(1_000_000), Some("getting that part of the video; after a pause it begins again")), "800 kbit/s for ten seconds");
     std::fs::write(tools.join("go"), "").unwrap();
     let it = wait_for(&m, id, |s| matches!(s, Status::Done | Status::Failed(_))).await;
     assert_eq!((&it.status, it.path.as_path()), (&Status::Done, dl.join("Clip [abc] 360p 0.05-0.15.mp4").as_path()));
+    // ffmpeg has no limit of its own: it goes through reIDM, with a password that is on no command line.
+    let config = std::fs::read_to_string(tools.join("config.txt")).unwrap();
+    assert!(config.starts_with("--proxy \"http://reidm:") && config.contains("@127.0.0.1:"), "{config}");
     let run = &runs(&tools)[0];
+    assert!(!run.contains("http://reidm:"), "{run}");
     assert_eq!(arg_of(run, "--download-sections").as_deref(), Some("*5.000-15.000"));
     for not in ["--force-keyframes-at-cuts", "--concurrent-fragments", "youtube:formats=dashy", "--sub-langs", "--sponsorblock-remove"] {
         assert!(!run.contains(not), "{not}: {run}");

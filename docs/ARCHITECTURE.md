@@ -468,6 +468,7 @@ What this does and doesn't protect against:
 | `crates/reidm-core/src/stats.rs` | statistics: bytes per day and per site, files finished and failed (`stats.json`) |
 | `crates/reidm-core/src/recording.rs` | *Stop and keep*: ends the recording of something live and makes it the finished file |
 | `crates/reidm-core/src/dial.rs` | connecting to whichever of a server's addresses answers first, for FTP and the meter; the HTTP library races IPv6 and IPv4 by itself |
+| `crates/reidm-core/src/meter.rs` | the speed limit for what ffmpeg fetches: a small proxy on this computer, for one run and with a password of its own |
 | `crates/reidm-core/src/network.rs` | whether the connection is metered, as Windows or NetworkManager says |
 | `crates/reidm-core/src/debrid.rs` | debrid accounts: each service's API for a direct link, its account answer and its hosts list |
 | `crates/reidm-core/src/gallery.rs` | image galleries: gallery-dl fetched and checked, its `--resolve-json` listing read into named files, each added as a download |
