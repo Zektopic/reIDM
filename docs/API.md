@@ -871,7 +871,7 @@ checking in (shown in `/api/status`) — unless the browser marks it as coming f
 window report the extension connected.
 
 ```json
-{ "app": "reIDM", "version": "0.32.0", "extension": "1.14.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
+{ "app": "reIDM", "version": "0.32.0", "extension": "1.15.0", "default_dir": "/home/me/Downloads", "connections": 8, "max_concurrent": 4, "media": true,
   "media_default": true, "refresh_armed": { "id": 7, "name": "big.iso" }, "folders": { "…": "as in GET /api/settings" },
   "recent_folders": [ { "id": 1, "dir": "/data/isos" } ], "queues": [ { "id": 2, "name": "Night" } ] }
 ```

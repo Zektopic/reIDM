@@ -9,6 +9,43 @@ Format: `## YYYY-MM-DD — title (version, PR)`, then **Context**, **Decision**,
 
 ---
 
+## 2026-12-24 — Parts of videos, names, and files only the browser gets (0.33)
+
+**A part of a video.** yt-dlp's `--download-sections` hands the work to ffmpeg, which decides the rest. It can't
+continue, so Pause begins again; it says nothing of how far it is (yt-dlp is quiet, so ffmpeg is too), so the row
+shows the size of its file; it knows no speed limit, so a changed one doesn't restart it. With a SOCKS proxy ffmpeg
+passes the proxy over and connects directly, which somebody behind Tor must not learn afterwards: refused before anything is
+asked. A part that begins after the end gives a file without a picture and exit code 0 (tried with yt-dlp 2026.12.12),
+so reIDM has yt-dlp say the length first and stops it. Subtitles, chapters and SponsorBlock go by the whole
+video's times and are left out. YouTube's `formats=dashy` isn't used for it. The name ends with the times.
+
+**Names.** `output_template` has one table of fields; each is cut (`.80B`) so that the whole stays within 200 bytes.
+yt-dlp replaces what a system refuses in fields itself; reIDM does it for the text, and puts `_` before Windows' device
+names. The template is taken when the download is added, not when it runs: another name halfway would leave the
+pieces behind. The extension's proposed name (the page's title) would always have won, so `/ext/ping` says `video_name`
+and it then sends only a name the user typed. That needs the new extension.
+
+**Nightly.** Same assets and `SHA2-256SUMS`, in yt-dlp's own `yt-dlp-nightly-builds`. The note of which copy is there
+says ` nightly` after the tag, so the other kind counts as out of date at once, both ways, also to an older one.
+
+**Chapters.** Made in the download's work folder and moved beside the finished video. The download's file is the video, so
+*Remove with file* leaves the folder, as with subtitles.
+
+**Refused, but not the browser.** `chrome.downloads.download`, nothing in memory: the design's other way, piping bytes
+through the extension, was not taken. Streams in pieces stay out: only the extension could join them, in memory. It
+is the browser's ordinary request with the user's own sign-in; where that is refused too, or a web page comes instead,
+its download is removed and the link goes to reIDM's list with the reason. `/ext/add` got `check`: `verify` would have
+taken a video's page or a shared file's link for a file. Many links at once are not looked at first, since that would
+ask one site for all of them in the same moment.
+
+**Brotli** has no first bytes to know it by, so a file counts only if the stream ends exactly where the file does.
+`brotli-decompressor` was in the lock file through reqwest already; `brotli` is a dev-dependency, for the test.
+
+**`-movie_timescale 1000`** (B24) goes to every step of yt-dlp that writes the file anew. Tried with ffmpeg 6.1.1: it
+arrives in MP4 and M4A, and MKV, WebM, MP3 and JPG pass it over without a word. An ffmpeg that doesn't know it
+says *Option not found* before it does anything; reIDM goes on without, and remembers until it restarts. Not for a part's own fetch, whose
+errors can't be read; writing the title into it afterwards sets it all the same.
+
 ## 2026-12-24 — Bugs that other download managers had too (0.32)
 
 **Other managers' bugs that reIDM shared** (all-trackers.md, section 1). Each was made to fail first where that is possible on Linux.

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+* **Only a part of a video**: from one time to another, under a video's address in *Add URL*, or
+  `reidm add ADDRESS --from 1:20 --to 3:05`. It may begin some seconds early; *Exactly* (`--exact`) cuts it right
+  there, slowly. Needs ffmpeg.
+* **Names of videos** (Options › Advanced, `reidm options video_name`): a template such as `{artist} - {title}` for every
+  video you give no name yourself, with an example of what comes of it. Also for one download: `--name`.
+* **A video's picture alone** (*Its picture only*, `--picture`), and **its chapters as files** in a folder beside it
+  (`--chapters`): the tracks of an album in one long video, say.
+* **yt-dlp's nightly builds** as a choice (Options › Advanced), for when a site's videos stopped working and the
+  newest release doesn't help. Checked against their published checksums like the releases; switched off, the
+  release comes back.
+* **A file that a site gives only to the browser is downloaded there**: a link given to reIDM by hand is looked at
+  first, and where reIDM is refused (403) the browser takes it, and says so.
+* **A torrent's info hash alone** counts as its magnet link, in *Add torrent*, *Add URL* and `reidm add`. *Add URL* takes
+  magnet links too.
+
+### Fixed
+* A file that a server sends packed with Brotli, though it wasn't asked to, is unpacked, as with gzip.
+* Long MP4s joined by ffmpeg 9.1 or later should no longer go silent after some minutes on Apple's players (not tried on one).
+* Subtitles fetched alone showed 0 B once they were done.
+
 ## 0.32.0
 
 ### Added
