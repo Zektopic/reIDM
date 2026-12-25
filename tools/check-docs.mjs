@@ -107,11 +107,11 @@ const web = read('crates/reidm/src/web.rs');
 const router = web.slice(web.indexOf('pub fn router(')).split('\n}\n')[0];
 const routes = [...router.matchAll(/\.route\("([^"]+)"/g)].map((m) => m[1]);
 if (routes.length < 40) fail(`only ${routes.length} addresses found in web.rs: has its router changed?`);
-const actions = [...(web.match(/const ACTIONS: \[[^\]]*\] = \[([^\]]*)\]/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => `/api/downloads/:id/${m[1]}`);
+const actions = [...(web.match(/const ACTIONS: \[[^\]]*\] = \[([^\]]*)\]/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => `/api/downloads/{id}/${m[1]}`);
 if (!actions.length) fail('no actions found in web.rs: has ACTIONS changed?');
 const api = read('docs/API.md');
 for (const r of [...routes, ...actions]) {
-  const re = r.split('/').map((p) => (p.startsWith(':') ? '[^/\\s`]+' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('/');
+  const re = r.split('/').map((p) => (p.startsWith(':') || (p.startsWith('{') && p.endsWith('}')) ? '[^/\\s`]+' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('/');
   if (!new RegExp(`${re}(?![\\w/{-])`).test(api)) fail(`docs/API.md: nothing about ${r}`);
 }
 
