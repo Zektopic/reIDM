@@ -108,14 +108,14 @@ pub fn key_of(jk: &str) -> Option<[u8; 16]> {
 /// The links in `crypted` (base64), decrypted with `key` (AES-128-CBC, the key as IV too, zero
 /// padding): one per line.
 pub fn decrypt(crypted: &str, key: &[u8; 16]) -> Option<Vec<String>> {
-    use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
+    use aes::cipher::{block_padding::NoPadding, BlockModeDecrypt, KeyIvInit};
     use base64::Engine;
     let cleaned: String = crypted.chars().filter(|c| !c.is_whitespace()).collect();
     let mut data = base64::engine::general_purpose::STANDARD.decode(cleaned.as_bytes()).ok()?;
     if data.is_empty() || data.len() % 16 != 0 {
         return None;
     }
-    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), key.into()).decrypt_padded_mut::<NoPadding>(&mut data).ok()?;
+    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), key.into()).decrypt_padded::<NoPadding>(&mut data).ok()?;
     let text = String::from_utf8_lossy(plain);
     Some(text.trim_end_matches(['\0', ' ', '\r', '\n']).split(['\r', '\n']).map(|l| l.trim_matches('\0').trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
@@ -203,12 +203,12 @@ mod tests {
     use super::*;
 
     fn encrypt(text: &str, key: &[u8; 16]) -> String {
-        use aes::cipher::{block_padding::ZeroPadding, BlockEncryptMut, KeyIvInit};
+        use aes::cipher::{block_padding::ZeroPadding, BlockModeEncrypt, KeyIvInit};
         use base64::Engine;
         let mut buf = text.as_bytes().to_vec();
         let n = buf.len();
         buf.resize(n.div_ceil(16) * 16 + 16, 0);
-        let out = cbc::Encryptor::<aes::Aes128>::new(key.into(), key.into()).encrypt_padded_mut::<ZeroPadding>(&mut buf, n).unwrap().to_vec();
+        let out = cbc::Encryptor::<aes::Aes128>::new(key.into(), key.into()).encrypt_padded::<ZeroPadding>(&mut buf, n).unwrap().to_vec();
         base64::engine::general_purpose::STANDARD.encode(out)
     }
 
