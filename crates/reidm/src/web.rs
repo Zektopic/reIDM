@@ -1343,11 +1343,11 @@ pub fn plain_list(mut urls: Vec<String>, passwords: bool) -> String {
     }
 }
 
-async fn export(State(app): State<App>, h: HeaderMap, q: Option<Query<ExportQuery>>) -> Response {
+async fn export(State(app): State<App>, h: HeaderMap, q: Result<Query<ExportQuery>, axum::extract::rejection::QueryRejection>) -> Response {
     if let Err(c) = guard(&app, &h, true) {
         return c.into_response();
     }
-    let q = q.map(|q| q.0).unwrap_or_default();
+    let q = q.ok().map(|q| q.0).unwrap_or_default();
     if q.format.as_deref() == Some("reidm") {
         let mgr = app.mgr.clone();
         return Json(blocking(move || mgr.export_list(q.passwords)).await).into_response();
@@ -3117,20 +3117,20 @@ pub fn router(app: App) -> Router {
         .route("/api/downloads/bulk", post(bulk).layer(big(BATCH_BODY)))
         .route("/api/downloads/batch", post(add_batch).layer(big(BATCH_BODY)))
         .route("/api/metalink", post(add_metalink).layer(big(BATCH_BODY)))
-        .route("/api/downloads/:id", get(get_one).delete(remove))
-        .route("/play/:code/:name", get(crate::play::serve))
-        .route("/api/downloads/:id/play", post(play))
-        .route("/api/downloads/:id/refresh", post(refresh))
-        .route("/api/downloads/:id/move", post(move_one))
-        .route("/api/downloads/:id/verify", post(verify))
-        .route("/api/downloads/:id/limit", post(set_limit))
-        .route("/api/downloads/:id/extract", post(extract))
-        .route("/api/downloads/:id/files", post(set_files))
-        .route("/api/downloads/:id/existing", post(answer_existing))
-        .route("/api/downloads/:id/headers", get(headers_of).post(set_headers))
-        .route("/api/downloads/:id/connections", post(set_connections))
-        .route("/api/downloads/:id/:what", post(act))
-        .route("/api/queue/:what", post(queue))
+        .route("/api/downloads/{id}", get(get_one).delete(remove))
+        .route("/play/{code}/{name}", get(crate::play::serve))
+        .route("/api/downloads/{id}/play", post(play))
+        .route("/api/downloads/{id}/refresh", post(refresh))
+        .route("/api/downloads/{id}/move", post(move_one))
+        .route("/api/downloads/{id}/verify", post(verify))
+        .route("/api/downloads/{id}/limit", post(set_limit))
+        .route("/api/downloads/{id}/extract", post(extract))
+        .route("/api/downloads/{id}/files", post(set_files))
+        .route("/api/downloads/{id}/existing", post(answer_existing))
+        .route("/api/downloads/{id}/headers", get(headers_of).post(set_headers))
+        .route("/api/downloads/{id}/connections", post(set_connections))
+        .route("/api/downloads/{id}/{what}", post(act))
+        .route("/api/queue/{what}", post(queue))
         .route("/api/queues", get(queues))
         .route("/api/galleries", post(gallery))
         .route("/api/stats", get(stats).delete(stats))
@@ -3139,9 +3139,9 @@ pub fn router(app: App) -> Router {
         .route("/api/debrid/unrestrict", post(debrid_unrestrict))
         .route("/api/feeds", get(feeds))
         .route("/api/feeds/preview", post(feed_preview))
-        .route("/api/feeds/:id/check", post(feed_check))
-        .route("/api/queues/:id/:what", post(queue_by_id))
-        .route("/api/downloads/:id/queue", post(set_queue))
+        .route("/api/feeds/{id}/check", post(feed_check))
+        .route("/api/queues/{id}/{what}", post(queue_by_id))
+        .route("/api/downloads/{id}/queue", post(set_queue))
         .route("/api/refresh-capture/cancel", post(refresh_cancel))
         .route("/api/export", get(export))
         .route("/api/backup", post(back_up))
@@ -3156,15 +3156,15 @@ pub fn router(app: App) -> Router {
         .route("/api/media/info", post(media_info))
         .route("/api/media/name", post(media_name))
         .route("/api/media/lookup", post(start_lookup))
-        .route("/api/media/lookup/:token", get(lookup_state).post(lookup_state))
-        .route("/api/media/lookup/:token/pick", post(pick_lookup))
+        .route("/api/media/lookup/{token}", get(lookup_state).post(lookup_state))
+        .route("/api/media/lookup/{token}/pick", post(pick_lookup))
         .route("/api/certificate", post(certificate))
         .route("/api/torrent/inspect", post(torrent_inspect).layer(big(TORRENT_BODY)))
         .route("/api/grab", post(grab))
         .route("/api/folder", post(list_folder))
         .route("/api/offers", get(list_offers).post(add_offer).layer(big(BATCH_BODY)))
-        .route("/api/offers/:id", axum::routing::delete(drop_offer))
-        .route("/api/offers/:id/take", post(take_offer))
+        .route("/api/offers/{id}", axum::routing::delete(drop_offer))
+        .route("/api/offers/{id}/take", post(take_offer))
         .route("/api/window/show", post(show_window))
         .route("/api/tools", get(tools))
         .route("/api/tools/update", post(update_tools))

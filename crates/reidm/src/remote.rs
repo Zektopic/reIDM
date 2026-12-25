@@ -339,7 +339,7 @@ pub fn router(r: Remote) -> Router {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/api/downloads", get(list).post(add))
-        .route("/api/downloads/:id/:what", post(act))
+        .route("/api/downloads/{id}/{what}", post(act))
         .with_state(r)
 }
 

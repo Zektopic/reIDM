@@ -638,7 +638,12 @@ struct GetCall {
     params: Option<String>,
 }
 
-async fn rpc_get(State(a): State<Aria2>, h: HeaderMap, ws: Option<WebSocketUpgrade>, Query(q): Query<GetCall>) -> Response {
+async fn rpc_get(
+    State(a): State<Aria2>,
+    h: HeaderMap,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    Query(q): Query<GetCall>,
+) -> Response {
     if !a.alive() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -649,7 +654,7 @@ async fn rpc_get(State(a): State<Aria2>, h: HeaderMap, ws: Option<WebSocketUpgra
         Ok(o) => o,
         Err(c) => return c.into_response(),
     };
-    if let Some(ws) = ws {
+    if let Ok(ws) = ws {
         return ws.on_upgrade(move |socket| websocket(a, socket));
     }
     // aria2's GET form: `?method=…&id=…&params=<base64 of the JSON list>`. No JSONP: a callback
@@ -720,7 +725,7 @@ async fn websocket(a: Aria2, mut socket: WebSocket) {
                     }
                     Err(_) => json!({ "id": null, "jsonrpc": "2.0", "error": { "code": -32700, "message": "Parse error." } }),
                 };
-                if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
                     return;
                 }
             }
@@ -760,7 +765,7 @@ async fn websocket(a: Aria2, mut socket: WebSocket) {
                 seen = now.into_iter().map(|(id, (st, _))| (id, st)).collect();
                 for (method, id) in events {
                     let n = json!({ "jsonrpc": "2.0", "method": method, "params": [{ "gid": gid(id) }] });
-                    if socket.send(Message::Text(n.to_string())).await.is_err() {
+                    if socket.send(Message::Text(n.to_string().into())).await.is_err() {
                         return;
                     }
                 }
